@@ -1618,25 +1618,39 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!SOURCE_API) return;
     let effet_actif = true;
-    void requeteApi<ConfigurationPlateforme>('/plateforme/configuration/')
-      .then((configuration) => {
-        if (!effet_actif) return;
-        definir_etat((precedent) => ({
-          ...precedent,
-          configuration_plateforme: {
-            ...precedent.configuration_plateforme,
-            ...configuration,
-            url_logo: configuration.url_logo || undefined,
-          },
-        }));
+    let chargement_en_cours = false;
+    const charger_configuration_plateforme = () => {
+      if (chargement_en_cours) return;
+      chargement_en_cours = true;
+      void requeteApi<ConfigurationPlateforme>('/plateforme/configuration/', {
+        cache: 'no-store',
       })
-      .catch((erreur: unknown) => {
-        if (effet_actif) {
-          console.error('Impossible de charger le logo public de la plateforme.', erreur);
-        }
-      });
+        .then((configuration) => {
+          if (!effet_actif) return;
+          definir_etat((precedent) => ({
+            ...precedent,
+            configuration_plateforme: {
+              ...precedent.configuration_plateforme,
+              ...configuration,
+              url_logo: configuration.url_logo || undefined,
+            },
+          }));
+        })
+        .catch((erreur: unknown) => {
+          if (effet_actif) {
+            console.error('Impossible de charger la configuration de la plateforme.', erreur);
+          }
+        })
+        .finally(() => {
+          chargement_en_cours = false;
+        });
+    };
+
+    charger_configuration_plateforme();
+    window.addEventListener('focus', charger_configuration_plateforme);
     return () => {
       effet_actif = false;
+      window.removeEventListener('focus', charger_configuration_plateforme);
     };
   }, []);
 
