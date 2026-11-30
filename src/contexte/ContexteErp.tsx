@@ -1770,8 +1770,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     const appliquer_icone_plateforme = () => {
-      lien_icone.href = '/icon.svg';
-      lien_icone.type = 'image/svg+xml';
+      lien_icone.href = '/logo.png';
+      lien_icone.type = 'image/png';
     };
 
     appliquer_icone_plateforme();
@@ -1800,7 +1800,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     const url_logo_etablissement = etablissement_favicon?.url_logo?.trim();
     const url_logo_plateforme = etat.configuration_plateforme.url_logo?.trim();
     const url_logo_principal =
-      url_logo_etablissement || url_logo_plateforme || '/icon.svg';
+      url_logo_etablissement || url_logo_plateforme || '/logo.png';
     const url_logo_repli =
       url_logo_etablissement &&
       url_logo_plateforme &&
