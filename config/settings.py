@@ -8,7 +8,7 @@ from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR.parent / ".env")
+load_dotenv(BASE_DIR / ".env")
 
 
 def lire_booleen(nom: str, defaut: bool) -> bool:
@@ -205,7 +205,7 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 # Fichiers construits par Vite (assets/, sw.js, manifest.webmanifest, registerSW.js), servis à la racine
-WHITENOISE_ROOT = BASE_DIR.parent / "dist"
+WHITENOISE_ROOT = BASE_DIR / "dist"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

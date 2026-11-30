@@ -25,7 +25,7 @@ from api.views import (
 
 @never_cache
 def application_react(request, chemin=""):
-    index = Path(settings.BASE_DIR).parent / "dist" / "index.html"
+    index = Path(settings.BASE_DIR) / "dist" / "index.html"
     if not index.exists():
         raise Http404("Build du frontend introuvable.")
     return FileResponse(open(index, "rb"), content_type="text/html; charset=utf-8")

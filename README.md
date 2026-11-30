@@ -28,19 +28,19 @@ Application de gestion éducative multi-établissements : React, TypeScript, Vit
 
    Ces variables sont propres au terminal et peuvent aussi être placées dans le fichier local `.env` à la racine, ignoré par Git. `VITE_SOURCE_DONNEES=local` conserve le mode local; `VITE_SOURCE_DONNEES=api` active l’authentification Django, le chargement des collections autorisées et leur synchronisation CRUD.
 
-3. Utiliser l’environnement Python `backend\venv` (le créer uniquement pour une nouvelle installation), installer les dépendances et appliquer les migrations :
+3. Utiliser l’environnement Python `venv` (le créer uniquement pour une nouvelle installation), installer les dépendances et appliquer les migrations :
 
    ```powershell
-   if (-not (Test-Path backend\venv\Scripts\python.exe)) { py -3 -m venv backend\venv }
-   backend\venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-   backend\venv\Scripts\python.exe backend\manage.py migrate
-   backend\venv\Scripts\python.exe backend\manage.py seed_demo
+   if (-not (Test-Path venv\Scripts\python.exe)) { py -3 -m venv venv }
+   venv\Scripts\python.exe -m pip install -r requirements.txt
+   venv\Scripts\python.exe manage.py migrate
+   venv\Scripts\python.exe manage.py seed_demo
    ```
 
 4. Lancer l’API et l’interface dans deux terminaux :
 
    ```powershell
-   .\backend\venv\Scripts\Activate.ps1
+   .\venv\Scripts\Activate.ps1
    npm run dev:api
    ```
 
@@ -59,7 +59,7 @@ L’interface est disponible à `http://localhost:3000/`, l’API à `http://127
 - Déploiement Compose : copiez `.env.example` vers `.env`, remplacez les valeurs `remplacer-*`, et configurez les variables `VITE_FIREBASE_*`/`DJANGO_GOOGLE_CLIENT_ID` uniquement si la connexion Google doit être activée. Sans configuration Firebase, le bouton Google reste désactivé avec un message explicite.
 - Ne copiez aucune clé privée, valeur `.env` ou configuration Firebase locale dans un commit. `firebase-applet-config.json` est ignoré par Git.
 
-En mode API, les connexions démo sont désactivées par défaut. L’endpoint `/api/auth/demo/` répond 404 sauf si `DJANGO_DEBUG=true` et `DEMO_PUBLIQUE_ACTIVE=true`; il n’accepte que les comptes marqués `est_compte_demo`. Cette option n’est pas à définir en production et aucun écran frontend ne l’expose. Pour créer un compte de test local, utilisez `backend\venv\Scripts\python.exe backend\manage.py creer_compte_test <courriel> <ROLE>`; son mot de passe temporaire est affiché une seule fois et le changement est exigé à la première connexion. La création autonome d’établissement est limitée à trois tentatives par heure et crée son fondateur et ses premières données relationnelles dans une transaction. La connexion Google exige `DJANGO_GOOGLE_CLIENT_ID`; les jetons Google sont vérifiés par Django, et les comptes nouveaux n’ont pas de mot de passe local. Les sessions API du navigateur utilisent des cookies `HttpOnly`, avec protection CSRF; les JWT ne sont plus stockés dans `sessionStorage`. La récupération de mot de passe utilise un code à usage unique envoyé par courriel via Django; en développement, le backend console et l’aperçu du code sont disponibles.
+En mode API, les connexions démo sont désactivées par défaut. L’endpoint `/api/auth/demo/` répond 404 sauf si `DJANGO_DEBUG=true` et `DEMO_PUBLIQUE_ACTIVE=true`; il n’accepte que les comptes marqués `est_compte_demo`. Cette option n’est pas à définir en production et aucun écran frontend ne l’expose. Pour créer un compte de test local, utilisez `venv\Scripts\python.exe manage.py creer_compte_test <courriel> <ROLE>`; son mot de passe temporaire est affiché une seule fois et le changement est exigé à la première connexion. La création autonome d’établissement est limitée à trois tentatives par heure et crée son fondateur et ses premières données relationnelles dans une transaction. La connexion Google exige `DJANGO_GOOGLE_CLIENT_ID`; les jetons Google sont vérifiés par Django, et les comptes nouveaux n’ont pas de mot de passe local. Les sessions API du navigateur utilisent des cookies `HttpOnly`, avec protection CSRF; les JWT ne sont plus stockés dans `sessionStorage`. La récupération de mot de passe utilise un code à usage unique envoyé par courriel via Django; en développement, le backend console et l’aperçu du code sont disponibles.
 
 Le mode `local` authentifie uniquement les comptes locaux disposant d’un mot de passe; il ne recherche pas les utilisateurs Django. Pour se connecter avec un compte Django, y compris un super-administrateur, régler `VITE_SOURCE_DONNEES=api`, démarrer l’API et utiliser son adresse courriel et son mot de passe. Aucun alias de connexion ni raccourci de rôle n’est accepté. Un super-administrateur plateforme authentifié est redirigé vers son espace protégé; les autres rôles ne disposent pas de la permission `plateforme:gerer`.
 
@@ -82,7 +82,7 @@ Le backend fournit une authentification JWT transportée par cookies `HttpOnly`,
 - [`docs/HYPOTHESES.md`](docs/HYPOTHESES.md) : ambiguïtés et décisions à valider.
 - [`docs/API.md`](docs/API.md) : endpoints actuellement disponibles.
 - [`docs/RAPPORT_PHASE_2.md`](docs/RAPPORT_PHASE_2.md), [`docs/RAPPORT_PHASE_3.md`](docs/RAPPORT_PHASE_3.md) et [`docs/RAPPORT_PHASE_5.md`](docs/RAPPORT_PHASE_5.md) : changements, vérifications et limites des phases réalisées.
-- [`backend/README.md`](backend/README.md) : installation et configuration Django.
+- [`config/settings.py`](config/settings.py) : configuration Django.
 
 ## Déploiement avec Docker Compose
 
@@ -101,6 +101,59 @@ Une fois le fichier `.env` configuré :
 docker compose up --build -d
 ```
 
-La sauvegarde PostgreSQL s’effectue avec `backend\venv\Scripts\python.exe scripts\backup_postgresql.py`; par défaut, le fichier est écrit dans `%USERPROFILE%\klasik-erp-backups` (configurable avec `KLASIK_BACKUP_DIR`). Les sauvegardes peuvent contenir des données personnelles : protégez leur accès, chiffrez-les avant tout stockage externe et vérifiez régulièrement une restauration sur une base isolée. Aucun nettoyage automatique des sauvegardes n’est configuré.
+La sauvegarde PostgreSQL s’effectue avec `venv\Scripts\python.exe scripts\backup_postgresql.py`; par défaut, le fichier est écrit dans `%USERPROFILE%\klasik-erp-backups` (configurable avec `KLASIK_BACKUP_DIR`). Les sauvegardes peuvent contenir des données personnelles : protégez leur accès, chiffrez-les avant tout stockage externe et vérifiez régulièrement une restauration sur une base isolée. Aucun nettoyage automatique des sauvegardes n’est configuré.
 
 Le frontend conserve sa source locale par défaut en développement et peut être lancé en mode API. En production, il utilise toujours l’API. Certaines fonctions restent locales et les modèles métier utilisent actuellement un stockage JSON commun. Les rapports de phases listent les écarts qui empêchent encore d’annoncer la parité complète ou de supprimer Firebase.
+
+
+# Backend Klasik ERP
+
+API REST Django 5 + Django REST Framework. Le backend ne rend pas les pages de l’application React.
+
+## Prérequis
+
+- Python 3.11 ou supérieur.
+- SQLite pour le démarrage local; PostgreSQL 14 ou supérieur pour un environnement PostgreSQL.
+
+## Installation locale sous Windows PowerShell
+
+Depuis la racine du projet :
+
+```powershell
+if (-not (Test-Path venv\Scripts\python.exe)) { py -3 -m venv venv }
+venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:DJANGO_DEBUG = "true"
+$env:DJANGO_ALLOWED_HOSTS = "127.0.0.1,localhost,testserver"
+$env:DJANGO_CORS_ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+$env:DJANGO_CSRF_TRUSTED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+.\venv\Scripts\Activate.ps1
+venv\Scripts\python.exe manage.py migrate
+venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+```
+
+Ces variables de développement ne sont valables que dans le terminal courant; elles peuvent être enregistrées dans le fichier `.env` à la racine du dépôt, ignoré par Git. `DJANGO_FRONTEND_URL` est utilisée dans les invitations (par défaut, la première origine CORS, soit `http://localhost:3000`). Le courriel d’accès indique l’établissement, le rôle et si le changement du mot de passe est exigé; le mot de passe temporaire est communiqué séparément. Configurez `DJANGO_EMAIL_HOST`, `DJANGO_EMAIL_PORT`, `DJANGO_EMAIL_HOST_USER`, `DJANGO_EMAIL_HOST_PASSWORD` et `DJANGO_DEFAULT_FROM_EMAIL` pour une vraie livraison SMTP en développement; sans hôte SMTP, les courriels restent visibles dans la console. Le mode test conserve un backend courriel local.
+
+## Configuration
+
+`DB_ENGINE=sqlite` utilise `db.sqlite3` à la racine. Pour PostgreSQL, définir `DB_ENGINE=postgresql`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` et `DB_PORT`. La connexion Google est activée en configurant `DJANGO_GOOGLE_CLIENT_ID` avec l’identifiant OAuth client utilisé par le fournisseur Google du frontend; sans cette valeur, l’endpoint échoue en mode fermé. En production, la clé secrète, les hôtes, origines CORS/CSRF, HTTPS, le cache partagé en base et le relais SMTP sont obligatoires. `DJANGO_DEBUG` vaut `false` par défaut; en développement, activez-le explicitement. La connexion sans mot de passe à un compte de démonstration renvoie 404 par défaut; elle ne peut être activée qu’en développement avec `DEMO_PUBLIQUE_ACTIVE=true` et n’accepte que les comptes marqués `est_compte_demo`.
+
+Pour créer un compte de test local avec un mot de passe temporaire affiché une seule fois, exécutez `python manage.py creer_compte_test <courriel> <ROLE>` (par exemple `python manage.py creer_compte_test test@example.org ENSEIGNANT`). Le compte devra changer ce mot de passe à sa première connexion.
+
+## Commandes
+
+- `python manage.py check`
+- `python manage.py migrate`
+- `python manage.py seed_demo`
+- `python manage.py creer_compte_test test@example.org ENSEIGNANT`
+- `python manage.py test api`
+- `python manage.py createsuperuser`
+
+Les commandes de vérification doivent utiliser `venv\Scripts\python.exe`. Activez d’abord l’environnement `venv`; `npm run dev:api` démarre l’API et, dans un second terminal, `npm run dev` démarre React. Vite relaie `/api/` vers `http://127.0.0.1:8000`.
+
+Les endpoints du socle, les permissions et les collections tenant-scopées sont décrits dans [`../docs/API.md`](../docs/API.md). `seed_demo` charge les fixtures des modules de données; les mots de passe de démonstration sont supprimés et les comptes importés n’ont pas de mot de passe utilisable. Créez un compte d’administration avec `createsuperuser` pour gérer les comptes serveur. La création d’établissement est disponible via `POST /api/etablissements/` : le serveur valide les coordonnées, crée le compte fondateur sans doublon et rattache l’établissement dans une transaction atomique.
+
+Le formulaire public de contact transmet ses demandes à `POST /api/contact/`. Le point d’accès valide les champs, applique une limite de cinq envois par heure et utilise `DJANGO_SUPPORT_EMAIL` comme destinataire (par défaut `DJANGO_DEFAULT_FROM_EMAIL`); un relais SMTP doit être configuré pour la livraison réelle.
+
+## Déploiement
+
+Utilisez Docker Compose derrière un proxy TLS de confiance. Compose exige une clé `DJANGO_SECRET_KEY` privée, `DJANGO_DEBUG=false`, des `DJANGO_ALLOWED_HOSTS` et origines CORS/CSRF explicites, HTTPS, `DJANGO_SECURE_SSL_REDIRECT=true`, un cache PostgreSQL partagé et un relais SMTP. Le proxy TLS doit transmettre `X-Forwarded-Proto: https`; PostgreSQL et Gunicorn ne sont pas publiés sur l’hôte. Gunicorn applique les migrations et collecte les fichiers statiques au démarrage. Les sauvegardes se créent depuis la racine avec `venv\Scripts\python.exe scripts\backup_postgresql.py`; elles vont par défaut dans `klasik-erp-backups` sous le profil utilisateur, ou dans `KLASIK_BACKUP_DIR`. Stockez-les de façon chiffrée et vérifiez la restauration sur une base isolée. Ne publiez pas `MEDIA_ROOT` directement avant d’avoir défini et appliqué les permissions de fichiers par tenant.

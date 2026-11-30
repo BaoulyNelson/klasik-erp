@@ -260,6 +260,37 @@ class TestsAuthentificationApi(TestCase):
         self.assertEqual(reponse_profil.json()["courriel"], "test@example.org")
         self.assertEqual(reponse_profil.json()["role"], "ENSEIGNANT")
 
+    def test_connexion_accepte_le_telephone_unique_du_compte(self):
+        self.utilisateur.telephone = "+509 3700-0000"
+        self.utilisateur.save(update_fields=("telephone",))
+
+        connexion = self.client.post(
+            "/api/auth/token/",
+            {"identifiant": "+509 3700-0000", "password": "MotDePasseDeTest-2026"},
+            format="json",
+        )
+
+        self.assertEqual(connexion.status_code, 200)
+
+    def test_connexion_refuse_un_telephone_partage_par_plusieurs_comptes(self):
+        telephone = "+509 3700-0000"
+        self.utilisateur.telephone = telephone
+        self.utilisateur.save(update_fields=("telephone",))
+        Utilisateur.objects.create_user(
+            courriel="autre@example.org",
+            password="AutreMotDePasse-2026",
+            nom_complet="Autre compte",
+            telephone=telephone,
+        )
+
+        connexion = self.client.post(
+            "/api/auth/token/",
+            {"identifiant": telephone, "password": "MotDePasseDeTest-2026"},
+            format="json",
+        )
+
+        self.assertIn(connexion.status_code, {400, 401, 403})
+
     def test_changement_obligatoire_est_limite_au_profil_et_au_changement_mdp(self):
         self.utilisateur.profil = {"doit_changer_mot_de_passe": True}
         self.utilisateur.save(update_fields=("profil",))

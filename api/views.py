@@ -419,6 +419,12 @@ class ObtenirJetonsVerrouilleView(APIView):
             request.data.get("identifiant", request.data.get("courriel", ""))
         ).strip()
         utilisateur = Utilisateur.objects.filter(courriel__iexact=identifiant).first()
+        if identifiant and utilisateur is None:
+            utilisateurs_par_telephone = list(
+                Utilisateur.objects.filter(telephone__iexact=identifiant).exclude(telephone="")[:2]
+            )
+            if len(utilisateurs_par_telephone) == 1:
+                utilisateur = utilisateurs_par_telephone[0]
         courriel = utilisateur.courriel if utilisateur else identifiant.lower()
         mot_de_passe = str(request.data.get("password", ""))
         if utilisateur:
