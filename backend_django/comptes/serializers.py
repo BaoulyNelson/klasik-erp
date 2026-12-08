@@ -1,0 +1,119 @@
+"""Sérialiseurs utilisateurs et affiliations RBAC."""
+from rest_framework import serializers
+
+from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
+
+
+class AffiliationSerializer(serializers.ModelSerializer):
+    id_etablissement = serializers.CharField(source="etablissement_id")
+
+    class Meta:
+        model = AffiliationEtablissement
+        fields = ["id_etablissement", "id_role", "fonction_locale"]
+
+
+class UtilisateurSerializer(serializers.ModelSerializer):
+    affiliations = AffiliationSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Utilisateur
+        fields = [
+            "id",
+            "nom_complet",
+            "courriel",
+            "telephone",
+            "initiales_avatar",
+            "url_avatar",
+            "biographie",
+            "poste",
+            "departement",
+            "ville",
+            "pays",
+            "url_linkedin",
+            "langue_preferee",
+            "preferences_notifications",
+            "est_super_admin_plateforme",
+            "est_actif",
+            "double_facteur_actif",
+            "doit_changer_mot_de_passe",
+            "mot_de_passe_mis_a_jour_le",
+            "affiliations",
+            "ids_apprenants_lies",
+        ]
+        read_only_fields = [
+            "id",
+            "est_super_admin_plateforme",
+            "affiliations",
+        ]
+
+
+class CreationUtilisateurTenantSerializer(serializers.Serializer):
+    nom_complet = serializers.CharField(max_length=160)
+    courriel = serializers.EmailField()
+    telephone = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    mot_de_passe = serializers.CharField(min_length=8, write_only=True)
+    id_role = serializers.ChoiceField(choices=AffiliationEtablissement.ROLES)
+    fonction_locale = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    ids_apprenants_lies = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        default=list,
+    )
+
+
+class InvitationUtilisateurSerializer(serializers.ModelSerializer):
+    id_etablissement = serializers.CharField(source="etablissement_id", read_only=True)
+    nom_etablissement = serializers.CharField(source="etablissement.nom", read_only=True)
+    statut_effectif = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = InvitationUtilisateur
+        fields = [
+            "id",
+            "jeton",
+            "id_etablissement",
+            "nom_etablissement",
+            "nom_complet",
+            "courriel",
+            "telephone",
+            "id_role",
+            "fonction_locale",
+            "double_facteur_actif",
+            "statut",
+            "statut_effectif",
+            "origine",
+            "cree_le",
+            "expire_le",
+            "acceptee_le",
+            "revoquee_le",
+            "dernier_envoi_le",
+            "nombre_envois",
+            "invite_par_nom",
+        ]
+        read_only_fields = fields
+
+
+class LigneInvitationEntreeSerializer(serializers.Serializer):
+    nom_complet = serializers.CharField(max_length=160)
+    courriel = serializers.EmailField()
+    telephone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    id_role = serializers.ChoiceField(choices=AffiliationEtablissement.ROLES)
+    fonction_locale = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+
+
+class CreationInvitationIndividuelleSerializer(LigneInvitationEntreeSerializer):
+    double_facteur_actif = serializers.BooleanField(required=False, default=False)
+
+
+class CreationInvitationsGroupeSerializer(serializers.Serializer):
+    origine = serializers.ChoiceField(
+        choices=[("GROUPE_TEXTE", "GROUPE_TEXTE"), ("GROUPE_EXCEL", "GROUPE_EXCEL")],
+        default="GROUPE_TEXTE",
+    )
+    double_facteur_actif = serializers.BooleanField(required=False, default=False)
+    lignes = LigneInvitationEntreeSerializer(many=True)
+
+
+class ActivationInvitationSerializer(serializers.Serializer):
+    mot_de_passe = serializers.CharField(min_length=8, write_only=True)
+

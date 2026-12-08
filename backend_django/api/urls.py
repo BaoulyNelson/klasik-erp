@@ -1,0 +1,18 @@
+"""Routage central de l'API REST /api/... de Klasik ERP."""
+from django.urls import include, path
+
+from api.views import sante_api
+
+urlpatterns = [
+    path("sante/", sante_api, name="api-sante"),
+    path("auth/", include("comptes.urls")),
+    path("", include("etablissements.urls")),
+    path("", include("scolarite.urls")),
+    path("", include("pedagogie.urls")),
+    path("", include("finances.urls")),
+    path("", include("documents.urls")),
+    path("", include("communication.urls")),
+    path("", include("campus_numerique.urls")),
+    path("", include("services_annexes.urls")),
+    path("", include("securite.urls")),
+]
