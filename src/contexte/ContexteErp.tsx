@@ -39,9 +39,11 @@ import {
   activer_invitation_api,
   changer_mot_de_passe_api,
   charger_profil_api,
+  confirmer_reinitialisation_api,
   connexion_api,
   connexion_google_api,
   deconnexion_api,
+  demander_reinitialisation_api,
   ErreurApiDjango,
   est_mode_backend_actif,
   hydrater_donnees_etablissement_api,
@@ -679,17 +681,17 @@ interface ValeurContexteErp {
     identifiant: string,
     mot_de_passe: string
   ) => Promise<{ ok: boolean; erreur?: string }>;
-  demander_reinitialisation_mot_de_passe: (identifiant: string) => {
+  demander_reinitialisation_mot_de_passe: (identifiant: string) => Promise<{
     ok: boolean;
     erreur?: string;
     cible_masquee?: string;
     otp_demo?: string;
-  };
+  }>;
   confirmer_reinitialisation_mot_de_passe: (
     identifiant: string,
     code_otp: string,
     nouveau_mot_de_passe: string
-  ) => { ok: boolean; erreur?: string };
+  ) => Promise<{ ok: boolean; erreur?: string }>;
   deconnecter: () => void;
   simuler_role_etablissement: (
     id_role: IdentifiantRole,
@@ -3192,16 +3194,31 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const demander_reinitialisation_mot_de_passe = useCallback(
-    (
+    async (
       identifiant: string
-    ): { ok: boolean; erreur?: string; cible_masquee?: string; otp_demo?: string } => {
+    ): Promise<{ ok: boolean; erreur?: string; cible_masquee?: string; otp_demo?: string }> => {
       if (EST_MODE_BACKEND) {
-        return {
-          ok: false,
-          erreur: t_ui(
-            "Contactez l’administrateur de votre établissement pour obtenir un mot de passe temporaire ou un lien d’activation."
-          ),
-        };
+        try {
+          const res = await demander_reinitialisation_api(identifiant.trim());
+          ajouter_toast({
+            titre: t_ui("Code de vérification envoyé"),
+            description: t_ui("Destinataire : {p0}", {
+              p0: res.cible_masquee || masquer_courriel_ou_telephone(identifiant),
+            }),
+            variante: 'info',
+          });
+          return {
+            ok: true,
+            cible_masquee: res.cible_masquee,
+            ...(res.otp_demo ? { otp_demo: res.otp_demo } : {}),
+          };
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : t_ui("Impossible d’envoyer le code de vérification.");
+          return { ok: false, erreur: msg };
+        }
       }
       const trouve = trouver_utilisateur_par_identifiant(identifiant);
       if (!trouve) {
@@ -3251,11 +3268,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const confirmer_reinitialisation_mot_de_passe = useCallback(
-    (
+    async (
       identifiant: string,
       code_otp: string,
       nouveau_mot_de_passe: string
-    ): { ok: boolean; erreur?: string } => {
+    ): Promise<{ ok: boolean; erreur?: string }> => {
+      const politique = valider_politique_mot_de_passe(nouveau_mot_de_passe);
+      if (!politique.valide) {
+        return { ok: false, erreur: politique.message };
+      }
+
+      if (EST_MODE_BACKEND) {
+        try {
+          await confirmer_reinitialisation_api(
+            identifiant.trim(),
+            code_otp.trim(),
+            nouveau_mot_de_passe.trim()
+          );
+          ajouter_toast({
+            titre: t_ui("Mot de passe réinitialisé"),
+            description: t_ui("Vous pouvez maintenant vous connecter avec votre nouveau mot de passe."),
+            variante: 'success',
+          });
+          return { ok: true };
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : t_ui("Impossible de réinitialiser le mot de passe.");
+          return { ok: false, erreur: msg };
+        }
+      }
+
       const trouve = trouver_utilisateur_par_identifiant(identifiant);
       if (!trouve) {
         return { ok: false, erreur: t_ui("Compte introuvable.") };
@@ -3279,11 +3323,6 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           ok: false,
           erreur: t_ui("Code de vérification incorrect."),
         };
-      }
-
-      const politique = valider_politique_mot_de_passe(nouveau_mot_de_passe);
-      if (!politique.valide) {
-        return { ok: false, erreur: politique.message };
       }
 
       const aujourdhui = new Date().toISOString().slice(0, 10);

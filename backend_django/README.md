@@ -57,10 +57,39 @@ npm install
 npm run dev
 ```
 
+## Documentation API (OpenAPI / Swagger) & fonctionnalités avancées
+
+- **Schéma OpenAPI** : `GET /api/schema/`
+- **Interface Swagger UI** : `GET /api/docs/` (ouverte en local avec `DJANGO_DEBUG=true` ou via `DJANGO_EXPOSE_API_DOCS=true`, sinon réservée aux sessions authentifiées)
+- **Réinitialisation mot de passe par code OTP** : `POST /api/auth/password/reset/` et `POST /api/auth/password/reset/confirm/` (code 6 chiffres haché SHA-256, validité 15 min, verrouillage après 5 tentatives). Configurez `DJANGO_EMAIL_*` dans `.env` pour l'envoi SMTP en production (console backend par défaut en développement).
+- **Stockage sécurisé de fichiers multi-tenant** : `POST /api/etablissements/<id>/fichiers/` (limite 25 Mo, filtrage extensions actives, journal d'audit) et `GET /api/fichiers/<uuid>/` (`X-Content-Type-Options: nosniff`, accès isolé à l'établissement).
+
+## Provisionnement rapide d'un compte de test
+
+```bash
+cd backend_django
+python manage.py creer_compte_test --courriel admin@ecole.org --nom "Directeur Test" --role DIRECTEUR --etablissement etab-epm
+# Ou compte Super-Admin plateforme :
+python manage.py creer_compte_test --courriel super@klasik-erp.org --super-admin
+```
+
+## Déploiement Docker Compose (PostgreSQL + Gunicorn + Nginx) & sauvegarde
+
+À la racine du dépôt, créez un fichier `.env` contenant `POSTGRES_PASSWORD` et `DJANGO_SECRET_KEY`, puis lancez :
+
+```bash
+docker compose up -d --build
+```
+
+Sauvegarde PostgreSQL compressée avec rétention automatique (par défaut 14 jours) :
+
+```bash
+DATABASE_URL="postgresql://klasik:motdepasse@localhost:5432/klasik_erp" python3 scripts/backup_postgresql.py --output-dir backups --keep-days 14
+```
+
 ## Vérification de la suite de tests backend
 
 ```bash
 python manage.py check
 python manage.py test api
 ```
-

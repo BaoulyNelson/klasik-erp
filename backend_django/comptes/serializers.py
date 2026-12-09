@@ -137,3 +137,17 @@ class CreationInvitationsGroupeSerializer(serializers.Serializer):
 class ActivationInvitationSerializer(serializers.Serializer):
     mot_de_passe = serializers.CharField(min_length=8, write_only=True, required=False, allow_blank=True)
     mot_de_passe_actuel = serializers.CharField(write_only=True, required=False, allow_blank=True)
+
+
+class DemandeReinitialisationSerializer(serializers.Serializer):
+    identifiant = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    courriel = serializers.CharField(max_length=160, required=False, allow_blank=True)
+
+
+class ConfirmationReinitialisationSerializer(serializers.Serializer):
+    identifiant = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    courriel = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    code_otp = serializers.CharField(max_length=12, required=False, allow_blank=True)
+    code = serializers.CharField(max_length=12, required=False, allow_blank=True)
+    nouveau_mot_de_passe = serializers.CharField(min_length=8, write_only=True)
+

@@ -179,3 +179,28 @@ class InvitationUtilisateur(models.Model):
     def __str__(self) -> str:
         return f"Invitation {self.courriel} -> {self.etablissement_id} ({self.statut_effectif})"
 
+
+class JetonReinitialisation(models.Model):
+    """Jeton OTP temporaire (15 min) pour réinitialisation sécurisée de mot de passe."""
+
+    utilisateur = models.ForeignKey(
+        Utilisateur,
+        on_delete=models.CASCADE,
+        related_name="jetons_reinitialisation",
+    )
+    empreinte = models.CharField(max_length=64, db_index=True)
+    tentatives_echouees = models.PositiveSmallIntegerField(default=0)
+    cree_le = models.DateTimeField(auto_now_add=True)
+    expire_le = models.DateTimeField()
+    utilise_le = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-cree_le"]
+        indexes = [
+            models.Index(fields=["utilisateur", "utilise_le", "expire_le"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"OTP {self.utilisateur.courriel} (exp: {self.expire_le.isoformat()})"
+
+

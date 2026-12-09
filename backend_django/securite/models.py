@@ -1,4 +1,6 @@
-"""Modèles sécurité, audit, RGPD et journaux d'importation."""
+"""Modèles sécurité, audit, RGPD, fichiers multi-tenant et journaux d'importation."""
+import uuid
+
 from django.db import models
 
 
@@ -84,3 +86,35 @@ class LotImportation(models.Model):
     lignes_importees = models.PositiveIntegerField(default=0)
     importe_le = models.DateTimeField(auto_now_add=True)
     importe_par = models.CharField(max_length=160)
+
+
+class FichierTeleverse(models.Model):
+    """Fichier binaire stocké côté serveur avec isolation multi-tenant stricte."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    id_etablissement = models.ForeignKey(
+        "etablissements.Etablissement",
+        on_delete=models.CASCADE,
+        related_name="fichiers_televerses",
+    )
+    proprietaire = models.ForeignKey(
+        "comptes.Utilisateur",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="fichiers_televerses",
+    )
+    fichier = models.FileField(upload_to="tenants/%Y/%m/")
+    nom_fichier = models.CharField(max_length=255)
+    type_mime = models.CharField(max_length=128, default="application/octet-stream")
+    taille_octets = models.PositiveBigIntegerField(default=0)
+    cree_le = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-cree_le"]
+        indexes = [
+            models.Index(fields=["id_etablissement", "cree_le"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.nom_fichier} ({self.id_etablissement_id})"

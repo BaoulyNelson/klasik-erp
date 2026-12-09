@@ -1,0 +1,13 @@
+.git
+node_modules
+dist
+.venv
+__pycache__
+*.pyc
+*.pyo
+.env
+.env.local
+backend_django/.env
+backend_django/db.sqlite3
+backend_django/media
+backend_django/staticfiles

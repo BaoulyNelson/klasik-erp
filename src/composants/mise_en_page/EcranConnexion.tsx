@@ -196,6 +196,7 @@ export const EcranConnexion: React.FC = () => {
   const [cible_masquee_reinit, definir_cible_masquee_reinit] = useState<string | null>(null);
   const [otp_demo_reinit, definir_otp_demo_reinit] = useState<string | null>(null);
   const [erreur_reinit, definir_erreur_reinit] = useState<string | null>(null);
+  const [chargement_reinit, definir_chargement_reinit] = useState(false);
 
   if (!ecran_connexion_ouvert) return null;
 
@@ -235,44 +236,58 @@ export const EcranConnexion: React.FC = () => {
     }
   };
 
-  const gerer_demande_reinitialisation = (evenement: React.FormEvent) => {
+  const gerer_demande_reinitialisation = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
-    const resultat = demander_reinitialisation_mot_de_passe(identifiant_reinit);
-    if (!resultat.ok) {
-      definir_erreur_reinit(resultat.erreur ?? 'Impossible d’envoyer le code.');
-      return;
-    }
+    if (chargement_reinit) return;
     definir_erreur_reinit(null);
-    definir_cible_masquee_reinit(resultat.cible_masquee ?? null);
-    definir_otp_demo_reinit(resultat.otp_demo ?? null);
-    definir_mode_reinitialisation('confirmation');
+    definir_chargement_reinit(true);
+    try {
+      const resultat = await demander_reinitialisation_mot_de_passe(identifiant_reinit);
+      if (!resultat.ok) {
+        definir_erreur_reinit(resultat.erreur ?? 'Impossible d’envoyer le code.');
+        return;
+      }
+      definir_erreur_reinit(null);
+      definir_cible_masquee_reinit(resultat.cible_masquee ?? null);
+      definir_otp_demo_reinit(resultat.otp_demo ?? null);
+      definir_mode_reinitialisation('confirmation');
+    } finally {
+      definir_chargement_reinit(false);
+    }
   };
 
-  const gerer_confirmation_reinitialisation = (evenement: React.FormEvent) => {
+  const gerer_confirmation_reinitialisation = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
+    if (chargement_reinit) return;
     if (nouveau_mot_de_passe_reinit !== confirmation_mot_de_passe_reinit) {
       definir_erreur_reinit('Les deux nouveaux mots de passe ne correspondent pas.');
       return;
     }
-    const resultat = confirmer_reinitialisation_mot_de_passe(
-      identifiant_reinit,
-      code_otp_reinit,
-      nouveau_mot_de_passe_reinit
-    );
-    if (!resultat.ok) {
-      definir_erreur_reinit(resultat.erreur ?? 'Réinitialisation impossible.');
-      return;
-    }
-    definir_courriel_saisi(identifiant_reinit);
-    definir_mot_de_passe_saisi(nouveau_mot_de_passe_reinit);
-    definir_mode_reinitialisation('aucun');
-    definir_code_otp_reinit('');
-    definir_nouveau_mot_de_passe_reinit('');
-    definir_confirmation_mot_de_passe_reinit('');
-    definir_otp_demo_reinit(null);
-    definir_cible_masquee_reinit(null);
     definir_erreur_reinit(null);
-    definir_message_erreur(null);
+    definir_chargement_reinit(true);
+    try {
+      const resultat = await confirmer_reinitialisation_mot_de_passe(
+        identifiant_reinit,
+        code_otp_reinit,
+        nouveau_mot_de_passe_reinit
+      );
+      if (!resultat.ok) {
+        definir_erreur_reinit(resultat.erreur ?? 'Réinitialisation impossible.');
+        return;
+      }
+      definir_courriel_saisi(identifiant_reinit);
+      definir_mot_de_passe_saisi(nouveau_mot_de_passe_reinit);
+      definir_mode_reinitialisation('aucun');
+      definir_code_otp_reinit('');
+      definir_nouveau_mot_de_passe_reinit('');
+      definir_confirmation_mot_de_passe_reinit('');
+      definir_otp_demo_reinit(null);
+      definir_cible_masquee_reinit(null);
+      definir_erreur_reinit(null);
+      definir_message_erreur(null);
+    } finally {
+      definir_chargement_reinit(false);
+    }
   };
 
   return (
@@ -518,8 +533,8 @@ export const EcranConnexion: React.FC = () => {
                       </p>
                     )}
 
-                    <Bouton type="submit" variante="principal" className="w-full">
-                      <span>{t_ui("Envoyer le code de vérification")}</span>
+                    <Bouton type="submit" variante="principal" className="w-full" disabled={chargement_reinit}>
+                      <span>{chargement_reinit ? t_ui("Envoi en cours...") : t_ui("Envoyer le code de vérification")}</span>
                       <ArrowRight className="w-4 h-4" />
                     </Bouton>
                   </form>
@@ -615,8 +630,8 @@ export const EcranConnexion: React.FC = () => {
                       </p>
                     )}
 
-                    <Bouton type="submit" variante="principal" className="w-full">
-                      <span>{t_ui("Valider le nouveau mot de passe")}</span>
+                    <Bouton type="submit" variante="principal" className="w-full" disabled={chargement_reinit}>
+                      <span>{chargement_reinit ? t_ui("Validation...") : t_ui("Valider le nouveau mot de passe")}</span>
                     </Bouton>
                   </form>
                 </>

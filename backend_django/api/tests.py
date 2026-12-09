@@ -818,3 +818,116 @@ class TestsSecuriteEtIsolationApi(TestCase):
         self.assertEqual(resp_onboard.status_code, 201)
         self.assertIn("access", resp_onboard.data)
         self.assertIn("utilisateur", resp_onboard.data)
+
+    def test_reinitialisation_otp_et_connexion_telephone(self):
+        from django.test import override_settings
+
+        # Ajout d'un numéro de téléphone unique sur apprenant
+        self.apprenant.telephone = "+33611223344"
+        self.apprenant.save(update_fields=["telephone"])
+
+        with override_settings(
+            DEBUG=True,
+            EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
+        ):
+            resp_demande = self.client.post(
+                "/api/auth/password/reset/",
+                {"identifiant": "+33 6 11 22 33 44"},
+                format="json",
+            )
+        self.assertEqual(resp_demande.status_code, 200)
+        self.assertIn("otp_demo", resp_demande.data)
+        code_otp = resp_demande.data["otp_demo"]
+
+        # Mauvais OTP refusé
+        resp_faux = self.client.post(
+            "/api/auth/password/reset/confirm/",
+            {
+                "identifiant": self.apprenant.courriel,
+                "code_otp": "000000",
+                "nouveau_mot_de_passe": "ResetValide2026!",
+            },
+            format="json",
+        )
+        self.assertEqual(resp_faux.status_code, 400)
+
+        # OTP valide réinitialise le mot de passe et débloque la connexion par téléphone
+        resp_ok = self.client.post(
+            "/api/auth/password/reset/confirm/",
+            {
+                "identifiant": "+33611223344",
+                "code_otp": code_otp,
+                "nouveau_mot_de_passe": "ResetValide2026!",
+            },
+            format="json",
+        )
+        self.assertEqual(resp_ok.status_code, 200)
+
+        resp_login = self.client.post(
+            "/api/auth/token/",
+            {"courriel": "+33 6 11 22 33 44", "mot_de_passe": "ResetValide2026!"},
+            format="json",
+        )
+        self.assertEqual(resp_login.status_code, 200)
+        self.assertIn("access", resp_login.data)
+
+    def test_televersement_et_isolation_fichiers_multi_tenant(self):
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        directeur_b = Utilisateur.objects.create_user(
+            id="usr-dir-b",
+            courriel="dir@horizonb.org",
+            password=self.mot_de_passe,
+            nom_complet="Luc Bernard",
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=directeur_b,
+            etablissement=self.etab_b,
+            id_role="DIRECTEUR",
+            fonction_locale="Directeur",
+        )
+
+        with tempfile.TemporaryDirectory() as media_tmp, override_settings(MEDIA_ROOT=media_tmp):
+            self.client.force_authenticate(user=self.directeur_a)
+
+            # Extension HTML dangereuse bloquée (400)
+            mauvais_fichier = SimpleUploadedFile(
+                "piege.html",
+                b"<script>alert(1)</script>",
+                content_type="text/html",
+            )
+            resp_refus = self.client.post(
+                f"/api/etablissements/{self.etab.id}/fichiers/",
+                {"fichier": mauvais_fichier},
+                format="multipart",
+            )
+            self.assertEqual(resp_refus.status_code, 400)
+
+            # PDF légitime accepté pour l'établissement A
+            bon_fichier = SimpleUploadedFile(
+                "cours_algorithme.pdf",
+                b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF",
+                content_type="application/pdf",
+            )
+            resp_upload = self.client.post(
+                f"/api/etablissements/{self.etab.id}/fichiers/",
+                {"fichier": bon_fichier},
+                format="multipart",
+            )
+            self.assertEqual(resp_upload.status_code, 201)
+            fichier_id = resp_upload.data["id"]
+
+            # Membre autorisé de l'établissement A peut télécharger avec en-tête nosniff
+            self.client.force_authenticate(user=self.apprenant)
+            resp_dl_a = self.client.get(f"/api/fichiers/{fichier_id}/")
+            self.assertEqual(resp_dl_a.status_code, 200)
+            self.assertEqual(resp_dl_a.headers.get("X-Content-Type-Options"), "nosniff")
+            resp_dl_a.close()
+
+            # Directeur de l'établissement B reçoit 404 (isolation stricte cross-tenant)
+            self.client.force_authenticate(user=directeur_b)
+            resp_dl_b = self.client.get(f"/api/fichiers/{fichier_id}/")
+            self.assertEqual(resp_dl_b.status_code, 404)
+

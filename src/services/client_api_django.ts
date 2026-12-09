@@ -336,6 +336,126 @@ export async function changer_mot_de_passe_api(
   return normaliser_utilisateur_api(res.utilisateur);
 }
 
+export async function demander_reinitialisation_api(identifiant: string): Promise<{
+  ok: boolean;
+  cible_masquee?: string;
+  otp_demo?: string;
+}> {
+  return requete_api<{ ok: boolean; cible_masquee?: string; otp_demo?: string }>(
+    '/api/auth/password/reset/',
+    {
+      methode: 'POST',
+      corps: { identifiant },
+      sans_reessai_auth: true,
+    }
+  );
+}
+
+export async function confirmer_reinitialisation_api(
+  identifiant: string,
+  code_otp: string,
+  nouveau_mot_de_passe: string
+): Promise<{ ok: boolean }> {
+  return requete_api<{ ok: boolean }>('/api/auth/password/reset/confirm/', {
+    methode: 'POST',
+    corps: { identifiant, code_otp, nouveau_mot_de_passe },
+    sans_reessai_auth: true,
+  });
+}
+
+export interface ReponseFichierTeleverseApi {
+  id: string;
+  id_etablissement: string;
+  nom_fichier: string;
+  type_mime: string;
+  taille_octets: number;
+  cree_le: string;
+  url_telechargement: string;
+}
+
+export async function televerser_fichier_api(
+  id_etablissement: string,
+  fichier: File
+): Promise<ReponseFichierTeleverseApi> {
+  if (!est_mode_backend_actif()) {
+    throw new ErreurApiDjango('Backend API non configuré.', 0);
+  }
+  const formulaire = new FormData();
+  formulaire.append('fichier', fichier);
+
+  const executer = () => {
+    const entetes: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Etablissement-Id': id_etablissement,
+    };
+    if (jeton_acces_memoire) entetes.Authorization = `Bearer ${jeton_acces_memoire}`;
+    const csrf = lire_cookie('csrftoken');
+    if (csrf) entetes['X-CSRFToken'] = csrf;
+
+    return fetch(
+      construire_url_api(`/api/etablissements/${encodeURIComponent(id_etablissement)}/fichiers/`),
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: entetes,
+        body: formulaire,
+      }
+    );
+  };
+
+  let reponse = await executer();
+  if (reponse.status === 401 && (await rafraichir_jeton_api())) {
+    reponse = await executer();
+  }
+
+  const texte = await reponse.text();
+  let donnees: unknown = null;
+  if (texte) {
+    try {
+      donnees = JSON.parse(texte);
+    } catch {
+      donnees = texte;
+    }
+  }
+  if (!reponse.ok) {
+    throw new ErreurApiDjango(extraire_message_erreur_drf(donnees, reponse.status), reponse.status, donnees);
+  }
+  return donnees as ReponseFichierTeleverseApi;
+}
+
+export async function telecharger_blob_fichier_api(
+  id_fichier: string,
+  apercu = false
+): Promise<{ blob: Blob; type_mime: string; nom_fichier: string } | null> {
+  if (!est_mode_backend_actif()) return null;
+  const suffixe = apercu ? '?apercu=1' : '';
+  const url = construire_url_api(`/api/fichiers/${encodeURIComponent(id_fichier)}/${suffixe}`);
+
+  const executer = () => {
+    const entetes: Record<string, string> = {};
+    if (jeton_acces_memoire) entetes.Authorization = `Bearer ${jeton_acces_memoire}`;
+    return fetch(url, {
+      method: 'GET',
+      credentials: 'include',
+      headers: entetes,
+    });
+  };
+
+  let reponse = await executer();
+  if (reponse.status === 401 && (await rafraichir_jeton_api())) {
+    reponse = await executer();
+  }
+  if (!reponse.ok) return null;
+
+  const blob = await reponse.blob();
+  const type_mime = reponse.headers.get('Content-Type') || blob.type || 'application/octet-stream';
+  const disp = reponse.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename\*?=(?:UTF-8''|"?)([^";]+)/i);
+  const nom_fichier = match?.[1] ? decodeURIComponent(match[1].replace(/"/g, '')) : 'document';
+  return { blob, type_mime, nom_fichier };
+}
+
+
 export interface ReponseVerificationInvitationApi {
   invitation: InvitationUtilisateur;
   etablissement: Pick<ConfigurationEtablissement, 'id' | 'nom' | 'nom_court' | 'type'>;

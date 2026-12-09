@@ -1,4 +1,7 @@
-"""Vues d'authentification (JWT cookies/Bearer, Google OAuth, profil, gestion comptes tenant et invitations)."""
+"""Vues d'authentification (JWT cookies/Bearer, Google OAuth, OTP reset, profil, comptes tenant et invitations)."""
+import hashlib
+import hmac
+import re
 import secrets
 import time
 from datetime import timedelta
@@ -22,13 +25,20 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from api.permissions import PermissionTenantRBAC
-from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
+from comptes.models import (
+    AffiliationEtablissement,
+    InvitationUtilisateur,
+    JetonReinitialisation,
+    Utilisateur,
+)
 from comptes.serializers import (
     ActivationInvitationSerializer,
     ChangementMotDePasseSerializer,
+    ConfirmationReinitialisationSerializer,
     CreationInvitationIndividuelleSerializer,
     CreationInvitationsGroupeSerializer,
     CreationUtilisateurTenantSerializer,
+    DemandeReinitialisationSerializer,
     InvitationUtilisateurSerializer,
     ModificationUtilisateurTenantSerializer,
     UtilisateurSerializer,
@@ -45,6 +55,48 @@ class ThrottleConnexion(AnonRateThrottle):
 
 class ThrottleInvitationPublique(AnonRateThrottle):
     scope = "invitation_public"
+
+
+class ThrottleReinitDemande(AnonRateThrottle):
+    scope = "password_reset"
+
+
+class ThrottleReinitConfirm(AnonRateThrottle):
+    scope = "password_reset_confirm"
+
+
+def _normaliser_telephone_recherche(brut: str) -> str:
+    nettoye = re.sub(r"[\s().-]", "", brut.strip())
+    return nettoye
+
+
+def _trouver_utilisateur_par_identifiant(identifiant: str) -> Utilisateur | None:
+    ident_propre = identifiant.strip()
+    if not ident_propre:
+        return None
+    par_courriel = Utilisateur.objects.filter(courriel__iexact=ident_propre.lower()).first()
+    if par_courriel:
+        return par_courriel
+
+    tel_norm = _normaliser_telephone_recherche(ident_propre)
+    if len(tel_norm) >= 6:
+        correspondances = list(
+            Utilisateur.objects.filter(telephone__in=[ident_propre, tel_norm])[:2]
+        )
+        if len(correspondances) == 1:
+            return correspondances[0]
+    return None
+
+
+def _masquer_identifiant(valeur: str) -> str:
+    brut = valeur.strip()
+    if "@" in brut:
+        local, domaine = brut.split("@", 1)
+        prefixe = local[:2] if len(local) >= 2 else local[:1]
+        return f"{prefixe}***@{domaine}"
+    if len(brut) >= 4:
+        return f"{brut[:2]}***{brut[-2:]}"
+    return "***"
 
 
 def _attacher_cookies_jwt(reponse: Response, refresh: RefreshToken) -> None:
@@ -109,14 +161,15 @@ def connexion_token_vue(request):
         )
 
     maintenant = timezone.now()
-    candidat = Utilisateur.objects.filter(courriel__iexact=identifiant).first()
+    candidat = _trouver_utilisateur_par_identifiant(identifiant)
     if candidat and candidat.verrouille_jusqua and candidat.verrouille_jusqua > maintenant:
         return Response(
             {"detail": "Compte temporairement verrouillé suite à plusieurs échecs. Réessayez plus tard."},
             status=status.HTTP_429_TOO_MANY_REQUESTS,
         )
 
-    utilisateur = authenticate(request, username=identifiant, password=mot_de_passe)
+    username_auth = candidat.courriel if candidat else identifiant
+    utilisateur = authenticate(request, username=username_auth, password=mot_de_passe)
     if not utilisateur:
         if candidat:
             echec = candidat.tentatives_connexion_echouees + 1
@@ -278,6 +331,180 @@ def changer_mot_de_passe_vue(request):
             categorie="AUTH",
         )
     return Response({"utilisateur": UtilisateurSerializer(utilisateur).data})
+
+
+def _hash_otp(code: str) -> str:
+    return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ThrottleReinitDemande])
+@transaction.atomic
+def demander_reinitialisation_vue(request):
+    serializer = DemandeReinitialisationSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    identifiant = str(
+        serializer.validated_data.get("identifiant")
+        or serializer.validated_data.get("courriel")
+        or ""
+    ).strip()
+    if not identifiant:
+        return Response(
+            {"detail": "Courriel ou numéro de téléphone requis."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    utilisateur = _trouver_utilisateur_par_identifiant(identifiant)
+    if not utilisateur or not utilisateur.est_actif:
+        return Response(
+            {
+                "ok": True,
+                "cible_masquee": _masquer_identifiant(identifiant),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    maintenant = timezone.now()
+    JetonReinitialisation.objects.filter(
+        utilisateur=utilisateur, utilise_le__isnull=True
+    ).update(utilise_le=maintenant)
+
+    code_otp = f"{secrets.randbelow(900000) + 100000}"
+    JetonReinitialisation.objects.create(
+        utilisateur=utilisateur,
+        empreinte=_hash_otp(code_otp),
+        expire_le=maintenant + timedelta(minutes=15),
+    )
+
+    sujet = "Code de réinitialisation de votre mot de passe — Klasik ERP"
+    corps = (
+        f"Bonjour {utilisateur.nom_complet},\n\n"
+        f"Votre code de vérification à usage unique est : {code_otp}\n"
+        f"Ce code expire dans 15 minutes.\n\n"
+        f"Si vous n'êtes pas à l'origine de cette demande, ignorez ce message."
+    )
+    email_backend = str(getattr(settings, "EMAIL_BACKEND", "")).lower()
+    envoi_reussi = True
+    try:
+        send_mail(
+            subject=sujet,
+            message=corps,
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@klasik-erp.org"),
+            recipient_list=[utilisateur.courriel],
+            fail_silently=False,
+        )
+    except Exception:
+        envoi_reussi = False
+
+    premiere_aff = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).first()
+    if premiere_aff:
+        enregistrer_audit(
+            etablissement_id=premiere_aff.etablissement_id,
+            utilisateur=utilisateur,
+            role=premiere_aff.id_role,
+            action="Demande de réinitialisation mot de passe (OTP)",
+            cible=utilisateur.courriel,
+            categorie="AUTH",
+        )
+
+    reponse_data: dict[str, object] = {
+        "ok": True,
+        "cible_masquee": _masquer_identifiant(utilisateur.courriel),
+    }
+    if settings.DEBUG and "console" in email_backend and envoi_reussi:
+        reponse_data["otp_demo"] = code_otp
+    return Response(reponse_data, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ThrottleReinitConfirm])
+@transaction.atomic
+def confirmer_reinitialisation_vue(request):
+    serializer = ConfirmationReinitialisationSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    d = serializer.validated_data
+    identifiant = str(d.get("identifiant") or d.get("courriel") or "").strip()
+    code_saisi = str(d.get("code_otp") or d.get("code") or "").strip()
+    nouveau = str(d["nouveau_mot_de_passe"])
+
+    if not identifiant or not code_saisi:
+        return Response(
+            {"detail": "Identifiant et code de vérification requis."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    utilisateur = _trouver_utilisateur_par_identifiant(identifiant)
+    if not utilisateur or not utilisateur.est_actif:
+        return Response(
+            {"detail": "Code de vérification invalide ou expiré."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    maintenant = timezone.now()
+    jeton = (
+        JetonReinitialisation.objects.select_for_update()
+        .filter(utilisateur=utilisateur, utilise_le__isnull=True)
+        .order_by("-cree_le")
+        .first()
+    )
+    if not jeton or jeton.expire_le <= maintenant or jeton.tentatives_echouees >= 5:
+        return Response(
+            {"detail": "Code de vérification invalide ou expiré. Demandez un nouveau code."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not hmac.compare_digest(_hash_otp(code_saisi), jeton.empreinte):
+        jeton.tentatives_echouees += 1
+        champs = ["tentatives_echouees"]
+        if jeton.tentatives_echouees >= 5:
+            jeton.utilise_le = maintenant
+            champs.append("utilise_le")
+        jeton.save(update_fields=champs)
+        return Response(
+            {"detail": "Code de vérification incorrect."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        validate_password(nouveau, user=utilisateur)
+    except DjangoValidationError as exc:
+        return Response(
+            {"nouveau_mot_de_passe": list(exc.messages)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    utilisateur.set_password(nouveau)
+    utilisateur.doit_changer_mot_de_passe = False
+    utilisateur.mot_de_passe_mis_a_jour_le = maintenant
+    utilisateur.tentatives_connexion_echouees = 0
+    utilisateur.verrouille_jusqua = None
+    utilisateur.save(
+        update_fields=[
+            "password",
+            "doit_changer_mot_de_passe",
+            "mot_de_passe_mis_a_jour_le",
+            "tentatives_connexion_echouees",
+            "verrouille_jusqua",
+        ]
+    )
+
+    jeton.utilise_le = maintenant
+    jeton.save(update_fields=["utilise_le"])
+
+    premiere_aff = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).first()
+    if premiere_aff:
+        enregistrer_audit(
+            etablissement_id=premiere_aff.etablissement_id,
+            utilisateur=utilisateur,
+            role=premiere_aff.id_role,
+            action="Mot de passe réinitialisé via code OTP",
+            cible=utilisateur.courriel,
+            categorie="AUTH",
+        )
+    return Response({"ok": True}, status=status.HTTP_200_OK)
+
 
 
 @api_view(["POST"])

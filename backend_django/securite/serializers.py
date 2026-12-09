@@ -2,7 +2,13 @@
 from rest_framework import serializers
 
 from api.mixins import TenantSerializerValidationMixin
-from securite.models import ConsentementRgpd, DemandeRgpd, EntreeJournalAudit, LotImportation
+from securite.models import (
+    ConsentementRgpd,
+    DemandeRgpd,
+    EntreeJournalAudit,
+    FichierTeleverse,
+    LotImportation,
+)
 
 
 class EntreeJournalAuditSerializer(serializers.ModelSerializer):
@@ -31,3 +37,23 @@ class LotImportationSerializer(serializers.ModelSerializer):
         model = LotImportation
         fields = "__all__"
         read_only_fields = ["id_etablissement", "importe_le"]
+
+
+class FichierTeleverseSerializer(serializers.ModelSerializer):
+    url_telechargement = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FichierTeleverse
+        fields = [
+            "id",
+            "id_etablissement",
+            "nom_fichier",
+            "type_mime",
+            "taille_octets",
+            "cree_le",
+            "url_telechargement",
+        ]
+        read_only_fields = fields
+
+    def get_url_telechargement(self, obj: FichierTeleverse) -> str:
+        return f"/api/fichiers/{obj.id}/"
