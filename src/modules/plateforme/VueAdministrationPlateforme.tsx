@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  CreditCard,
   Globe,
   Mail,
   MapPin,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { BadgeTypeEtablissement } from '../../composants/interface/BadgeTypeEtablissement';
 import { Bouton } from '../../composants/interface/Bouton';
@@ -26,16 +28,29 @@ import { LogoEtablissement } from '../../composants/interface/LogoEtablissement'
 import { LogoPlateforme } from '../../composants/interface/LogoPlateforme';
 import { ModaleConfirmationAction } from '../../composants/interface/ModaleConfirmationAction';
 import {
+  convertir_prix_forfait_devise_vers_usd,
+  convertir_prix_forfait_usd_vers_devise,
+  obtenir_definition_forfait,
   obtenir_catalogue_forfaits_localise,
-  TARIFS_MENSUELS_USD_SAAS,
+  TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
   resoudre_statut_abonnement_saas,
 } from '../../configuration/forfaits_saas';
 import { obtenir_nom_pays_localise } from '../../configuration/regions_devises';
 import { utiliserErp } from '../../contexte/ContexteErp';
-import { ConfigurationEtablissement, ConfigurationPlateforme } from '../../modeles/erp';
-import { formater_date_fr, formater_montant } from '../../services/service_donnees';
+import {
+  ConfigurationEtablissement,
+  ConfigurationPlateforme,
+  ConfigurationTarifsForfaits,
+  UtilisateurPlateforme,
+} from '../../modeles/erp';
+import {
+  convertir_devise_vers_pivot,
+  formater_date_fr,
+  formater_montant,
+} from '../../services/service_donnees';
 import {
   est_mode_backend_actif,
+  lister_tout_api,
   verifier_document_public_api,
 } from '../../services/client_api_django';
 import { traiter_image_logo } from '../../utilitaires/image_logo';
@@ -55,13 +70,17 @@ const COULEURS_MARQUE: {
 ];
 
 export const VueAdministrationPlateforme: React.FC = () => {
-  const { locale } = utiliserTraduction();
+  const { locale, langue } = utiliserTraduction();
   const {
     configuration_plateforme,
     mettre_a_jour_configuration_plateforme,
+    actualiser_donnees_plateforme,
     reinitialiser_configuration_plateforme,
     etablissements,
     utilisateurs,
+    utilisateur_actif,
+    devise_active,
+    etablissement_actif,
     tous_les_apprenants,
     tous_les_paiements,
     tous_les_documents,
@@ -74,7 +93,29 @@ export const VueAdministrationPlateforme: React.FC = () => {
     ajouter_toast,
   } = utiliserErp();
 
-  const [onglet_actif, definir_onglet_actif] = useState<'reseau' | 'marque'>('reseau');
+  const [onglet_actif, definir_onglet_actif] = useState<
+    'reseau' | 'marque' | 'forfaits' | 'utilisateurs'
+  >('reseau');
+  const [actualisation_en_cours, definir_actualisation_en_cours] = useState(false);
+  const [recherche_utilisateurs, definir_recherche_utilisateurs] = useState('');
+  const [enregistrement_forfaits, definir_enregistrement_forfaits] = useState(false);
+  const [tarifs_ebauche, definir_tarifs_ebauche] = useState<ConfigurationTarifsForfaits>(
+    () => configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT
+  );
+  const [utilisateurs_globaux, definir_utilisateurs_globaux] = useState<UtilisateurPlateforme[]>(
+    () =>
+      utilisateurs.map((utilisateur) => ({
+        id: utilisateur.id,
+        nom_complet: utilisateur.nom_complet,
+        courriel: utilisateur.courriel,
+        telephone: utilisateur.telephone,
+        initiales_avatar: utilisateur.initiales_avatar,
+        est_super_admin_plateforme: Boolean(utilisateur.est_super_admin_plateforme),
+        est_actif: utilisateur.est_actif !== false,
+        cree_le: '',
+        affiliations: utilisateur.affiliations,
+      }))
+  );
   const [recherche_verification, definir_recherche_verification] = useState('');
   const [verification_serveur_plateforme, definir_verification_serveur_plateforme] = useState<{
     numero_document: string;
@@ -96,24 +137,138 @@ export const VueAdministrationPlateforme: React.FC = () => {
     definir_ebauche(configuration_plateforme);
   }, [configuration_plateforme]);
 
+  useEffect(() => {
+    definir_tarifs_ebauche(
+      configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT
+    );
+  }, [configuration_plateforme.tarifs_forfaits_usd]);
+
+  const actualiser_donnees = useCallback(async () => {
+    definir_actualisation_en_cours(true);
+    try {
+      const actualisation_ok = await actualiser_donnees_plateforme();
+      if (!actualisation_ok) return;
+      if (est_mode_backend_actif()) {
+        const comptes = await lister_tout_api<UtilisateurPlateforme>(
+          '/api/plateforme/utilisateurs/'
+        );
+        definir_utilisateurs_globaux(comptes);
+      } else {
+        definir_utilisateurs_globaux(
+          utilisateurs.map((utilisateur) => ({
+            id: utilisateur.id,
+            nom_complet: utilisateur.nom_complet,
+            courriel: utilisateur.courriel,
+            telephone: utilisateur.telephone,
+            initiales_avatar: utilisateur.initiales_avatar,
+            est_super_admin_plateforme: Boolean(utilisateur.est_super_admin_plateforme),
+            est_actif: utilisateur.est_actif !== false,
+            cree_le: '',
+            affiliations: utilisateur.affiliations,
+          }))
+        );
+      }
+      ajouter_toast({
+        titre: t_ui("Données de la plateforme actualisées"),
+        variante: 'success',
+      });
+    } catch (erreur) {
+      ajouter_toast({
+        titre: t_ui("Actualisation des utilisateurs impossible"),
+        description:
+          erreur instanceof Error
+            ? erreur.message
+            : t_ui("Erreur de synchronisation avec le serveur."),
+        variante: 'error',
+      });
+    } finally {
+      definir_actualisation_en_cours(false);
+    }
+  }, [actualiser_donnees_plateforme, utilisateurs, ajouter_toast]);
+
+  useEffect(() => {
+    void actualiser_donnees();
+  }, [actualiser_donnees]);
+
+  const catalogue_forfaits = useMemo(
+    () =>
+      obtenir_catalogue_forfaits_localise(
+        langue,
+        tarifs_ebauche,
+        devise_active,
+        etablissement_actif.taux_change_usd
+      ),
+    [langue, tarifs_ebauche, devise_active, etablissement_actif.taux_change_usd]
+  );
+
+  const modifier_tarif_forfait = (
+    offre: ConfigurationEtablissement['offre_saas'],
+    modifications: Partial<ConfigurationTarifsForfaits[ConfigurationEtablissement['offre_saas']]>
+  ) => {
+    definir_tarifs_ebauche((precedent) => ({
+      ...precedent,
+      [offre]: { ...precedent[offre], ...modifications },
+    }));
+  };
+
+  const enregistrer_tarifs_forfaits = async (evenement: React.FormEvent) => {
+    evenement.preventDefault();
+    definir_enregistrement_forfaits(true);
+    try {
+      await mettre_a_jour_configuration_plateforme({ tarifs_forfaits_usd: tarifs_ebauche });
+    } finally {
+      definir_enregistrement_forfaits(false);
+    }
+  };
+
   const indicateurs = useMemo(() => {
     const nombre_pays = new Set(etablissements.map((etab) => etab.code_pays)).size;
     const total_apprenants = tous_les_apprenants.length;
+    const nombre_essais = etablissements.filter(
+      (etab) => resoudre_statut_abonnement_saas(etab) === 'ESSAI_14J'
+    ).length;
+    const abonnements_payes = etablissements.filter(
+      (etab) => resoudre_statut_abonnement_saas(etab) === 'PAYE'
+    ).length;
     const revenu_mensuel_usd = etablissements.reduce((somme, etab) => {
       if (resoudre_statut_abonnement_saas(etab) !== 'PAYE') return somme;
-      return somme + TARIFS_MENSUELS_USD_SAAS[etab.offre_saas];
+      return (
+        somme +
+        obtenir_definition_forfait(etab.offre_saas, langue, configuration_plateforme.tarifs_forfaits_usd)
+          .prix_mensuel_usd
+      );
     }, 0);
     const total_encaisse_pivot = tous_les_paiements
       .filter((paiement) => paiement.statut === 'VALIDE')
       .reduce((somme, paiement) => somme + paiement.montant_htg, 0);
-    return { nombre_pays, total_apprenants, revenu_mensuel_usd, total_encaisse_pivot };
-  }, [etablissements, tous_les_apprenants, tous_les_paiements]);
+    return {
+      nombre_pays,
+      total_apprenants,
+      nombre_essais,
+      abonnements_payes,
+      utilisateurs_actifs: utilisateurs_globaux.filter((u) => u.est_actif).length,
+      revenu_mensuel_pivot_htg: convertir_devise_vers_pivot(
+        revenu_mensuel_usd,
+        'USD',
+        etablissement_actif.taux_change_usd
+      ),
+      total_encaisse_pivot,
+    };
+  }, [
+    etablissements,
+    tous_les_apprenants,
+    tous_les_paiements,
+    utilisateurs_globaux,
+    configuration_plateforme.tarifs_forfaits_usd,
+    etablissement_actif.taux_change_usd,
+    langue,
+  ]);
 
   const proprietaires_par_etablissement = useMemo(() => {
     const carte = new Map<string, { nom_complet: string; courriel: string }>();
     for (const etab of etablissements) {
       const utilisateur_designe = etab.id_proprietaire
-        ? utilisateurs.find((u) => u.id === etab.id_proprietaire)
+        ? utilisateurs_globaux.find((u) => u.id === etab.id_proprietaire)
         : undefined;
       if (utilisateur_designe) {
         carte.set(etab.id, {
@@ -123,7 +278,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
         continue;
       }
 
-      const utilisateurs_etab = utilisateurs.filter(
+      const utilisateurs_etab = utilisateurs_globaux.filter(
         (u) =>
           !u.est_super_admin_plateforme &&
           u.affiliations.some((aff) => aff.id_etablissement === etab.id)
@@ -169,7 +324,18 @@ export const VueAdministrationPlateforme: React.FC = () => {
       });
     }
     return carte;
-  }, [etablissements, utilisateurs]);
+  }, [etablissements, utilisateurs_globaux]);
+
+  const utilisateurs_filtres = useMemo(() => {
+    const requete = recherche_utilisateurs.trim().toLocaleLowerCase(locale);
+    if (!requete) return utilisateurs_globaux;
+    return utilisateurs_globaux.filter(
+      (utilisateur) =>
+        utilisateur.nom_complet.toLocaleLowerCase(locale).includes(requete) ||
+        utilisateur.courriel.toLocaleLowerCase(locale).includes(requete) ||
+        utilisateur.telephone.toLocaleLowerCase(locale).includes(requete)
+    );
+  }, [utilisateurs_globaux, recherche_utilisateurs, locale]);
 
   const document_correspondant = useMemo(() => {
     const requete = recherche_verification.trim().toLowerCase();
@@ -265,12 +431,40 @@ export const VueAdministrationPlateforme: React.FC = () => {
             <span>{t_ui("Réseau (")}{etablissements.length})</span>
           </Bouton>
           <Bouton
+            variante={onglet_actif === 'forfaits' ? 'principal' : 'secondaire'}
+            taille="sm"
+            onClick={() => definir_onglet_actif('forfaits')}
+          >
+            <CreditCard className="w-4 h-4" />
+            <span>{t_ui("Forfaits & tarifs")}</span>
+          </Bouton>
+          <Bouton
+            variante={onglet_actif === 'utilisateurs' ? 'principal' : 'secondaire'}
+            taille="sm"
+            onClick={() => definir_onglet_actif('utilisateurs')}
+          >
+            <Users className="w-4 h-4" />
+            <span>{t_ui("Utilisateurs globaux (")}{utilisateurs_globaux.length})</span>
+          </Bouton>
+          <Bouton
             variante={onglet_actif === 'marque' ? 'principal' : 'secondaire'}
             taille="sm"
             onClick={() => definir_onglet_actif('marque')}
           >
             <Palette className="w-4 h-4" />
             <span>{t_ui("Identité & Marque blanche")}</span>
+          </Bouton>
+          <Bouton
+            variante="secondaire"
+            taille="sm"
+            disabled={actualisation_en_cours}
+            onClick={() => void actualiser_donnees()}
+            title={t_ui("Actualiser les données de la plateforme")}
+          >
+            <RotateCcw
+              className={`w-4 h-4 ${actualisation_en_cours ? 'animate-spin' : ''}`}
+            />
+            <span>{t_ui("Actualiser")}</span>
           </Bouton>
           <Bouton
             variante="secondaire"
@@ -286,11 +480,11 @@ export const VueAdministrationPlateforme: React.FC = () => {
       {onglet_actif === 'reseau' ? (
         <>
           {/* Indicateurs plateforme mondiale */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-4">
             <Carte>
               <div className="text-xs text-slate-500">{t_ui("Établissements actifs")}</div>
               <div className="text-2xl font-display font-bold mt-1 tabular-nums">
-                {etablissements.length}
+                {etablissements.filter((etab) => etab.statut !== 'SUSPENDU').length}
               </div>
               <div className="text-[11px] text-slate-400 mt-1">
                 {t_ui("Déployés dans")} {indicateurs.nombre_pays} {t_ui("pays")}
@@ -306,18 +500,56 @@ export const VueAdministrationPlateforme: React.FC = () => {
               </div>
             </Carte>
             <Carte>
+              <div className="text-xs text-slate-500">{t_ui("Essais en cours")}</div>
+              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
+                {indicateurs.nombre_essais}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">{t_ui("Abonnements d’essai actifs")}</div>
+            </Carte>
+            <Carte>
+              <div className="text-xs text-slate-500">{t_ui("Abonnements payés")}</div>
+              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
+                {indicateurs.abonnements_payes}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">{t_ui("Forfaits facturés")}</div>
+            </Carte>
+            <Carte>
+              <div className="text-xs text-slate-500">{t_ui("Utilisateurs actifs globaux")}</div>
+              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
+                {indicateurs.utilisateurs_actifs}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                {t_ui("Sur")} {utilisateurs_globaux.length} {t_ui("comptes")}
+              </div>
+            </Carte>
+            <Carte>
               <div className="text-xs text-slate-500">{t_ui("MRR Plateforme (estimé)")}</div>
               <div className="text-2xl font-display font-bold mt-1 font-mono tabular-nums text-emerald-600">
-                {indicateurs.revenu_mensuel_usd.toLocaleString(locale)} {t_ui("USD / mois")}
+                {formater_montant(
+                  indicateurs.revenu_mensuel_pivot_htg,
+                  devise_active,
+                  etablissement_actif.taux_change_usd,
+                  locale
+                )}{' '}
+                {t_ui("/mois")}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">{t_ui("Facturation multi-devises SaaS")}</div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                {t_ui("Devise affichée : {p0}", { p0: devise_active })}
+              </div>
             </Carte>
             <Carte>
               <div className="text-xs text-slate-500">{t_ui("Volume encaissé consolidé")}</div>
               <div className="text-2xl font-display font-bold mt-1 font-mono tabular-nums">
-                {formater_montant(indicateurs.total_encaisse_pivot, 'USD')}
+                {formater_montant(
+                  indicateurs.total_encaisse_pivot,
+                  devise_active,
+                  etablissement_actif.taux_change_usd,
+                  locale
+                )}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">{t_ui("Équivalent USD agrégé")}</div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                {t_ui("Devise affichée : {p0}", { p0: devise_active })}
+              </div>
             </Carte>
           </div>
 
@@ -353,6 +585,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
                       nom_complet: (etab.proprietaire_nom || etab.nom_direction || '').trim(),
                       courriel: (etab.proprietaire_courriel || etab.courriel || '').trim(),
                     };
+                    const peut_basculer =
+                      !est_mode_backend_actif() || etab.id_proprietaire === utilisateur_actif.id;
                     return (
                       <tr key={etab.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                         <td className="px-4 py-3">
@@ -426,7 +660,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
                               }}
                               className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                             >
-                              {obtenir_catalogue_forfaits_localise().map((f) => (
+                              {catalogue_forfaits.map((f) => (
                                 <option key={f.nom} value={f.nom}>
                                   {t_ui(f.nom)} ({f.libelle_prix})
                                 </option>
@@ -456,9 +690,15 @@ export const VueAdministrationPlateforme: React.FC = () => {
                             <Bouton
                               variante="secondaire"
                               taille="sm"
+                              disabled={!peut_basculer}
+                              title={
+                                peut_basculer
+                                  ? t_ui("Ouvrir cet établissement")
+                                  : t_ui("Vous ne pouvez ouvrir que vos propres établissements.")
+                              }
                               onClick={() => {
                                 changer_etablissement(etab.id);
-                                definir_route_active('tableau_de_bord');
+                                if (peut_basculer) definir_route_active('tableau_de_bord');
                               }}
                             >
                               <span>{t_ui("Ouvrir")}</span>
@@ -581,7 +821,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
             )}
           </Carte>
         </>
-      ) : (
+      ) : onglet_actif === 'marque' ? (
         /* Onglet 2 : Configuration Marque Blanche de la plateforme SaaS */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={gerer_enregistrement_plateforme} className="lg:col-span-8 space-y-6">
@@ -901,6 +1141,201 @@ export const VueAdministrationPlateforme: React.FC = () => {
                   <span className="truncate">{ebauche.adresse_siege}</span>
                 </div>
               </div>
+            </div>
+          </Carte>
+        </div>
+      ) : onglet_actif === 'forfaits' ? (
+        <form onSubmit={enregistrer_tarifs_forfaits} className="space-y-4">
+          <Carte className="space-y-4">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-display font-bold">{t_ui("Forfaits SaaS & quotas")}</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {t_ui("Les prix sont saisis en {p0} et convertis en USD avant enregistrement.", {
+                    p0: devise_active,
+                  })}{' '}
+                  {t_ui("Laissez le quota vide pour un nombre d’apprenants illimité.")}
+                </p>
+              </div>
+              <CreditCard className="w-5 h-5 text-slate-400 shrink-0" />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {catalogue_forfaits.map((forfait) => {
+                const tarif = tarifs_ebauche[forfait.nom];
+                return (
+                  <div
+                    key={forfait.nom}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-semibold text-sm">{t_ui(forfait.nom)}</div>
+                      {forfait.recommande && (
+                        <span className="text-[10px] rounded-full border px-2 py-0.5">
+                          {t_ui("Recommandé")}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-500 min-h-8">
+                      {forfait.description}
+                    </p>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">
+                        {t_ui("Prix mensuel ({p0})", { p0: devise_active })}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        required
+                        value={convertir_prix_forfait_usd_vers_devise(
+                          tarif.prix_mensuel_usd,
+                          devise_active,
+                          etablissement_actif.taux_change_usd
+                        )}
+                        onChange={(e) =>
+                          modifier_tarif_forfait(forfait.nom, {
+                            prix_mensuel_usd:
+                              e.currentTarget.value === ''
+                                ? 0
+                                : convertir_prix_forfait_devise_vers_usd(
+                                    Number(e.currentTarget.value),
+                                    devise_active,
+                                    etablissement_actif.taux_change_usd
+                                  ),
+                          })
+                        }
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">
+                        {t_ui("Quota d’apprenants")}
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={tarif.quota_apprenants ?? ''}
+                        placeholder={t_ui("Illimité")}
+                        onChange={(e) =>
+                          modifier_tarif_forfait(forfait.nom, {
+                            quota_apprenants:
+                              e.currentTarget.value === ''
+                                ? null
+                                : Number(e.currentTarget.value),
+                          })
+                        }
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-end pt-1">
+              <Bouton
+                type="submit"
+                variante="principal"
+                taille="sm"
+                disabled={enregistrement_forfaits}
+              >
+                <Save className="w-4 h-4" />
+                <span>{t_ui("Enregistrer les forfaits")}</span>
+              </Bouton>
+            </div>
+          </Carte>
+        </form>
+      ) : (
+        <div className="space-y-4">
+          <Carte className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-display font-bold">{t_ui("Utilisateurs globaux")}</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {t_ui("{p0} comptes sur l’ensemble de la plateforme", {
+                    p0: utilisateurs_globaux.length,
+                  })}
+                </p>
+              </div>
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={recherche_utilisateurs}
+                  onChange={(e) => definir_recherche_utilisateurs(e.target.value)}
+                  placeholder={t_ui("Rechercher par nom, courriel ou téléphone")}
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+            </div>
+          </Carte>
+          <Carte rembourrage="aucun">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-slate-500">
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Utilisateur")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Courriel")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Téléphone")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Établissements")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Statut")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Créé le")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {utilisateurs_filtres.map((utilisateur) => {
+                    const noms_etablissements = utilisateur.affiliations
+                      .map(
+                        (affiliation) =>
+                          etablissements.find((etab) => etab.id === affiliation.id_etablissement)
+                            ?.nom_court ?? affiliation.id_etablissement
+                      )
+                      .join(', ');
+                    return (
+                      <tr key={utilisateur.id}>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900 dark:text-slate-100">
+                            {utilisateur.nom_complet}
+                          </div>
+                          {utilisateur.est_super_admin_plateforme && (
+                            <div className="text-[10px] text-indigo-600 dark:text-indigo-300">
+                              {t_ui("Super-administrateur plateforme")}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">{utilisateur.courriel}</td>
+                        <td className="px-4 py-3">{utilisateur.telephone || '—'}</td>
+                        <td className="px-4 py-3">
+                          {noms_etablissements || t_ui("Aucune affiliation")}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                              utilisateur.est_actif
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                                : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {utilisateur.est_actif ? t_ui("Actif") : t_ui("Inactif")}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          {utilisateur.cree_le
+                            ? new Date(utilisateur.cree_le).toLocaleDateString(locale)
+                            : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {utilisateurs_filtres.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                        {t_ui("Aucun utilisateur trouvé.")}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </Carte>
         </div>

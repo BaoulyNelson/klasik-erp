@@ -3,17 +3,16 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
-  Globe,
   KeyRound,
   Lock,
   Mail,
   Plus,
   ShieldCheck,
-  X,
 } from 'lucide-react';
 import {
   LangueSupportee,
-  OPTIONS_LANGUES, t_ui, utiliserTraduction,
+  t_ui,
+  utiliserTraduction,
 } from '../../configuration/internationalisation';
 import { obtenir_role_localise } from '../../configuration/roles_permissions';
 import { EST_MODE_DEMO } from '../../configuration/mode_demo';
@@ -22,14 +21,12 @@ import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { Bouton } from '../interface/Bouton';
 import { ChampMotDePasse } from '../interface/ChampMotDePasse';
 import { JaugeForceMotDePasse } from '../interface/JaugeForceMotDePasse';
-import { LogoPlateforme } from '../interface/LogoPlateforme';
+import { Modale } from '../interface/Modale';
 
 const TEXTES_CONNEXION: Record<
   LangueSupportee,
   {
     creer_etab: string;
-    retour_accueil: string;
-    retour_espace: string;
     badge_rbac: string;
     titre_connexion: string;
     sous_titre_connexion: string;
@@ -51,8 +48,6 @@ const TEXTES_CONNEXION: Record<
 > = {
   fr: {
     creer_etab: 'Créer mon établissement',
-    retour_accueil: 'Retour à l’accueil',
-    retour_espace: 'Revenir à l’espace de travail',
     badge_rbac: 'Accès sécurisé RBAC',
     titre_connexion: 'Connexion à votre espace',
     sous_titre_connexion:
@@ -76,8 +71,6 @@ const TEXTES_CONNEXION: Record<
   },
   en: {
     creer_etab: 'Create my institution',
-    retour_accueil: 'Back to home',
-    retour_espace: 'Return to workspace',
     badge_rbac: 'RBAC Secure Access',
     titre_connexion: 'Sign in to your workspace',
     sous_titre_connexion:
@@ -101,8 +94,6 @@ const TEXTES_CONNEXION: Record<
   },
   es: {
     creer_etab: 'Crear mi institución',
-    retour_accueil: 'Volver al inicio',
-    retour_espace: 'Volver al espacio de trabajo',
     badge_rbac: 'Acceso seguro RBAC',
     titre_connexion: 'Iniciar sesión',
     sous_titre_connexion:
@@ -126,8 +117,6 @@ const TEXTES_CONNEXION: Record<
   },
   ht: {
     creer_etab: 'Kreye etablisman mwen',
-    retour_accueil: 'Retounen lakay',
-    retour_espace: 'Retounen nan espas travay la',
     badge_rbac: 'Aksè sekirize RBAC',
     titre_connexion: 'Koneksyon nan espas ou',
     sous_titre_connexion:
@@ -154,12 +143,10 @@ const TEXTES_CONNEXION: Record<
 export const EcranConnexion: React.FC = () => {
   utiliserTraduction();
   const {
-    mode_affichage,
     ecran_connexion_ouvert,
     definir_ecran_connexion_ouvert,
     definir_modale_nouvel_etablissement_ouverte,
     langue_active,
-    definir_langue_active,
     connecter_utilisateur,
     connecter_avec_google,
     authentifier_par_identifiants,
@@ -167,8 +154,6 @@ export const EcranConnexion: React.FC = () => {
     confirmer_reinitialisation_mot_de_passe,
     etablissements,
     utilisateurs,
-    utilisateur_actif,
-    ajouter_toast,
     configuration_plateforme,
   } = utiliserErp();
 
@@ -197,8 +182,6 @@ export const EcranConnexion: React.FC = () => {
   const [otp_demo_reinit, definir_otp_demo_reinit] = useState<string | null>(null);
   const [erreur_reinit, definir_erreur_reinit] = useState<string | null>(null);
   const [chargement_reinit, definir_chargement_reinit] = useState(false);
-
-  if (!ecran_connexion_ouvert) return null;
 
   const super_utilisateur =
     utilisateurs.find((utilisateur) => utilisateur.est_super_admin_plateforme) ?? utilisateurs[0];
@@ -291,76 +274,13 @@ export const EcranConnexion: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-50 dark:bg-slate-950 overflow-y-auto">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
-          <div className="flex items-center gap-3">
-            <LogoPlateforme configuration={configuration_plateforme} taille="moyen" />
-            <div>
-              <div className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
-                {configuration_plateforme.nom_plateforme}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {configuration_plateforme.accroche_courte}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <Globe className="w-3.5 h-3.5 text-slate-400" />
-              <select
-                aria-label={t_ui("Language")}
-                value={langue_active}
-                onChange={(e) => definir_langue_active(e.target.value as LangueSupportee)}
-                className="text-xs font-medium bg-transparent text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
-              >
-                {OPTIONS_LANGUES.map((opt) => (
-                  <option
-                    key={opt.code}
-                    value={opt.code}
-                    className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                  >
-                    {opt.code_court} · {opt.libelle}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {configuration_plateforme.autoriser_creation_autonome && (
-              <Bouton
-                variante="principal"
-                taille="sm"
-                onClick={() => {
-                  definir_ecran_connexion_ouvert(false);
-                  definir_modale_nouvel_etablissement_ouverte(true);
-                }}
-              >
-                <Plus className="w-4 h-4" />
-                <span>{txt.creer_etab}</span>
-              </Bouton>
-            )}
-            <Bouton
-              variante="secondaire"
-              taille="sm"
-              onClick={() => {
-                definir_ecran_connexion_ouvert(false);
-                if (mode_affichage === 'espace_travail') {
-                  ajouter_toast({
-                    titre: t_ui("Session maintenue"),
-                    description: t_ui("Vous êtes connecté en tant que {p0}.", { p0: utilisateur_actif.nom_complet }),
-                    variante: 'info',
-                  });
-                }
-              }}
-            >
-              <X className="w-4 h-4" />
-              <span>
-                {mode_affichage === 'accueil' ? txt.retour_accueil : txt.retour_espace}
-              </span>
-            </Bouton>
-          </div>
-        </div>
-
+    <Modale
+      ouverte={ecran_connexion_ouvert}
+      sur_fermeture={() => definir_ecran_connexion_ouvert(false)}
+      titre={txt.titre_connexion}
+      sous_titre={txt.sous_titre_connexion}
+      classe_largeur_max={EST_MODE_DEMO ? 'max-w-6xl' : 'max-w-lg'}
+    >
         <div
           className={
             EST_MODE_DEMO
@@ -377,12 +297,6 @@ export const EcranConnexion: React.FC = () => {
                     <ShieldCheck className="w-4 h-4" />
                     <span>{txt.badge_rbac}</span>
                   </div>
-                  <h2 className="text-xl font-display font-bold text-slate-900 dark:text-slate-100">
-                    {txt.titre_connexion}
-                  </h2>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                    {txt.sous_titre_connexion}
-                  </p>
 
                   <form onSubmit={gerer_connexion_manuelle} className="mt-5 space-y-4">
                     <div>
@@ -770,7 +684,6 @@ export const EcranConnexion: React.FC = () => {
           </div>
           )}
         </div>
-      </div>
-    </div>
+    </Modale>
   );
 };

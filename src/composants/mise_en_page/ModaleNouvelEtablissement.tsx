@@ -46,6 +46,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     modale_nouvel_etablissement_ouverte,
     definir_modale_nouvel_etablissement_ouverte,
     offre_saas_creation_selectionnee,
+    configuration_plateforme,
     creer_etablissement_complet,
     utilisateur_actif,
     est_authentifie,
@@ -847,11 +848,16 @@ export const ModaleNouvelEtablissement: React.FC = () => {
             <div className="flex items-center justify-between mb-1.5">
               <label className="block font-semibold">{t_ui("Forfait SaaS de l’établissement")}</label>
               <span className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 font-semibold">
-                {t_ui("Sélectionné :")} {t_ui(offre_saas)} ({obtenir_definition_forfait(offre_saas).libelle_prix}{t_ui("/mois)")}
+                {t_ui("Sélectionné :")} {t_ui(offre_saas)} ({obtenir_definition_forfait(offre_saas, undefined, configuration_plateforme.tarifs_forfaits_usd, devise, 132).libelle_prix}{t_ui("/mois)")}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {obtenir_catalogue_forfaits_localise().map((forfait_option) => {
+              {obtenir_catalogue_forfaits_localise(
+                undefined,
+                configuration_plateforme.tarifs_forfaits_usd,
+                devise,
+                132
+              ).map((forfait_option) => {
                 const actif = offre_saas === forfait_option.nom;
                 return (
                   <button
@@ -897,7 +903,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-amber-900 dark:text-amber-200">
                     {t_ui("Activation du forfait payant (")}{t_ui(offre_saas)} ·{' '}
-                    {obtenir_definition_forfait(offre_saas).libelle_prix}{t_ui("/mois)")}
+                    {obtenir_definition_forfait(offre_saas, undefined, configuration_plateforme.tarifs_forfaits_usd, devise, 132).libelle_prix}{t_ui("/mois)")}
                   </span>
                   <button
                     type="button"
@@ -1116,7 +1122,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               </div>
               <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs">
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  {t_ui(offre_saas)} ({obtenir_definition_forfait(offre_saas).libelle_prix}{t_ui("/mois)")}
+                  {t_ui(offre_saas)} ({obtenir_definition_forfait(offre_saas, undefined, configuration_plateforme.tarifs_forfaits_usd, devise, 132).libelle_prix}{t_ui("/mois)")}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {offre_saas === 'Gratuit'

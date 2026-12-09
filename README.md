@@ -1,0 +1,98 @@
+# Backend Django REST — Klasik ERP
+
+Architecture Django / Django REST Framework alignée sur les modèles TypeScript (`src/modeles/erp.ts`), la matrice RBAC (`src/configuration/roles_permissions.ts`) et les validations internationales (`src/utilitaires/validation_metier.ts`).
+
+## Structure des applications
+
+- `config/` : Paramètres Django, JWT (`SimpleJWT`), CORS/CSRF, COOP (`same-origin-allow-popups` pour les popups Google), routage principal.
+- `api/` : Socle multi-tenant (`TenantScopedViewSetMixin`), permissions RBAC (`PermissionTenantRBAC`), validateurs ISO (`pycountry`, `phonenumbers`, `zoneinfo`) et tests.
+- `comptes/` : Modèle utilisateur personnalisé (`courriel` unique), affiliations par établissement, connexion JWT / Google OAuth.
+- `etablissements/` : Configuration plateforme marque blanche, établissements multi-pays (`PRO` / `SCOLAIRE` / `UNIVERSITE`), création atomique.
+- `scolarite/` : Unités académiques, apprenants, tuteurs, échéanciers, inscriptions (modification/annulation/archivage), enseignants, stages, soutenances, badges.
+- `pedagogie/` : Éléments pédagogiques, évaluations/notes verrouillables, présences, emplois du temps, cahier de textes, calendrier académique.
+- `finances/` : Paiements immuables avec référence manuelle, dépenses, bulletins de paie avec calcul brut/net côté serveur.
+- `documents/` : Registre de documents officiels et vérification publique par empreinte QR.
+- `communication/` : Annonces, actualités, messagerie directe, notifications.
+- `campus_numerique/` : Ressources LMS, devoirs, grilles d'évaluation, remises.
+- `services_annexes/` : Bibliothèque, emprunts, infirmerie, discipline, cantine/transport, inventaire, prêts, anciens étudiants, congés RH.
+- `securite/` : Journal d'audit, consentements et demandes RGPD, journaux d'importation.
+
+## Démarrage local (Windows / macOS / Linux)
+
+```bash
+cd backend_django
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+python manage.py makemigrations
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver 8000
+```
+
+## Branchement avec le frontend React / Vite
+
+À la racine du projet (`.env` ou `.env.local`), deux modes de connexion au backend Django sont disponibles :
+
+1. **Via le proxy Vite (recommandé en développement local, cookies `HttpOnly` et CSRF sur la même origine `http://localhost:3000`)** :
+   ```env
+   VITE_API_URL="/api"
+   VITE_API_PROXY="http://127.0.0.1:8000"
+   FRONTEND_URL="http://127.0.0.1:3000"
+   ```
+   `FRONTEND_URL` permet au lien « Voir le site » de l’admin Django de revenir à l’accueil sans fermer la session; le bouton « Mon espace » permet ensuite de reprendre la console.
+2. **En direct vers le domaine API (production ou CORS)** :
+   ```env
+   VITE_API_URL="http://127.0.0.1:8000"
+   ```
+   En production HTTPS, configurez `DJANGO_CORS_ALLOWED_ORIGINS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `DJANGO_ALLOWED_HOSTS` et `DJANGO_SECURE_COOKIES=true` dans `backend_django/.env`.
+
+3. **Mode aperçu autonome (sans backend)** :
+   Laissez `VITE_API_URL=""` (valeur par défaut). Le frontend utilise alors le stockage local du navigateur avec les données de démonstration.
+
+Puis démarrez le frontend :
+
+```bash
+npm install
+npm run dev
+```
+
+L’administration du backend utilise le nom et l’icône Klasik ERP (`public/icon.svg`) dans son en-tête et l’onglet du navigateur.
+
+## Documentation API (OpenAPI / Swagger) & fonctionnalités avancées
+
+- **Schéma OpenAPI** : `GET /api/schema/`
+- **Interface Swagger UI** : `GET /api/docs/` (ouverte en local avec `DJANGO_DEBUG=true` ou via `DJANGO_EXPOSE_API_DOCS=true`, sinon réservée aux sessions authentifiées)
+- **Réinitialisation mot de passe par code OTP** : `POST /api/auth/password/reset/` et `POST /api/auth/password/reset/confirm/` (code 6 chiffres haché SHA-256, validité 15 min, verrouillage après 5 tentatives). Configurez `DJANGO_EMAIL_*` dans `.env` pour l'envoi SMTP en production (console backend par défaut en développement).
+- **Stockage sécurisé de fichiers multi-tenant** : `POST /api/etablissements/<id>/fichiers/` (limite 25 Mo, filtrage extensions actives, journal d'audit) et `GET /api/fichiers/<uuid>/` (`X-Content-Type-Options: nosniff`, accès isolé à l'établissement).
+
+## Provisionnement rapide d'un compte de test
+
+```bash
+cd backend_django
+python manage.py creer_compte_test --courriel admin@ecole.org --nom "Directeur Test" --role DIRECTEUR --etablissement etab-epm
+# Ou compte Super-Admin plateforme :
+python manage.py creer_compte_test --courriel super@klasik-erp.org --super-admin
+```
+
+## Déploiement Docker Compose (PostgreSQL + Gunicorn + Nginx) & sauvegarde
+
+À la racine du dépôt, créez un fichier `.env` contenant `POSTGRES_PASSWORD` et `DJANGO_SECRET_KEY`, puis lancez :
+
+```bash
+docker compose up -d --build
+```
+
+Sauvegarde PostgreSQL compressée avec rétention automatique (par défaut 14 jours) :
+
+```bash
+DATABASE_URL="postgresql://klasik:motdepasse@localhost:5432/klasik_erp" python3 scripts/backup_postgresql.py --output-dir backups --keep-days 14
+```
+
+## Vérification de la suite de tests backend
+
+```bash
+python manage.py check
+python manage.py test api
+```

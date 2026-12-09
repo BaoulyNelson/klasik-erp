@@ -12,8 +12,11 @@ import {
   t_ui,
   traduire_ui,
 } from '../configuration/internationalisation';
-import { traduire_mode_paiement } from '../configuration/regions_devises';
-import { obtenir_definition_forfait } from '../configuration/forfaits_saas';
+import { traduire_mode_paiement, TOUTES_LES_DEVISES } from '../configuration/regions_devises';
+import {
+  obtenir_definition_forfait,
+  TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
+} from '../configuration/forfaits_saas';
 import { EST_MODE_DEMO } from '../configuration/mode_demo';
 import { DictionnaireTerminologie, obtenir_terminologie } from '../configuration/terminologie';
 import {
@@ -189,14 +192,42 @@ const UTILISATEUR_INVITE_VIDE: CompteUtilisateur = {
 };
 
 const ETABLISSEMENT_NEUTRE_VIDE: ConfigurationEtablissement = {
-  ...ETABLISSEMENTS_INITIAUX[0],
   id: '__aucun__',
-  code: 'ERP',
-  nom: 'Plateforme SaaS',
-  nom_court: 'Klasik',
-  nom_direction: '',
-  courriel: '',
+  code: '',
+  nom: 'Aucun établissement',
+  nom_court: 'Plateforme',
+  type: 'PRO',
+  code_pays: 'INTL',
+  nom_pays: '',
+  fuseau_horaire: 'UTC',
+  autorite_tutelle: '',
+  ville: '',
+  adresse: '',
   telephone: '',
+  courriel: '',
+  site_web: '',
+  annee_academique: '',
+  libelle_periode_courante: '',
+  devise_defaut: 'USD',
+  taux_change_usd: 132,
+  format_matricule: '',
+  echelle_notation: 100,
+  note_passage: 0,
+  couleur_accent: 'blue',
+  devise_etablissement: '',
+  titre_direction: '',
+  nom_direction: '',
+  code_sceau: '',
+  services_actifs: {
+    bibliotheque: false,
+    cantine: false,
+    transport: false,
+    infirmerie: false,
+    anciens: false,
+  },
+  offre_saas: 'Gratuit',
+  bloquer_documents_si_impaye: false,
+  statut: 'ACTIF',
   comptes_bancaires: [],
 };
 
@@ -214,6 +245,7 @@ interface SessionPersistee {
   id_etablissement_actif: string;
   route_active: IdentifiantRoute;
   langue_active?: LangueSupportee;
+  devise_active?: CodeDevise;
 }
 
 export const CONFIGURATION_PLATEFORME_DEFAUT: ConfigurationPlateforme = {
@@ -232,6 +264,7 @@ export const CONFIGURATION_PLATEFORME_DEFAUT: ConfigurationPlateforme = {
   adresse_siege: 'Paris · Montréal · Dakar · Londres · Port-au-Prince',
   entite_legale: 'Klasik Technologies Éducatives SAS',
   autoriser_creation_autonome: true,
+  tarifs_forfaits_usd: TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
 };
 
 interface EtatPersiste {
@@ -564,13 +597,18 @@ function charger_session_initiale(): SessionPersistee {
       id_utilisateur_actif: EST_MODE_BACKEND
         ? ''
         : analyse.id_utilisateur_actif || UTILISATEURS_INITIAUX[1].id,
-      id_etablissement_actif:
-        analyse.id_etablissement_actif || (EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id),
-      route_active: analyse.route_active || 'tableau_de_bord',
+      id_etablissement_actif: EST_MODE_BACKEND
+        ? ''
+        : analyse.id_etablissement_actif || ETABLISSEMENTS_INITIAUX[0].id,
+      route_active: EST_MODE_BACKEND ? 'plateforme' : analyse.route_active || 'tableau_de_bord',
       langue_active:
         analyse.langue_active && ['fr', 'en', 'ht', 'es'].includes(analyse.langue_active)
           ? analyse.langue_active
           : langue_navigateur,
+      devise_active:
+        analyse.devise_active && TOUTES_LES_DEVISES.includes(analyse.devise_active)
+          ? analyse.devise_active
+          : undefined,
     };
   } catch {
     return {
@@ -1175,7 +1213,8 @@ interface ValeurContexteErp {
   }>;
   mettre_a_jour_configuration_plateforme: (
     modifications: Partial<ConfigurationPlateforme>
-  ) => void;
+  ) => Promise<boolean>;
+  actualiser_donnees_plateforme: () => Promise<boolean>;
   reinitialiser_configuration_plateforme: () => void;
 
   // Notifications, Toasts & Audit
@@ -1204,6 +1243,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
   const [surcharge_role, definir_surcharge_role] = useState<IdentifiantRole | null>(null);
   const [devise_active, definir_devise_active] = useState<CodeDevise>(() => {
+    if (session_initiale.devise_active) return session_initiale.devise_active;
     const etab = charger_etat_initial().etablissements.find(
       (element) => element.id === session_initiale.id_etablissement_actif
     );
@@ -1310,6 +1350,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             id_etablissement_actif,
             route_active,
             langue_active,
+            devise_active,
           }
         : {
             mode_affichage,
@@ -1318,6 +1359,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             id_etablissement_actif,
             route_active,
             langue_active,
+            devise_active,
           };
       localStorage.setItem(CLE_STOCKAGE_SESSION, JSON.stringify(session));
     } catch {
@@ -1330,6 +1372,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     id_etablissement_actif,
     route_active,
     langue_active,
+    devise_active,
   ]);
 
   useEffect(() => {
@@ -1363,9 +1406,24 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     document.title = `${etat.configuration_plateforme.nom_plateforme} — ${etat.configuration_plateforme.accroche_courte}`;
+    const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (favicon) {
+      const url_logo = etat.configuration_plateforme.url_logo?.trim();
+      favicon.href = url_logo || '/icon.svg?v=2';
+      if (url_logo?.startsWith('data:image/svg+xml') || /\.svg(?:$|[?#])/i.test(url_logo ?? '')) {
+        favicon.type = 'image/svg+xml';
+      } else if (url_logo?.startsWith('data:image/png')) {
+        favicon.type = 'image/png';
+      } else if (url_logo?.startsWith('data:image/jpeg')) {
+        favicon.type = 'image/jpeg';
+      } else {
+        favicon.removeAttribute('type');
+      }
+    }
   }, [
     etat.configuration_plateforme.nom_plateforme,
     etat.configuration_plateforme.accroche_courte,
+    etat.configuration_plateforme.url_logo,
   ]);
 
   const utilisateur_actif = useMemo(
@@ -1379,7 +1437,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const etablissements_accessibles = useMemo(
     () =>
       utilisateur_actif.est_super_admin_plateforme
-        ? etat.etablissements
+        ? EST_MODE_BACKEND
+          ? etat.etablissements.filter((e) => e.id_proprietaire === utilisateur_actif.id)
+          : etat.etablissements
         : etat.etablissements.filter((e) =>
             utilisateur_actif.affiliations.some((a) => a.id_etablissement === e.id)
           ),
@@ -1391,6 +1451,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etablissements_accessibles.find((e) => e.id === id_etablissement_actif) ??
       etablissements_accessibles[0];
     if (autorise) return autorise;
+    if (EST_MODE_BACKEND) return ETABLISSEMENT_NEUTRE_VIDE;
     return (
       etat.etablissements.find((e) => e.id === id_etablissement_actif) ??
       etat.etablissements[0] ??
@@ -1666,6 +1727,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     let annule = false;
 
     const amorcer = async () => {
+      const conserver_accueil_depuis_admin =
+        new URLSearchParams(window.location.search).get('source') === 'admin';
       try {
         const cfg = await requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
           sans_reessai_auth: true,
@@ -1686,10 +1749,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const utilisateur = session_api.utilisateur;
         const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
         const prefere = session_initiale.id_etablissement_actif;
-        const etab_cible =
-          etabs.find((e) => e.id === prefere) ??
-          etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ??
-          etabs[0];
+        const etab_cible = utilisateur.est_super_admin_plateforme
+          ? undefined
+          : etabs.find((e) => e.id === prefere) ??
+            etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ??
+            etabs[0];
 
         definir_etat((precedent) => ({
           ...precedent,
@@ -1699,7 +1763,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         definir_id_utilisateur_actif(utilisateur.id);
         if (etab_cible) {
           definir_id_etablissement_actif(etab_cible.id);
-          definir_devise_active(etab_cible.devise_defaut);
+          definir_devise_active(session_initiale.devise_active ?? etab_cible.devise_defaut);
         } else {
           definir_id_etablissement_actif('__aucun__');
         }
@@ -1714,7 +1778,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           definir_mode_affichage('accueil');
           definir_modale_nouvel_etablissement_ouverte(true);
         } else {
-          definir_mode_affichage('espace_travail');
+          definir_mode_affichage(
+            conserver_accueil_depuis_admin ? 'accueil' : 'espace_travail'
+          );
           if (utilisateur.est_super_admin_plateforme && !prefere) {
             definir_route_active_interne('plateforme');
           }
@@ -1810,8 +1876,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const cible = etat.etablissements.find((e) => e.id === id_etablissement);
       if (!cible) return;
       const est_autorise =
-        utilisateur_actif.est_super_admin_plateforme ||
-        utilisateur_actif.affiliations.some((a) => a.id_etablissement === id_etablissement);
+        utilisateur_actif.est_super_admin_plateforme
+          ? !EST_MODE_BACKEND || cible.id_proprietaire === utilisateur_actif.id
+          : utilisateur_actif.affiliations.some(
+              (a) => a.id_etablissement === id_etablissement
+            );
       if (!est_autorise) {
         ajouter_toast({
           titre: t_ui("Accès refusé"),
@@ -2859,6 +2928,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         if (etab_cible) {
           definir_id_etablissement_actif(etab_cible.id);
           definir_devise_active(etab_cible.devise_defaut);
+        } else if (utilisateur.est_super_admin_plateforme) {
+          definir_id_etablissement_actif('__aucun__');
         }
         definir_mode_affichage('espace_travail');
         const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
@@ -3049,6 +3120,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           if (etab_cible) {
             definir_id_etablissement_actif(etab_cible.id);
             definir_devise_active(etab_cible.devise_defaut);
+          } else if (utilisateur.est_super_admin_plateforme) {
+            definir_id_etablissement_actif('__aucun__');
           }
           const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
             ? 'SUPER_ADMIN'
@@ -3511,7 +3584,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return false;
       }
-      const def_forfait = obtenir_definition_forfait(etablissement_actif.offre_saas);
+      const def_forfait = obtenir_definition_forfait(
+        etablissement_actif.offre_saas,
+        undefined,
+        etat.configuration_plateforme.tarifs_forfaits_usd
+      );
       const nb_apprenants_etab = etat.apprenants.filter(
         (a) => a.id_etablissement === etablissement_actif.id
       ).length;
@@ -4055,6 +4132,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       a_permission,
       etat.inscriptions,
+      etat.configuration_plateforme.tarifs_forfaits_usd,
       etablissement_actif.id,
       executer_mutation_api,
       utilisateur_actif.nom_complet,
@@ -4265,7 +4343,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return;
       }
-      const def_forfait = obtenir_definition_forfait(etablissement_actif.offre_saas);
+      const def_forfait = obtenir_definition_forfait(
+        etablissement_actif.offre_saas,
+        undefined,
+        etat.configuration_plateforme.tarifs_forfaits_usd
+      );
       const nb_actuels = etat.apprenants.filter(
         (a) => a.id_etablissement === etablissement_actif.id
       ).length;
@@ -4360,6 +4442,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       etat.apprenants,
       etat.unites,
+      etat.configuration_plateforme.tarifs_forfaits_usd,
       etat.etablissements,
       etablissement_actif.id,
       etablissement_actif.offre_saas,
@@ -8474,7 +8557,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const reinitialiser_donnees_demo = useCallback(() => {
     if (EST_MODE_BACKEND) {
       ajouter_toast({
-        titre: t_ui("Action désactivée en mode connecté Django"),
+        titre: t_ui("Action désactivée en mode connecté au serveur"),
         description: t_ui("La réinitialisation des données de démonstration est disponible uniquement en mode aperçu autonome."),
         variante: 'warning',
       });
@@ -11441,36 +11524,71 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     ]
   );
 
+  const actualiser_donnees_plateforme = useCallback(async () => {
+    if (!EST_MODE_BACKEND) return true;
+    if (!utilisateur_actif.est_super_admin_plateforme) {
+      ajouter_toast({
+        titre: t_ui("Accès réservé au Super-administrateur de plateforme"),
+        variante: 'error',
+      });
+      return false;
+    }
+
+    try {
+      const [etablissements_plateforme, configuration] = await Promise.all([
+        lister_tout_api<ConfigurationEtablissement>('/api/plateforme/etablissements/'),
+        requete_api<ConfigurationPlateforme>('/api/plateforme/config/'),
+      ]);
+      definir_etat((precedent) => ({
+        ...precedent,
+        etablissements: etablissements_plateforme,
+        configuration_plateforme: {
+          ...CONFIGURATION_PLATEFORME_DEFAUT,
+          ...precedent.configuration_plateforme,
+          ...configuration,
+        },
+      }));
+      return true;
+    } catch (erreur) {
+      ajouter_toast({
+        titre: t_ui("Actualisation de la plateforme impossible"),
+        description:
+          erreur instanceof ErreurApiDjango
+            ? erreur.message
+            : t_ui("Erreur de synchronisation avec le serveur."),
+        variante: 'error',
+      });
+      return false;
+    }
+  }, [utilisateur_actif.est_super_admin_plateforme, ajouter_toast]);
+
   const mettre_a_jour_configuration_plateforme = useCallback(
-    (modifications: Partial<ConfigurationPlateforme>) => {
+    async (modifications: Partial<ConfigurationPlateforme>) => {
       if (!utilisateur_actif.est_super_admin_plateforme) {
         ajouter_toast({
           titre: t_ui("Accès réservé au Super-administrateur de plateforme"),
           variante: 'error',
         });
-        return;
+        return false;
       }
-      definir_etat((precedent) => ({
-        ...precedent,
-        configuration_plateforme: { ...precedent.configuration_plateforme, ...modifications },
-      }));
       if (EST_MODE_BACKEND) {
-        void executer_mutation_api(
+        const configuration = await executer_mutation_api(
           () =>
             requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
               methode: 'PATCH',
               corps: modifications,
-            }),
-          {
-            onSuccess: (cfg) => {
-              definir_etat((precedent) => ({
-                ...precedent,
-                configuration_plateforme: { ...precedent.configuration_plateforme, ...cfg },
-              }));
-            },
-          }
+            })
         );
+        if (!configuration) return false;
+        definir_etat((precedent) => ({
+          ...precedent,
+          configuration_plateforme: { ...precedent.configuration_plateforme, ...configuration },
+        }));
       } else {
+        definir_etat((precedent) => ({
+          ...precedent,
+          configuration_plateforme: { ...precedent.configuration_plateforme, ...modifications },
+        }));
         ajouter_entree_audit({
           id_etablissement: etablissement_actif.id,
           nom_acteur: utilisateur_actif.nom_complet,
@@ -11483,9 +11601,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       ajouter_toast({
         titre: t_ui("Configuration plateforme enregistrée"),
-        description: t_ui("Identité, logo, slogan et coordonnées mis à jour partout."),
+        description: t_ui("Les paramètres et les forfaits ont été mis à jour."),
         variante: 'success',
       });
+      return true;
     },
     [
       utilisateur_actif.est_super_admin_plateforme,
@@ -12918,6 +13037,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     modifier_mon_mot_de_passe,
     finaliser_changement_mot_de_passe_obligatoire,
     mettre_a_jour_configuration_plateforme,
+    actualiser_donnees_plateforme,
     reinitialiser_configuration_plateforme,
     ajouter_toast,
     fermer_toast,

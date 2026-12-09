@@ -125,6 +125,7 @@ export const PageAccueil: React.FC = () => {
     etablissements_accessibles,
     utilisateur_actif,
     etablissement_actif,
+    devise_active,
     est_authentifie,
     definir_mode_affichage,
     deconnecter,
@@ -162,6 +163,11 @@ export const PageAccueil: React.FC = () => {
     if (route) definir_route_active(route);
   };
 
+  const ouvrir_creation_etablissement = () => {
+    definir_ecran_connexion_ouvert(false);
+    definir_modale_nouvel_etablissement_ouverte(true);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
       {/* Barre de navigation publique */}
@@ -170,10 +176,10 @@ export const PageAccueil: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <LogoPlateforme configuration={configuration_plateforme} taille="moyen" />
             <div>
-              <span className="font-display font-bold text-base tracking-tight">
+              <span className="font-display font-bold text-base tracking-tight whitespace-nowrap">
                 {configuration_plateforme.nom_plateforme}
               </span>
-              <span className="hidden sm:inline-block ml-2 text-xs text-slate-500 dark:text-slate-400">
+              <span className="hidden 2xl:inline-block ml-2 text-xs text-slate-500 dark:text-slate-400">
                 {t_ui(configuration_plateforme.accroche_courte)}
               </span>
             </div>
@@ -249,21 +255,13 @@ export const PageAccueil: React.FC = () => {
                     <Bouton
                       variante="principal"
                       taille="sm"
-                      onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
+                      onClick={ouvrir_creation_etablissement}
                     >
                       <Plus className="w-4 h-4" />
                       <span className="whitespace-nowrap">{textes.btn_creer_etablissement}</span>
                     </Bouton>
                   )
                 )}
-                <Bouton
-                  variante="secondaire"
-                  taille="sm"
-                  onClick={() => definir_ecran_connexion_ouvert(true)}
-                  className="hidden sm:inline-flex whitespace-nowrap"
-                >
-                  <span>{textes.btn_changer_compte}</span>
-                </Bouton>
                 <Bouton
                   variante="fantome"
                   taille="sm"
@@ -290,7 +288,7 @@ export const PageAccueil: React.FC = () => {
                   <Bouton
                     variante="principal"
                     taille="sm"
-                    onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
+                    onClick={ouvrir_creation_etablissement}
                     className="whitespace-nowrap"
                   >
                     <Plus className="w-4 h-4" />
@@ -966,7 +964,12 @@ export const PageAccueil: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-            {obtenir_catalogue_forfaits_localise(langue_active).map((forfait) => (
+            {obtenir_catalogue_forfaits_localise(
+              langue_active,
+              configuration_plateforme.tarifs_forfaits_usd,
+              devise_active,
+              etablissement_actif.taux_change_usd
+            ).map((forfait) => (
               <div
                 key={forfait.nom}
                 className={`rounded-xl p-6 flex flex-col justify-between bg-white dark:bg-slate-900 ${
@@ -998,7 +1001,9 @@ export const PageAccueil: React.FC = () => {
                   </div>
                   <div className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     {forfait.prix_mensuel_usd === 0
-                      ? t_ui("Accès permanent gratuit · 30 apprenants")
+                      ? t_ui("Accès permanent gratuit · {p0}", {
+                          p0: forfait.libelle_quota,
+                        })
                       : t_ui("Essai gratuit 14 jours ou activation immédiate")}
                   </div>
                   <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">

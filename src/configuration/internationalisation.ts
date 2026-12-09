@@ -178,7 +178,6 @@ export interface DictionnaireInterface {
   creer_etablissement: string;
   simuler_role: string;
   mon_profil: string;
-  changer_compte: string;
   deconnexion_accueil: string;
   page_accueil_connecte: string;
   avertissement_expiration: string;
@@ -203,7 +202,6 @@ export const DICTIONNAIRE_I18N: Record<LangueSupportee, DictionnaireInterface> =
     creer_etablissement: 'Créer un établissement',
     simuler_role: 'Simuler un rôle dans cet établissement',
     mon_profil: 'Mon profil professionnel & Photo',
-    changer_compte: 'Changer de compte (Connexion)',
     deconnexion_accueil: 'Déconnexion (Accueil public)',
     page_accueil_connecte: 'Page d’accueil (rester connecté)',
     avertissement_expiration: 'Inactivité détectée — déconnexion automatique imminente dans',
@@ -227,7 +225,6 @@ export const DICTIONNAIRE_I18N: Record<LangueSupportee, DictionnaireInterface> =
     creer_etablissement: 'Create institution',
     simuler_role: 'Simulate a role in this institution',
     mon_profil: 'My professional profile & Photo',
-    changer_compte: 'Switch account (Sign in)',
     deconnexion_accueil: 'Sign out (Public home)',
     page_accueil_connecte: 'Public home (stay signed in)',
     avertissement_expiration: 'Inactivity detected — automatic sign-out in',
@@ -277,7 +274,6 @@ export const DICTIONNAIRE_I18N: Record<LangueSupportee, DictionnaireInterface> =
     creer_etablissement: 'Crear institución',
     simuler_role: 'Simular un rol en esta institución',
     mon_profil: 'Mi perfil profesional y Foto',
-    changer_compte: 'Cambiar de cuenta (Iniciar sesión)',
     deconnexion_accueil: 'Cerrar sesión (Inicio público)',
     page_accueil_connecte: 'Inicio público (seguir conectado)',
     avertissement_expiration: 'Inactividad detectada — cierre automático en',
@@ -327,7 +323,6 @@ export const DICTIONNAIRE_I18N: Record<LangueSupportee, DictionnaireInterface> =
     creer_etablissement: 'Kreye yon nouvo enstitisyon',
     simuler_role: 'Teste yon wòl nan enstitisyon sa a',
     mon_profil: 'Pwofil pwofesyonèl mwen & Foto',
-    changer_compte: 'Chanje kont (Koneksyon)',
     deconnexion_accueil: 'Dekonekte (Paj akèy)',
     page_accueil_connecte: 'Paj akèy (rete konekte)',
     avertissement_expiration: 'Pa gen aktivite — sesyon an ap fèmen otomatikman nan',
@@ -381,7 +376,6 @@ export interface TextesAccueil {
   btn_connexion: string;
   btn_creer_etablissement: string;
   btn_mon_espace: string;
-  btn_changer_compte: string;
   btn_deconnexion: string;
   hero_badge: string;
   hero_titre: string;
@@ -415,7 +409,6 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     btn_connexion: 'Se connecter',
     btn_creer_etablissement: 'Créer mon établissement',
     btn_mon_espace: 'Mon espace',
-    btn_changer_compte: 'Changer de compte',
     btn_deconnexion: 'Déconnexion',
     hero_badge: 'Plateforme SaaS Multi-Tenant · Déploiement Mondial · 10 Devises',
     hero_titre: 'L’ERP éducatif mondial qui s’adapte automatiquement à votre institution.',
@@ -452,7 +445,6 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     btn_connexion: 'Sign in',
     btn_creer_etablissement: 'Create institution',
     btn_mon_espace: 'My workspace',
-    btn_changer_compte: 'Switch account',
     btn_deconnexion: 'Sign out',
     hero_badge: 'Global Multi-Tenant SaaS · Worldwide Deployment · 10 Currencies',
     hero_titre: 'The global education ERP that adapts automatically to your institution.',
@@ -489,7 +481,6 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     btn_connexion: 'Iniciar sesión',
     btn_creer_etablissement: 'Crear institución',
     btn_mon_espace: 'Mi espacio',
-    btn_changer_compte: 'Cambiar cuenta',
     btn_deconnexion: 'Cerrar sesión',
     hero_badge: 'Plataforma SaaS Multipaís · Despliegue Global · 10 Monedas',
     hero_titre: 'El ERP educativo global que se adapta automáticamente a su institución.',
@@ -526,7 +517,6 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     btn_connexion: 'Konekte',
     btn_creer_etablissement: 'Kreye enstitisyon mwen',
     btn_mon_espace: 'Espas mwen',
-    btn_changer_compte: 'Chanje kont',
     btn_deconnexion: 'Dekonekte',
     hero_badge: 'Platfòm SaaS Milti-Peyi · Deplwaman Mondyal · 10 Lajan',
     hero_titre: 'ERP edikatif mondyal ki adapte otomatikman ak enstitisyon ou.',

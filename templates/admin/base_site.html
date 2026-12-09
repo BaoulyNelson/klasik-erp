@@ -1,0 +1,26 @@
+{% extends "admin/base.html" %}
+{% load static %}
+
+{% block title %}{{ title }} | Klasik ERP{% endblock %}
+
+{% block branding %}
+<h1 id="site-name">
+  <a href="{% url 'admin:index' %}" style="display: inline-flex; align-items: center; gap: 0.6rem;">
+    {% if logo_marque_plateforme %}
+    <img src="{{ logo_marque_plateforme }}" alt="" width="30" height="30" style="border-radius: 8px; object-fit: contain;">
+    {% else %}
+    <img src="{% static 'icon.svg' %}?v=2" alt="" width="30" height="30" style="border-radius: 8px;">
+    {% endif %}
+    <span>Klasik ERP</span>
+  </a>
+</h1>
+{% endblock %}
+
+{% block extrahead %}
+{{ block.super }}
+{% if logo_marque_plateforme %}
+<link rel="icon" href="{{ logo_marque_plateforme }}">
+{% else %}
+<link rel="icon" type="image/svg+xml" href="{% static 'icon.svg' %}?v=2">
+{% endif %}
+{% endblock %}

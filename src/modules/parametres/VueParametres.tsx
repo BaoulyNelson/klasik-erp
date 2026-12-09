@@ -46,6 +46,7 @@ export const VueParametres: React.FC = () => {
   const {
     etablissements,
     etablissement_actif,
+    devise_active,
     terminologie,
     mettre_a_jour_etablissement,
     supprimer_etablissement,
@@ -669,7 +670,13 @@ export const VueParametres: React.FC = () => {
 
         {/* Abonnement SaaS */}
         {(() => {
-          const def_forfait = obtenir_definition_forfait(etablissement_actif.offre_saas);
+          const def_forfait = obtenir_definition_forfait(
+            etablissement_actif.offre_saas,
+            undefined,
+            configuration_plateforme.tarifs_forfaits_usd,
+            devise_active,
+            etablissement_actif.taux_change_usd
+          );
           const statut_saas = resoudre_statut_abonnement_saas(etablissement_actif);
           const info_statut = formater_statut_abonnement_saas(statut_saas);
           return (
@@ -706,7 +713,12 @@ export const VueParametres: React.FC = () => {
                     }}
                     className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold text-xs disabled:opacity-60"
                   >
-                    {obtenir_catalogue_forfaits_localise().map((f) => (
+                    {obtenir_catalogue_forfaits_localise(
+                      undefined,
+                      configuration_plateforme.tarifs_forfaits_usd,
+                      devise_active,
+                      etablissement_actif.taux_change_usd
+                    ).map((f) => (
                       <option key={f.nom} value={f.nom}>
                         {t_ui(f.nom)} ({f.libelle_prix}{t_ui("/mois)")}
                       </option>

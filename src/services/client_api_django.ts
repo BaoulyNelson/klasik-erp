@@ -54,6 +54,22 @@ export function obtenir_url_base_api(): string {
   return URL_BASE_API;
 }
 
+export function obtenir_url_admin_django(): string {
+  const base = URL_BASE_API.replace(/\/api(?:\/v\d+)?$/i, '');
+  if (base) return `${base}/admin/`;
+
+  const cible_proxy = (import.meta.env.VITE_API_PROXY as string | undefined)?.trim().replace(/\/+$/, '');
+  if (cible_proxy) return `${cible_proxy}/admin/`;
+
+  if (import.meta.env.DEV && typeof window !== 'undefined') {
+    const origine_backend = new URL(window.location.origin);
+    origine_backend.port = '8000';
+    return `${origine_backend.origin}/admin/`;
+  }
+
+  return '/admin/';
+}
+
 // Jeton JWT conservé uniquement en mémoire JavaScript (jamais dans localStorage)
 let jeton_acces_memoire: string | null = null;
 let promesse_rafraichissement: Promise<boolean> | null = null;
@@ -105,7 +121,13 @@ export class ErreurApiDjango extends Error {
 
 export function extraire_message_erreur_drf(donnees: unknown, statut: number): string {
   if (!donnees) return `Erreur serveur (${statut}).`;
-  if (typeof donnees === 'string') return donnees;
+  if (typeof donnees === 'string') {
+    const texte = donnees.trim();
+    if (/^(?:<!doctype html|<html)\b/i.test(texte)) {
+      return `Erreur serveur (${statut}).`;
+    }
+    return texte;
+  }
   if (typeof donnees === 'object') {
     const obj = donnees as Record<string, unknown>;
     if (typeof obj.detail === 'string' && obj.detail.trim()) return obj.detail;

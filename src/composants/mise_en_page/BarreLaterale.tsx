@@ -8,6 +8,7 @@ import {
   Calendar,
   Check,
   ChevronsUpDown,
+  ExternalLink,
   FileText,
   FileUp,
   Globe,
@@ -43,6 +44,7 @@ import {
 import { obtenir_libelle_role_etablissement } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { IdentifiantRoute } from '../../modeles/erp';
+import { obtenir_url_admin_django, requete_api } from '../../services/client_api_django';
 import { AvatarUtilisateur } from '../interface/AvatarUtilisateur';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { LogoEtablissement } from '../interface/LogoEtablissement';
@@ -99,6 +101,7 @@ export const BarreLaterale: React.FC = () => {
     definir_mode_affichage,
     deconnecter,
     configuration_plateforme,
+    ajouter_toast,
   } = utiliserErp();
 
   const [selecteur_ouvert, definir_selecteur_ouvert] = useState(false);
@@ -119,10 +122,16 @@ export const BarreLaterale: React.FC = () => {
   const trad = DICTIONNAIRE_I18N[langue_active];
   const libelles_groupes = obtenir_libelles_groupes_navigation(langue_active);
   const theme_etab = obtenir_theme_etablissement(etablissement_actif.type);
+  const administrateur_sans_etablissement =
+    utilisateur_actif.est_super_admin_plateforme && etablissements_accessibles.length === 0;
   const elements_nav = obtenir_elements_navigation(
     etablissement_actif.type,
     langue_active
-  ).filter((element) => a_permission(element.permission_requise));
+  ).filter(
+    (element) =>
+      a_permission(element.permission_requise) &&
+      (!administrateur_sans_etablissement || element.id === 'plateforme' || element.id === 'profil')
+  );
 
   const groupes: ElementNavigation['groupe'][] = [
     'SOCLE',
@@ -133,6 +142,26 @@ export const BarreLaterale: React.FC = () => {
 
   const gerer_navigation = (route: IdentifiantRoute) => {
     definir_route_active(route);
+  };
+
+  const gerer_ouverture_admin = async (evenement: React.MouseEvent<HTMLAnchorElement>) => {
+    evenement.preventDefault();
+    try {
+      await requete_api<void>('/api/auth/admin-session/', {
+        methode: 'POST',
+        corps: {},
+      });
+      window.location.assign(obtenir_url_admin_django());
+    } catch (erreur) {
+      ajouter_toast({
+        titre: t_ui("Ouverture de l’administration impossible"),
+        description:
+          erreur instanceof Error
+            ? erreur.message
+            : t_ui("Vérifiez votre session super-administrateur et réessayez."),
+        variante: 'error',
+      });
+    }
   };
 
   const contenu_barre = (
@@ -155,6 +184,25 @@ export const BarreLaterale: React.FC = () => {
           </button>
         </div>
 
+        {administrateur_sans_etablissement ? (
+          <div
+            className={`w-full flex items-center gap-2.5 p-2 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 ${
+              barre_laterale_reduite ? 'justify-center' : ''
+            }`}
+          >
+            <LogoPlateforme configuration={configuration_plateforme} taille="petit" />
+            {!barre_laterale_reduite && (
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {t_ui("Console de la plateforme")}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {t_ui("Aucun établissement")}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="relative">
           <button
             type="button"
@@ -271,6 +319,7 @@ export const BarreLaterale: React.FC = () => {
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Navigation principale adaptée dynamiquement */}
@@ -335,6 +384,17 @@ export const BarreLaterale: React.FC = () => {
             <span>{trad.creer_etablissement}</span>
           </button>
 
+          {utilisateur_actif.est_super_admin_plateforme && (
+            <a
+              href={obtenir_url_admin_django()}
+              onClick={gerer_ouverture_admin}
+              className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{t_ui("Administration de la plateforme")}</span>
+            </a>
+          )}
+
           <button
             type="button"
             onClick={() => gerer_navigation('profil')}
@@ -374,6 +434,17 @@ export const BarreLaterale: React.FC = () => {
         </div>
       ) : (
         <div className="p-2 border-t border-slate-200 dark:border-slate-800 flex flex-col items-center gap-1.5">
+          {utilisateur_actif.est_super_admin_plateforme && (
+            <a
+              href={obtenir_url_admin_django()}
+              onClick={gerer_ouverture_admin}
+              title={t_ui("Administration de la plateforme")}
+              aria-label={t_ui("Administration de la plateforme")}
+              className="w-full flex items-center justify-center p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </a>
+          )}
           <button
             type="button"
             onClick={() => definir_mode_affichage('accueil')}

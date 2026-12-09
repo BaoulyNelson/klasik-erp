@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect } from 'react';
 import { Ban, Clock, CreditCard, ShieldAlert } from 'lucide-react';
 import { PageAccueil } from './composants/accueil/PageAccueil';
 import { Bouton } from './composants/interface/Bouton';
@@ -133,8 +133,51 @@ const CoquilleEspaceTravail: React.FC = () => {
   const permission_requise = PERMISSIONS_PAR_ROUTE[route_active];
   const acces_autorise =
     route_active === 'profil' || !permission_requise || a_permission(permission_requise);
+  const administrateur_sans_etablissement =
+    utilisateur_actif.est_super_admin_plateforme && etablissements_accessibles.length === 0;
+
+  useEffect(() => {
+    if (
+      administrateur_sans_etablissement &&
+      route_active !== 'plateforme' &&
+      route_active !== 'profil'
+    ) {
+      definir_route_active('plateforme');
+    }
+  }, [administrateur_sans_etablissement, definir_route_active, route_active]);
 
   const rendre_contenu = () => {
+    if (
+      administrateur_sans_etablissement &&
+      route_active !== 'plateforme' &&
+      route_active !== 'profil'
+    ) {
+      return (
+        <Carte rembourrage="grand" className="max-w-xl">
+          <div className="space-y-3">
+            <h2 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
+              {t_ui("Console de la plateforme prête")}
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {t_ui("Aucun établissement n’est encore créé. Vous pouvez gérer la plateforme sans établissement et en créer un uniquement lorsque vous en aurez besoin.")}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Bouton variante="principal" taille="sm" onClick={() => definir_route_active('plateforme')}>
+                {t_ui("Ouvrir la Console SaaS")}
+              </Bouton>
+              <Bouton
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
+              >
+                {t_ui("Créer un établissement")}
+              </Bouton>
+            </div>
+          </div>
+        </Carte>
+      );
+    }
+
     if (
       !utilisateur_actif.est_super_admin_plateforme &&
       etablissements_accessibles.length === 0

@@ -33,6 +33,7 @@ import { IdentifiantRole } from '../../modeles/erp';
 import { AvatarUtilisateur } from '../interface/AvatarUtilisateur';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { LogoEtablissement } from '../interface/LogoEtablissement';
+import { LogoPlateforme } from '../interface/LogoPlateforme';
 import { Modale } from '../interface/Modale';
 import { ModaleConfirmationAction } from '../interface/ModaleConfirmationAction';
 import { BoutonInstallationPwa, ControleSynchroHorsLigne } from '../pwa/ControlesPwa';
@@ -40,6 +41,7 @@ import { BoutonInstallationPwa, ControleSynchroHorsLigne } from '../pwa/Controle
 export const BarreSuperieure: React.FC = () => {
   utiliserTraduction();
   const {
+    etablissements_accessibles,
     etablissement_actif,
     utilisateur_actif,
     id_role_actif,
@@ -56,7 +58,6 @@ export const BarreSuperieure: React.FC = () => {
     notifications,
     marquer_toutes_notifications_lues,
     definir_palette_commandes_ouverte,
-    definir_ecran_connexion_ouvert,
     definir_modale_nouvel_etablissement_ouverte,
     simuler_role_etablissement,
     definir_mode_affichage,
@@ -102,6 +103,8 @@ export const BarreSuperieure: React.FC = () => {
   }, []);
 
   const trad = DICTIONNAIRE_I18N[langue_active];
+  const administrateur_sans_etablissement =
+    utilisateur_actif.est_super_admin_plateforme && etablissements_accessibles.length === 0;
   const elements_nav = obtenir_elements_navigation(etablissement_actif.type, langue_active);
   const libelle_nav_defaut =
     elements_nav.find((element) => element.id === route_active)?.libelle ??
@@ -112,6 +115,7 @@ export const BarreSuperieure: React.FC = () => {
   const roles_disponibles: IdentifiantRole[] = (Object.keys(ROLES) as IdentifiantRole[]).filter(
     (id_role) => {
       if (id_role === 'SUPER_ADMIN' && !utilisateur_actif.est_super_admin_plateforme) return false;
+      if (administrateur_sans_etablissement) return id_role === 'SUPER_ADMIN';
       const definition = ROLES[id_role];
       return (
         definition.types_applicables === 'TOUS' ||
@@ -126,13 +130,17 @@ export const BarreSuperieure: React.FC = () => {
         {/* Zone gauche : Logo mobile / Réduction bureau + Fil d'Ariane */}
         <div className="flex items-center gap-3 min-w-0">
           <div className="md:hidden shrink-0">
-            <LogoEtablissement
-              type={etablissement_actif.type}
-              code={etablissement_actif.code}
-              url_logo={etablissement_actif.url_logo}
-              nom={etablissement_actif.nom}
-              taille="petit"
-            />
+            {administrateur_sans_etablissement ? (
+              <LogoPlateforme configuration={configuration_plateforme} taille="petit" />
+            ) : (
+              <LogoEtablissement
+                type={etablissement_actif.type}
+                code={etablissement_actif.code}
+                url_logo={etablissement_actif.url_logo}
+                nom={etablissement_actif.nom}
+                taille="petit"
+              />
+            )}
           </div>
 
           <button
@@ -152,7 +160,9 @@ export const BarreSuperieure: React.FC = () => {
 
           <div className="flex items-center gap-2 text-sm min-w-0">
             <span className="hidden sm:inline font-medium text-slate-500 dark:text-slate-400 truncate">
-              {etablissement_actif.nom_court}
+              {administrateur_sans_etablissement
+                ? t_ui("Plateforme")
+                : etablissement_actif.nom_court}
             </span>
             <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
               /
@@ -160,9 +170,11 @@ export const BarreSuperieure: React.FC = () => {
             <h1 className="font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
               {libelle_nav_courant}
             </h1>
-            <span className="hidden md:inline-flex">
-              <BadgeTypeEtablissement type={etablissement_actif.type} compact />
-            </span>
+            {!administrateur_sans_etablissement && (
+              <span className="hidden md:inline-flex">
+                <BadgeTypeEtablissement type={etablissement_actif.type} compact />
+              </span>
+            )}
           </div>
         </div>
 
@@ -223,7 +235,10 @@ export const BarreSuperieure: React.FC = () => {
             >
               {TOUTES_LES_DEVISES.map((devise) => (
                 <option key={devise} value={devise}>
-                  {devise === etablissement_actif.devise_defaut ? t_ui("{p0} (Locale)", { p0: devise }) : devise}
+                  {devise === etablissement_actif.devise_defaut &&
+                  !administrateur_sans_etablissement
+                    ? t_ui("{p0} (Locale)", { p0: devise })
+                    : devise}
                 </option>
               ))}
             </select>
@@ -409,17 +424,6 @@ export const BarreSuperieure: React.FC = () => {
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{trad.creer_etablissement}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      definir_profil_ouvert(false);
-                      definir_ecran_connexion_ouvert(true);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <UserCog className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{trad.changer_compte}</span>
                   </button>
                   <button
                     type="button"

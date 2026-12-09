@@ -248,6 +248,28 @@ export interface CompteUtilisateur {
   ids_apprenants_lies?: string[]; // Pour les comptes Parents ou Apprenants
 }
 
+export interface UtilisateurPlateforme {
+  id: string;
+  nom_complet: string;
+  courriel: string;
+  telephone: string;
+  initiales_avatar: string;
+  est_super_admin_plateforme: boolean;
+  est_actif: boolean;
+  cree_le: string;
+  affiliations: AffiliationEtablissement[];
+}
+
+export interface TarifForfaitSaas {
+  prix_mensuel_usd: number;
+  quota_apprenants: number | null;
+}
+
+export type ConfigurationTarifsForfaits = Record<
+  ConfigurationEtablissement['offre_saas'],
+  TarifForfaitSaas
+>;
+
 export type StatutInvitation = 'EN_ATTENTE' | 'ACCEPTEE' | 'EXPIREE' | 'REVOQUEE';
 
 export type OrigineInvitation = 'INDIVIDUELLE' | 'GROUPE_TEXTE' | 'GROUPE_EXCEL';
@@ -907,4 +929,5 @@ export interface ConfigurationPlateforme {
   adresse_siege: string;
   entite_legale: string;
   autoriser_creation_autonome: boolean;
+  tarifs_forfaits_usd?: ConfigurationTarifsForfaits;
 }

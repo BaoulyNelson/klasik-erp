@@ -101,6 +101,8 @@ export const VueProfil: React.FC = () => {
     ajouter_toast,
   } = utiliserErp();
 
+  const administrateur_sans_etablissement =
+    utilisateur_actif.est_super_admin_plateforme && etablissements.length === 0;
   const theme_etab = obtenir_theme_etablissement(etablissement_actif.type);
   const ref_fichier = useRef<HTMLInputElement>(null);
 
@@ -327,7 +329,13 @@ export const VueProfil: React.FC = () => {
                   <h2 className="text-xl font-display font-bold text-slate-900 dark:text-slate-100">
                     {utilisateur_actif.nom_complet}
                   </h2>
-                  <BadgeTypeEtablissement type={etablissement_actif.type} />
+                  {administrateur_sans_etablissement ? (
+                    <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300">
+                      {t_ui("Plateforme")}
+                    </span>
+                  ) : (
+                    <BadgeTypeEtablissement type={etablissement_actif.type} />
+                  )}
                 </div>
                 <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   {poste} · {departement}
@@ -583,7 +591,9 @@ export const VueProfil: React.FC = () => {
                   <div className="font-display font-bold text-sm truncate">{nom_complet}</div>
                   <div className="text-slate-500 dark:text-slate-400 truncate">{poste}</div>
                   <div className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 mt-0.5 truncate">
-                    {etablissement_actif.nom}
+                    {administrateur_sans_etablissement
+                      ? t_ui("Aucun établissement")
+                      : etablissement_actif.nom}
                   </div>
                 </div>
               </div>

@@ -1,7 +1,13 @@
-import { ConfigurationEtablissement } from '../modeles/erp';
+import {
+  CodeDevise,
+  ConfigurationEtablissement,
+  ConfigurationTarifsForfaits,
+} from '../modeles/erp';
+import { CATALOGUE_DEVISES } from './regions_devises';
 import {
   LangueSupportee,
   obtenir_langue_globale,
+  obtenir_locale_langue,
   traduire_ui,
 } from './internationalisation';
 
@@ -9,6 +15,13 @@ export type OffreSaas = ConfigurationEtablissement['offre_saas'];
 export type StatutAbonnementSaas = NonNullable<
   ConfigurationEtablissement['statut_abonnement_saas']
 >;
+
+export const TARIFS_FORFAITS_SAAS_PAR_DEFAUT: ConfigurationTarifsForfaits = {
+  Gratuit: { prix_mensuel_usd: 0, quota_apprenants: 30 },
+  Essentiel: { prix_mensuel_usd: 79, quota_apprenants: 300 },
+  Croissance: { prix_mensuel_usd: 199, quota_apprenants: 2000 },
+  Institutionnel: { prix_mensuel_usd: 449, quota_apprenants: null },
+};
 
 export interface DefinitionForfaitSaas {
   nom: OffreSaas;
@@ -90,31 +103,89 @@ export const CATALOGUE_FORFAITS_SAAS: DefinitionForfaitSaas[] = [
 ];
 
 export const TARIFS_MENSUELS_USD_SAAS: Record<OffreSaas, number> = {
-  Gratuit: 0,
-  Essentiel: 79,
-  Croissance: 199,
-  Institutionnel: 449,
+  Gratuit: TARIFS_FORFAITS_SAAS_PAR_DEFAUT.Gratuit.prix_mensuel_usd,
+  Essentiel: TARIFS_FORFAITS_SAAS_PAR_DEFAUT.Essentiel.prix_mensuel_usd,
+  Croissance: TARIFS_FORFAITS_SAAS_PAR_DEFAUT.Croissance.prix_mensuel_usd,
+  Institutionnel: TARIFS_FORFAITS_SAAS_PAR_DEFAUT.Institutionnel.prix_mensuel_usd,
 };
 
+function obtenir_facteur_pivot(devise: CodeDevise, taux_change_usd: number): number {
+  if (devise === 'USD') return taux_change_usd > 0 ? taux_change_usd : 132;
+  return CATALOGUE_DEVISES[devise].pivot_htg_par_unite;
+}
+
+export function convertir_prix_forfait_usd_vers_devise(
+  montant_usd: number,
+  devise: CodeDevise,
+  taux_change_usd = 132
+): number {
+  const montant_converti =
+    (montant_usd * obtenir_facteur_pivot('USD', taux_change_usd)) /
+    obtenir_facteur_pivot(devise, taux_change_usd);
+  return Number(montant_converti.toFixed(CATALOGUE_DEVISES[devise].decimales));
+}
+
+export function convertir_prix_forfait_devise_vers_usd(
+  montant: number,
+  devise: CodeDevise,
+  taux_change_usd = 132
+): number {
+  return (
+    (montant * obtenir_facteur_pivot(devise, taux_change_usd)) /
+    obtenir_facteur_pivot('USD', taux_change_usd)
+  );
+}
+
 export function obtenir_catalogue_forfaits_localise(
-  langue: LangueSupportee = obtenir_langue_globale()
+  langue: LangueSupportee = obtenir_langue_globale(),
+  tarifs?: ConfigurationTarifsForfaits,
+  devise: CodeDevise = 'USD',
+  taux_change_usd = 132
 ): DefinitionForfaitSaas[] {
-  if (langue === 'fr') return CATALOGUE_FORFAITS_SAAS;
-  return CATALOGUE_FORFAITS_SAAS.map((f) => ({
-    ...f,
-    libelle_quota: traduire_ui(f.libelle_quota, langue),
-    badge: f.badge ? traduire_ui(f.badge, langue) : undefined,
-    description: traduire_ui(f.description, langue),
-    sous_titre_court: traduire_ui(f.sous_titre_court, langue),
-    inclus: f.inclus.map((item) => traduire_ui(item, langue)),
-  }));
+  const locale = obtenir_locale_langue(langue);
+  return CATALOGUE_FORFAITS_SAAS.map((forfait) => {
+    const tarif = tarifs?.[forfait.nom] ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT[forfait.nom];
+    const prix_devise_active = convertir_prix_forfait_usd_vers_devise(
+      tarif.prix_mensuel_usd,
+      devise,
+      taux_change_usd
+    );
+    const libelle_prix = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: devise,
+    }).format(prix_devise_active);
+    const libelle_quota =
+      tarif.quota_apprenants === null
+        ? traduire_ui('Apprenants illimités', langue)
+        : traduire_ui('Jusqu’à {p0} apprenants', langue, {
+            p0: tarif.quota_apprenants.toLocaleString(locale),
+          });
+    const localise = langue === 'fr' ? forfait : {
+      ...forfait,
+      badge: forfait.badge ? traduire_ui(forfait.badge, langue) : undefined,
+      description: traduire_ui(forfait.description, langue),
+      inclus: forfait.inclus.map((item) => traduire_ui(item, langue)),
+    };
+
+    return {
+      ...localise,
+      prix_mensuel_usd: tarif.prix_mensuel_usd,
+      libelle_prix,
+      quota_apprenants: tarif.quota_apprenants,
+      libelle_quota,
+      sous_titre_court: `${libelle_prix} · ${libelle_quota}`,
+    };
+  });
 }
 
 export function obtenir_definition_forfait(
   offre: OffreSaas,
-  langue: LangueSupportee = obtenir_langue_globale()
+  langue: LangueSupportee = obtenir_langue_globale(),
+  tarifs?: ConfigurationTarifsForfaits,
+  devise: CodeDevise = 'USD',
+  taux_change_usd = 132
 ): DefinitionForfaitSaas {
-  const catalogue = obtenir_catalogue_forfaits_localise(langue);
+  const catalogue = obtenir_catalogue_forfaits_localise(langue, tarifs, devise, taux_change_usd);
   return catalogue.find((f) => f.nom === offre) ?? catalogue[0];
 }
 

@@ -46,6 +46,7 @@ import { utiliserErp } from '../../contexte/ContexteErp';
 import { IdentifiantRole, IdentifiantRoute } from '../../modeles/erp';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { LogoEtablissement } from '../interface/LogoEtablissement';
+import { LogoPlateforme } from '../interface/LogoPlateforme';
 import { ModaleConfirmationAction } from '../interface/ModaleConfirmationAction';
 import { obtenir_theme_etablissement } from '../interface/theme_etablissement';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
@@ -145,6 +146,8 @@ export const NavigationMobileBasse: React.FC = () => {
   const [tiroir_ouvert, definir_tiroir_ouvert] = useState(false);
   const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
     useState(false);
+  const administrateur_sans_etablissement =
+    utilisateur_actif.est_super_admin_plateforme && etablissements_accessibles.length === 0;
 
   useEffect(() => {
     if (!tiroir_ouvert) return;
@@ -159,11 +162,15 @@ export const NavigationMobileBasse: React.FC = () => {
   const libelles_groupes = obtenir_libelles_groupes_navigation(langue);
 
   const elements_autorises = useMemo(
-    () =>
-      obtenir_elements_navigation(etablissement_actif.type, langue).filter((element) =>
-        a_permission(element.permission_requise)
-      ),
-    [etablissement_actif.type, a_permission, langue]
+    () => {
+      const elements = obtenir_elements_navigation(etablissement_actif.type, langue).filter(
+        (element) => a_permission(element.permission_requise)
+      );
+      return administrateur_sans_etablissement
+        ? elements.filter((element) => element.id === 'plateforme' || element.id === 'profil')
+        : elements;
+    },
+    [etablissement_actif.type, a_permission, administrateur_sans_etablissement, langue]
   );
 
   // 4 liens prioritaires adaptés au rôle actif
@@ -311,19 +318,31 @@ export const NavigationMobileBasse: React.FC = () => {
                 <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-3" />
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <LogoEtablissement
-                      type={etablissement_actif.type}
-                      code={etablissement_actif.code}
-                      url_logo={etablissement_actif.url_logo}
-                      nom={etablissement_actif.nom}
-                      taille="petit"
-                    />
+                    {administrateur_sans_etablissement ? (
+                      <LogoPlateforme configuration={configuration_plateforme} taille="petit" />
+                    ) : (
+                      <LogoEtablissement
+                        type={etablissement_actif.type}
+                        code={etablissement_actif.code}
+                        url_logo={etablissement_actif.url_logo}
+                        nom={etablissement_actif.nom}
+                        taille="petit"
+                      />
+                    )}
                     <div className="min-w-0">
                       <div className="text-sm font-display font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {etablissement_actif.nom}
+                        {administrateur_sans_etablissement
+                          ? t_ui("Console de la plateforme")
+                          : etablissement_actif.nom}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
-                        <BadgeTypeEtablissement type={etablissement_actif.type} compact />
+                        {administrateur_sans_etablissement ? (
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {t_ui("Aucun établissement")}
+                          </span>
+                        ) : (
+                          <BadgeTypeEtablissement type={etablissement_actif.type} compact />
+                        )}
                         <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {obtenir_libelle_role_etablissement(
                             id_role_actif,
