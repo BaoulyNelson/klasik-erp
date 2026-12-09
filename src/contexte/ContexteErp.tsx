@@ -684,7 +684,7 @@ function charger_session_initiale(): SessionPersistee & {
     return {
       mode_affichage: mode_resolu,
       est_authentifie: EST_MODE_BACKEND ? false : est_auth_stocke,
-      session_backend_en_attente: EST_MODE_BACKEND && !url_initiale.depuis_admin && (est_auth_stocke || Boolean(url_initiale.route_url)),
+      session_backend_en_attente: EST_MODE_BACKEND && (est_auth_stocke || Boolean(url_initiale.route_url)),
       id_utilisateur_actif: EST_MODE_BACKEND
         ? analyse.id_utilisateur_actif || ''
         : analyse.id_utilisateur_actif || UTILISATEURS_INITIAUX[1].id,
@@ -2042,6 +2042,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       } catch {
         definir_est_authentifie(false);
+        definir_id_utilisateur_actif('');
+        definir_id_etablissement_actif('');
         if (!conserver_accueil_depuis_admin && session_initiale.mode_affichage === 'espace_travail') {
           definir_mode_affichage('accueil');
         }
@@ -3736,10 +3738,12 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       definir_notifications([]);
       definir_id_utilisateur_actif('');
       definir_id_etablissement_actif('');
+      definir_chargement_session_backend(false);
     }
     definir_surcharge_role(null);
     definir_id_apprenant_selectionne(null);
     definir_ecran_connexion_ouvert(false);
+    definir_modale_nouvel_etablissement_ouverte(false);
     definir_est_authentifie(false);
     definir_mode_affichage('accueil');
     ajouter_toast({
@@ -3747,7 +3751,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       description: t_ui("Vous êtes revenu sur la page d’accueil {p0}.", { p0: etat.configuration_plateforme.nom_plateforme }),
       variante: 'info',
     });
-  }, [ajouter_toast, etat.configuration_plateforme.nom_plateforme]);
+  }, [ajouter_toast, definir_modale_nouvel_etablissement_ouverte, etat.configuration_plateforme.nom_plateforme]);
 
   const simuler_role_etablissement = useCallback(
     (id_role: IdentifiantRole, options?: { rester_sur_vue?: boolean }) => {

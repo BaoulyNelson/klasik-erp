@@ -41,11 +41,13 @@ import {
   TOUS_LES_PAYS,
 } from '../../configuration/regions_devises';
 import { EST_MODE_DEMO } from '../../configuration/mode_demo';
+import { obtenir_libelle_role_etablissement } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { TypeEtablissement } from '../../modeles/erp';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { Bouton } from '../interface/Bouton';
 import { LogoPlateforme } from '../interface/LogoPlateforme';
+import { ModaleConfirmationAction } from '../interface/ModaleConfirmationAction';
 
 const DONNEES_APERCU_MOBILE: Record<
   TypeEtablissement,
@@ -125,6 +127,7 @@ export const PageAccueil: React.FC = () => {
     etablissements_accessibles,
     utilisateur_actif,
     etablissement_actif,
+    id_role_actif,
     devise_active,
     est_authentifie,
     definir_mode_affichage,
@@ -144,6 +147,8 @@ export const PageAccueil: React.FC = () => {
     est_authentifie &&
     (utilisateur_actif.est_super_admin_plateforme || etablissements_accessibles.length > 0);
 
+  const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
+    useState(false);
   const [mode_apercu, definir_mode_apercu] = useState<TypeEtablissement>('SCOLAIRE');
   const [onglet_apercu, definir_onglet_apercu] = useState<'accueil' | 'appel' | 'finances'>(
     'accueil'
@@ -265,7 +270,7 @@ export const PageAccueil: React.FC = () => {
                 <Bouton
                   variante="fantome"
                   taille="sm"
-                  onClick={deconnecter}
+                  onClick={() => definir_confirmation_deconnexion_ouverte(true)}
                   title={t_ui("{p0} ({p1})", { p0: textes.btn_deconnexion, p1: utilisateur_actif.nom_complet })}
                   aria-label={t_ui("{p0} ({p1})", { p0: textes.btn_deconnexion, p1: utilisateur_actif.nom_complet })}
                   className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-950/30 whitespace-nowrap"
@@ -1251,6 +1256,33 @@ export const PageAccueil: React.FC = () => {
           </div>
         </div>
       </footer>
+
+      <ModaleConfirmationAction
+        ouverte={confirmation_deconnexion_ouverte && est_authentifie}
+        sur_fermeture={() => definir_confirmation_deconnexion_ouverte(false)}
+        sur_confirmation={deconnecter}
+        tonalite="avertissement"
+        icone="deconnexion"
+        titre={t_ui("Confirmer la déconnexion")}
+        sous_titre={t_ui("Session {p0}", { p0: configuration_plateforme.nom_plateforme })}
+        description={t_ui("Vous êtes sur le point de fermer votre session active et de revenir vers l’accueil public de la plateforme.")}
+        elements_impact={[
+          { libelle: t_ui("Compte connecté"), valeur: utilisateur_actif.nom_complet },
+          {
+            libelle: t_ui("Rôle actif"),
+            valeur: obtenir_libelle_role_etablissement(id_role_actif, etablissement_actif.type),
+          },
+          {
+            libelle: t_ui("Établissement actif"),
+            valeur: utilisateur_actif.est_super_admin_plateforme
+              ? t_ui("Console SaaS")
+              : etablissement_actif.nom_court,
+          },
+        ]}
+        note_irreversible={t_ui("Vérifiez que vos saisies ou formulaires en cours ont bien été enregistrés avant de quitter.")}
+        libelle_confirmation={t_ui("Oui, me déconnecter")}
+        libelle_annulation={t_ui("Rester connecté")}
+      />
     </div>
   );
 };

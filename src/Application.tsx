@@ -1,9 +1,10 @@
-import React, { Component, ErrorInfo, ReactNode, useEffect } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useState } from 'react';
 import { Ban, Clock, CreditCard, Loader2, ShieldAlert } from 'lucide-react';
 import { PageAccueil } from './composants/accueil/PageAccueil';
 import { Bouton } from './composants/interface/Bouton';
 import { Carte } from './composants/interface/Carte';
 import { ConteneurNotificationsToast } from './composants/interface/ConteneurNotificationsToast';
+import { ModaleConfirmationAction } from './composants/interface/ModaleConfirmationAction';
 import { BarreLaterale } from './composants/mise_en_page/BarreLaterale';
 import { BarreSuperieure } from './composants/mise_en_page/BarreSuperieure';
 import { EcranActivationInvitation } from './composants/mise_en_page/EcranActivationInvitation';
@@ -14,7 +15,7 @@ import { NavigationMobileBasse } from './composants/mise_en_page/NavigationMobil
 import { PaletteCommandes } from './composants/mise_en_page/PaletteCommandes';
 import { resoudre_statut_abonnement_saas } from './configuration/forfaits_saas';
 import { DICTIONNAIRE_I18N, t_ui, utiliserTraduction } from './configuration/internationalisation';
-import { PERMISSIONS_PAR_ROUTE } from './configuration/roles_permissions';
+import { obtenir_libelle_role_etablissement, PERMISSIONS_PAR_ROUTE } from './configuration/roles_permissions';
 import { FournisseurErp, utiliserErp } from './contexte/ContexteErp';
 import { VueActualites } from './modules/actualites/VueActualites';
 import { VueAdmissions } from './modules/admissions/VueAdmissions';
@@ -108,6 +109,7 @@ class LimiteErreurErp extends Component<{ children: ReactNode }, EtatLimiteErreu
 const CoquilleEspaceTravail: React.FC = () => {
   utiliserTraduction();
   const {
+    configuration_plateforme,
     etablissement_actif,
     etablissements_accessibles,
     utilisateur_actif,
@@ -121,6 +123,9 @@ const CoquilleEspaceTravail: React.FC = () => {
     basculer_statut_etablissement,
     deconnecter,
   } = utiliserErp();
+
+  const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
+    useState(false);
 
   const textes = DICTIONNAIRE_I18N[langue_active];
   const etablissement_suspendu = etablissement_actif.statut === 'SUSPENDU';
@@ -199,7 +204,11 @@ const CoquilleEspaceTravail: React.FC = () => {
               >
                 {t_ui("Créer mon établissement")}
               </Bouton>
-              <Bouton variante="secondaire" taille="sm" onClick={deconnecter}>
+              <Bouton
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_confirmation_deconnexion_ouverte(true)}
+              >
                 {textes.deconnexion_accueil}
               </Bouton>
             </div>
@@ -226,7 +235,11 @@ const CoquilleEspaceTravail: React.FC = () => {
                   {textes.description_suspendu}
                 </p>
               </div>
-              <Bouton variante="secondaire" taille="sm" onClick={deconnecter}>
+              <Bouton
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_confirmation_deconnexion_ouverte(true)}
+              >
                 {textes.deconnexion_accueil}
               </Bouton>
             </div>
@@ -411,6 +424,28 @@ const CoquilleEspaceTravail: React.FC = () => {
 
       <NavigationMobileBasse />
       <PaletteCommandes />
+
+      <ModaleConfirmationAction
+        ouverte={confirmation_deconnexion_ouverte}
+        sur_fermeture={() => definir_confirmation_deconnexion_ouverte(false)}
+        sur_confirmation={deconnecter}
+        tonalite="avertissement"
+        icone="deconnexion"
+        titre={t_ui("Confirmer la déconnexion")}
+        sous_titre={t_ui("Session {p0}", { p0: configuration_plateforme.nom_plateforme })}
+        description={t_ui("Vous êtes sur le point de fermer votre session active et de revenir vers l’accueil public de la plateforme.")}
+        elements_impact={[
+          { libelle: t_ui("Compte connecté"), valeur: utilisateur_actif.nom_complet },
+          {
+            libelle: t_ui("Rôle actif"),
+            valeur: obtenir_libelle_role_etablissement(id_role_actif, etablissement_actif.type),
+          },
+          { libelle: t_ui("Établissement actif"), valeur: etablissement_actif.nom_court },
+        ]}
+        note_irreversible={t_ui("Vérifiez que vos saisies ou formulaires en cours ont bien été enregistrés avant de quitter.")}
+        libelle_confirmation={t_ui("Oui, me déconnecter")}
+        libelle_annulation={t_ui("Rester connecté")}
+      />
     </div>
   );
 };

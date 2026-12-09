@@ -7,6 +7,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.utils import timezone
+from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -44,6 +45,7 @@ class ThrottleCreationEtab(AnonRateThrottle):
 
 @api_view(["GET", "PATCH"])
 @permission_classes([AllowAny])
+@ensure_csrf_cookie
 def configuration_plateforme_vue(request):
     config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
     if request.method == "GET":

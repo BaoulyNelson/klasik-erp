@@ -298,6 +298,30 @@ class TestsSecuriteEtIsolationApi(TestCase):
             "django.contrib.auth.backends.ModelBackend",
         )
 
+    def test_deconnexion_synchronisee_django_admin_et_jwt(self):
+        connexion = self.client.post(
+            "/api/auth/token/",
+            {"courriel": self.super_admin.courriel, "mot_de_passe": self.mot_de_passe},
+            format="json",
+        )
+        self.assertEqual(connexion.status_code, 200)
+        self.assertIn(settings.JWT_COOKIE_ACCESS, connexion.cookies)
+        self.assertIn(settings.JWT_COOKIE_REFRESH, connexion.cookies)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {connexion.data['access']}")
+        admin_session = self.client.post("/api/auth/admin-session/", {"langue": "ht"}, format="json")
+        self.assertEqual(admin_session.status_code, 204)
+        self.assertEqual(self.client.session["_auth_user_id"], str(self.super_admin.pk))
+
+        # Même si le jeton Bearer en mémoire est absent ou expiré, la déconnexion aboutit
+        self.client.credentials()
+        self.client.cookies[settings.JWT_COOKIE_ACCESS] = "jeton.invalide.expire"
+        deconnexion = self.client.post("/api/auth/logout/", {}, format="json")
+        self.assertEqual(deconnexion.status_code, 200)
+        self.assertEqual(deconnexion.cookies[settings.JWT_COOKIE_ACCESS].value, "")
+        self.assertEqual(deconnexion.cookies[settings.JWT_COOKIE_REFRESH].value, "")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
     def test_configuration_forfaits_persistante_et_validee(self):
         self.client.force_authenticate(user=self.super_admin)
         tarifs = {

@@ -183,6 +183,7 @@ export interface OptionsRequeteApi {
   corps?: unknown;
   id_etablissement?: string;
   sans_reessai_auth?: boolean;
+  keepalive?: boolean;
 }
 
 export async function requete_api<T>(
@@ -196,6 +197,7 @@ export async function requete_api<T>(
   const methode = options.methode ?? 'GET';
   const entetes: Record<string, string> = {
     Accept: 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   };
   if (options.corps !== undefined) {
     entetes['Content-Type'] = 'application/json';
@@ -215,6 +217,7 @@ export async function requete_api<T>(
     fetch(construire_url_api(chemin), {
       method: methode,
       credentials: 'include',
+      keepalive: options.keepalive,
       headers: entetes,
       body: options.corps !== undefined ? JSON.stringify(options.corps) : undefined,
     });
@@ -337,6 +340,7 @@ export async function deconnexion_api(): Promise<void> {
       methode: 'POST',
       corps: {},
       sans_reessai_auth: true,
+      keepalive: true,
     });
   } catch {
     // Nettoyage local assuré même si le serveur est injoignable

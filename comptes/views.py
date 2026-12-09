@@ -7,16 +7,23 @@ import time
 from datetime import timedelta
 
 from django.conf import settings
-from django.contrib.auth import authenticate, login
+from django.contrib.auth import authenticate, login, logout as django_logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.db import transaction
 from django.utils import timezone
+from django.views.decorators.csrf import ensure_csrf_cookie
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from rest_framework import status, viewsets
-from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.decorators import (
+    action,
+    api_view,
+    authentication_classes,
+    permission_classes,
+    throttle_classes,
+)
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -120,6 +127,33 @@ def _attacher_cookies_jwt(reponse: Response, refresh: RefreshToken) -> None:
     )
 
 
+def revoquer_jeton_rafraichissement(request) -> None:
+    refresh_raw = request.COOKIES.get(settings.JWT_COOKIE_REFRESH)
+    if not refresh_raw and hasattr(request, "data"):
+        refresh_raw = request.data.get("refresh")
+    if refresh_raw:
+        try:
+            RefreshToken(refresh_raw).blacklist()
+        except Exception:
+            pass
+
+
+def supprimer_cookies_jwt(reponse) -> None:
+    secure = settings.SECURE_COOKIES
+    samesite = "None" if secure else "Lax"
+    for cle_cookie in (settings.JWT_COOKIE_ACCESS, settings.JWT_COOKIE_REFRESH):
+        reponse.set_cookie(
+            key=cle_cookie,
+            value="",
+            max_age=0,
+            expires="Thu, 01 Jan 1970 00:00:00 GMT",
+            path="/",
+            httponly=True,
+            secure=secure,
+            samesite=samesite,
+        )
+
+
 def _charge_utilisateur_etablissements(utilisateur: Utilisateur) -> dict:
     etabs_affilies = Etablissement.objects.filter(
         affiliations_utilisateurs__utilisateur=utilisateur
@@ -151,6 +185,7 @@ def _valider_ids_apprenants_tenant(ids_candidats: list, etab_id: str) -> list[st
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([ThrottleConnexion])
+@ensure_csrf_cookie
 def connexion_token_vue(request):
     identifiant = str(request.data.get("courriel") or request.data.get("identifiant") or "").strip().lower()
     mot_de_passe = str(request.data.get("mot_de_passe") or request.data.get("password") or "")
@@ -270,7 +305,7 @@ def ouvrir_session_admin_vue(request):
         utilisateur.langue_preferee = libelle_map.get(code_langue, "Français")
         utilisateur.save(update_fields=["langue_preferee"])
 
-    reponse = Response({"langue": code_langue}, status=status.HTTP_200_OK)
+    reponse = Response(status=status.HTTP_204_NO_CONTENT)
     reponse.set_cookie(
         key="klasik_langue",
         value=code_langue,
@@ -307,22 +342,19 @@ def rafraichir_token_vue(request):
 
 
 @api_view(["POST"])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def deconnexion_vue(request):
-    refresh_raw = request.COOKIES.get(settings.JWT_COOKIE_REFRESH) or request.data.get("refresh")
-    if refresh_raw:
-        try:
-            RefreshToken(refresh_raw).blacklist()
-        except Exception:
-            pass
+    revoquer_jeton_rafraichissement(request)
+    django_logout(request._request)
     reponse = Response({"ok": True})
-    reponse.delete_cookie(settings.JWT_COOKIE_ACCESS)
-    reponse.delete_cookie(settings.JWT_COOKIE_REFRESH)
+    supprimer_cookies_jwt(reponse)
     return reponse
 
 
 @api_view(["GET", "PATCH"])
 @permission_classes([IsAuthenticated])
+@ensure_csrf_cookie
 def profil_courant_vue(request):
     utilisateur: Utilisateur = request.user
     if request.method == "GET":
@@ -580,6 +612,7 @@ def confirmer_reinitialisation_vue(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([ThrottleConnexion])
+@ensure_csrf_cookie
 def connexion_google_vue(request):
     if not settings.DJANGO_GOOGLE_CLIENT_ID:
         return Response(

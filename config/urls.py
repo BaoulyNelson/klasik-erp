@@ -6,6 +6,7 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
+from comptes.views import revoquer_jeton_rafraichissement, supprimer_cookies_jwt
 from config.context_processors import normaliser_code_langue_plateforme
 
 URL_FRONTEND_ACCUEIL = f"{settings.FRONTEND_URL}/?source=admin"
@@ -29,6 +30,15 @@ def redirection_accueil_frontend(request):
     return HttpResponseRedirect(cible)
 
 
+def deconnexion_admin_synchronisee_vue(request):
+    if request.method == "POST":
+        revoquer_jeton_rafraichissement(request)
+    reponse = admin.site.logout(request)
+    if request.method == "POST":
+        supprimer_cookies_jwt(reponse)
+    return reponse
+
+
 _docs_permissions = (
     [AllowAny]
     if (settings.DEBUG or getattr(settings, "EXPOSE_API_DOCS", False))
@@ -36,6 +46,7 @@ _docs_permissions = (
 )
 
 urlpatterns = [
+    path("admin/logout/", deconnexion_admin_synchronisee_vue, name="admin-logout-sync"),
     path("admin/", admin.site.urls),
     path("", redirection_accueil_frontend, name="site-home"),
     path("api/schema/", SpectacularAPIView.as_view(permission_classes=_docs_permissions), name="schema"),

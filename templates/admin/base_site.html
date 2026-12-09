@@ -658,6 +658,29 @@
       });
     }
     appliquerLangueShell(initiale);
+
+    function marquerSessionFrontendDeconnectee() {
+      try {
+        var brut = window.localStorage.getItem('klasik_session_v4');
+        if (!brut) return;
+        var session = JSON.parse(brut);
+        if (session && typeof session === 'object') {
+          session.est_authentifie = false;
+          session.mode_affichage = 'accueil';
+          session.id_utilisateur_actif = '';
+          session.id_etablissement_actif = '';
+          window.localStorage.setItem('klasik_session_v4', JSON.stringify(session));
+        }
+      } catch (e) {}
+    }
+
+    var logoutForm = document.getElementById('logout-form');
+    if (logoutForm) {
+      logoutForm.addEventListener('submit', marquerSessionFrontendDeconnectee);
+    }
+    if (window.location.pathname.indexOf('/admin/logout') !== -1 && !document.getElementById('user-tools')) {
+      marquerSessionFrontendDeconnectee();
+    }
   })();
 </script>
 {% endblock %}
