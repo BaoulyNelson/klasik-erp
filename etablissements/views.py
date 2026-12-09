@@ -19,7 +19,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from api.permissions import EstSuperAdminPlateforme, utilisateur_a_permission_etablissement
 from api.validators import valider_courriel
 from comptes.models import AffiliationEtablissement, Utilisateur
-from comptes.serializers import UtilisateurPlateformeSerializer, UtilisateurSerializer
+from comptes.serializers import (
+    ModificationUtilisateurPlateformeSerializer,
+    UtilisateurPlateformeSerializer,
+    UtilisateurSerializer,
+)
 from comptes.views import _attacher_cookies_jwt
 from etablissements.models import CompteBancaire, ConfigurationPlateforme, Etablissement
 from etablissements.serializers import (
@@ -56,13 +60,147 @@ def configuration_plateforme_vue(request):
     return Response(serializer.data)
 
 
-@api_view(["GET"])
-@permission_classes([EstSuperAdminPlateforme])
-def plateforme_utilisateurs_vue(request):
-    utilisateurs = Utilisateur.objects.prefetch_related("affiliations").order_by(
-        "nom_complet", "courriel"
+def _enregistrer_audit_plateforme(utilisateur_acteur: Utilisateur, utilisateur_cible: Utilisateur, action_libelle: str) -> None:
+    premiere_aff = AffiliationEtablissement.objects.filter(utilisateur=utilisateur_cible).first()
+    etab_id = (
+        premiere_aff.etablissement_id
+        if premiere_aff
+        else Etablissement.objects.values_list("id", flat=True).first()
     )
-    return Response(UtilisateurPlateformeSerializer(utilisateurs, many=True).data)
+    if etab_id:
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=utilisateur_acteur,
+            role="SUPER_ADMIN",
+            action=action_libelle,
+            cible=utilisateur_cible.courriel,
+            categorie="AUTH",
+        )
+
+
+class PlateformeUtilisateursViewSet(viewsets.ModelViewSet):
+    """Gestion globale des comptes utilisateurs réservée au Super-admin Plateforme."""
+
+    serializer_class = UtilisateurPlateformeSerializer
+    permission_classes = [EstSuperAdminPlateforme]
+    http_method_names = ["get", "patch", "post", "head", "options"]
+
+    def get_queryset(self):
+        return Utilisateur.objects.prefetch_related("affiliations").order_by(
+            "nom_complet", "courriel"
+        )
+
+    @transaction.atomic
+    def partial_update(self, request, *args, **kwargs):
+        cible: Utilisateur = self.get_object()
+        serializer = ModificationUtilisateurPlateformeSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        champs_maj: list[str] = []
+        if "nom_complet" in d and d["nom_complet"].strip():
+            nom = d["nom_complet"].strip()
+            cible.nom_complet = nom
+            initiales = "".join(part[0].upper() for part in nom.split()[:2]) or cible.initiales_avatar
+            cible.initiales_avatar = initiales
+            champs_maj.extend(["nom_complet", "initiales_avatar"])
+        if "telephone" in d:
+            cible.telephone = d["telephone"].strip()
+            champs_maj.append("telephone")
+        if "poste" in d:
+            cible.poste = d["poste"].strip()
+            champs_maj.append("poste")
+        if "langue_preferee" in d:
+            cible.langue_preferee = d["langue_preferee"]
+            champs_maj.append("langue_preferee")
+        if "double_facteur_actif" in d:
+            cible.double_facteur_actif = bool(d["double_facteur_actif"])
+            champs_maj.append("double_facteur_actif")
+
+        if champs_maj:
+            cible.save(update_fields=list(dict.fromkeys(champs_maj)))
+            _enregistrer_audit_plateforme(
+                request.user,
+                cible,
+                "Mise à jour utilisateur global (Console SaaS)",
+            )
+        return Response(UtilisateurPlateformeSerializer(cible).data)
+
+    @action(detail=True, methods=["post"], url_path="basculer-actif")
+    def basculer_actif(self, request, *args, **kwargs):
+        cible: Utilisateur = self.get_object()
+        if cible.id == request.user.id:
+            raise PermissionDenied("Vous ne pouvez pas suspendre votre propre compte actif.")
+        if cible.est_super_admin_plateforme:
+            raise PermissionDenied("Le compte Super-admin plateforme ne peut pas être suspendu.")
+        cible.est_actif = not cible.est_actif
+        cible.save(update_fields=["est_actif", "is_active"])
+        _enregistrer_audit_plateforme(
+            request.user,
+            cible,
+            "Réactivation compte global (Console SaaS)"
+            if cible.est_actif
+            else "Suspension compte global (Console SaaS)",
+        )
+        return Response(UtilisateurPlateformeSerializer(cible).data)
+
+    @action(detail=True, methods=["post"], url_path="basculer-2fa")
+    def basculer_2fa(self, request, *args, **kwargs):
+        cible: Utilisateur = self.get_object()
+        cible.double_facteur_actif = not cible.double_facteur_actif
+        cible.save(update_fields=["double_facteur_actif"])
+        _enregistrer_audit_plateforme(
+            request.user,
+            cible,
+            "Activation 2FA globale" if cible.double_facteur_actif else "Désactivation 2FA globale",
+        )
+        return Response(UtilisateurPlateformeSerializer(cible).data)
+
+    @action(detail=True, methods=["post"], url_path="reinitialiser-mot-de-passe")
+    def reinitialiser_mot_de_passe(self, request, *args, **kwargs):
+        cible: Utilisateur = self.get_object()
+        nouveau = str(request.data.get("nouveau_mot_de_passe") or "").strip()
+        if not nouveau:
+            raise ValidationError({"nouveau_mot_de_passe": "Un mot de passe temporaire valide est requis."})
+        try:
+            validate_password(nouveau, user=cible)
+        except DjangoValidationError as exc:
+            raise ValidationError({"nouveau_mot_de_passe": list(exc.messages)}) from exc
+
+        doit_changer = bool(request.data.get("doit_changer_mot_de_passe", True))
+        cible.set_password(nouveau)
+        cible.doit_changer_mot_de_passe = doit_changer
+        cible.mot_de_passe_mis_a_jour_le = timezone.now()
+        cible.tentatives_connexion_echouees = 0
+        cible.verrouille_jusqua = None
+        cible.save(
+            update_fields=[
+                "password",
+                "doit_changer_mot_de_passe",
+                "mot_de_passe_mis_a_jour_le",
+                "tentatives_connexion_echouees",
+                "verrouille_jusqua",
+            ]
+        )
+        _enregistrer_audit_plateforme(
+            request.user,
+            cible,
+            "Réinitialisation mot de passe global (Console SaaS)",
+        )
+        return Response(UtilisateurPlateformeSerializer(cible).data)
+
+    @action(detail=True, methods=["post"], url_path="debloquer")
+    def debloquer(self, request, *args, **kwargs):
+        cible: Utilisateur = self.get_object()
+        cible.tentatives_connexion_echouees = 0
+        cible.verrouille_jusqua = None
+        cible.save(update_fields=["tentatives_connexion_echouees", "verrouille_jusqua"])
+        _enregistrer_audit_plateforme(
+            request.user,
+            cible,
+            "Déblocage compte global (Console SaaS)",
+        )
+        return Response(UtilisateurPlateformeSerializer(cible).data)
 
 
 class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):

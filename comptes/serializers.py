@@ -59,12 +59,25 @@ class UtilisateurPlateformeSerializer(serializers.ModelSerializer):
             "courriel",
             "telephone",
             "initiales_avatar",
+            "poste",
+            "langue_preferee",
             "est_super_admin_plateforme",
             "est_actif",
+            "double_facteur_actif",
+            "doit_changer_mot_de_passe",
+            "verrouille_jusqua",
             "cree_le",
             "affiliations",
         ]
         read_only_fields = fields
+
+
+class ModificationUtilisateurPlateformeSerializer(serializers.Serializer):
+    nom_complet = serializers.CharField(max_length=160, required=False)
+    telephone = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    poste = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    langue_preferee = serializers.ChoiceField(choices=Utilisateur.LANGUES, required=False)
+    double_facteur_actif = serializers.BooleanField(required=False)
 
 
 class CreationUtilisateurTenantSerializer(serializers.Serializer):

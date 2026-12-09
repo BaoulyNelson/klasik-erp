@@ -149,9 +149,9 @@ export const BarreLaterale: React.FC = () => {
     try {
       await requete_api<void>('/api/auth/admin-session/', {
         methode: 'POST',
-        corps: {},
+        corps: { langue: langue_active },
       });
-      window.location.assign(obtenir_url_admin_django());
+      window.location.assign(obtenir_url_admin_django(langue_active));
     } catch (erreur) {
       ajouter_toast({
         titre: t_ui("Ouverture de l’administration impossible"),
@@ -386,7 +386,7 @@ export const BarreLaterale: React.FC = () => {
 
           {utilisateur_actif.est_super_admin_plateforme && (
             <a
-              href={obtenir_url_admin_django()}
+              href={obtenir_url_admin_django(langue_active)}
               onClick={gerer_ouverture_admin}
               className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 transition-colors"
             >
@@ -436,7 +436,7 @@ export const BarreLaterale: React.FC = () => {
         <div className="p-2 border-t border-slate-200 dark:border-slate-800 flex flex-col items-center gap-1.5">
           {utilisateur_actif.est_super_admin_plateforme && (
             <a
-              href={obtenir_url_admin_django()}
+              href={obtenir_url_admin_django(langue_active)}
               onClick={gerer_ouverture_admin}
               title={t_ui("Administration de la plateforme")}
               aria-label={t_ui("Administration de la plateforme")}

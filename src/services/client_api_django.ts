@@ -54,20 +54,21 @@ export function obtenir_url_base_api(): string {
   return URL_BASE_API;
 }
 
-export function obtenir_url_admin_django(): string {
+export function obtenir_url_admin_django(langue?: string): string {
+  const suffixe_lang = langue ? `?lang=${encodeURIComponent(langue)}` : '';
   const base = URL_BASE_API.replace(/\/api(?:\/v\d+)?$/i, '');
-  if (base) return `${base}/admin/`;
+  if (base) return `${base}/admin/${suffixe_lang}`;
 
   const cible_proxy = (import.meta.env.VITE_API_PROXY as string | undefined)?.trim().replace(/\/+$/, '');
-  if (cible_proxy) return `${cible_proxy}/admin/`;
+  if (cible_proxy) return `${cible_proxy}/admin/${suffixe_lang}`;
 
   if (import.meta.env.DEV && typeof window !== 'undefined') {
     const origine_backend = new URL(window.location.origin);
     origine_backend.port = '8000';
-    return `${origine_backend.origin}/admin/`;
+    return `${origine_backend.origin}/admin/${suffixe_lang}`;
   }
 
-  return '/admin/';
+  return `/admin/${suffixe_lang}`;
 }
 
 // Jeton JWT conservé uniquement en mémoire JavaScript (jamais dans localStorage)

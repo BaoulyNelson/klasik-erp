@@ -256,6 +256,11 @@ export interface UtilisateurPlateforme {
   initiales_avatar: string;
   est_super_admin_plateforme: boolean;
   est_actif: boolean;
+  double_facteur_actif?: boolean;
+  doit_changer_mot_de_passe?: boolean;
+  verrouille_jusqua?: string | null;
+  langue_preferee?: CompteUtilisateur['langue_preferee'];
+  poste?: string;
   cree_le: string;
   affiliations: AffiliationEtablissement[];
 }

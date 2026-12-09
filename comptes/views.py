@@ -212,6 +212,34 @@ def connexion_token_vue(request):
     return reponse
 
 
+_LANGUES_VERS_CODE = {
+    "fr": "fr",
+    "français": "fr",
+    "francais": "fr",
+    "en": "en",
+    "english": "en",
+    "es": "es",
+    "español": "es",
+    "espanol": "es",
+    "ht": "ht",
+    "créole haïtien": "ht",
+    "creole haitien": "ht",
+    "kreyòl ayisyen": "ht",
+}
+
+
+def _normaliser_code_langue(valeur: object) -> str | None:
+    if not isinstance(valeur, str):
+        return None
+    brut = valeur.strip().lower()
+    if not brut:
+        return None
+    if brut in _LANGUES_VERS_CODE:
+        return _LANGUES_VERS_CODE[brut]
+    racine = brut.split("-")[0].split("_")[0]
+    return _LANGUES_VERS_CODE.get(racine)
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def ouvrir_session_admin_vue(request):
@@ -229,7 +257,29 @@ def ouvrir_session_admin_vue(request):
         utilisateur,
         backend="django.contrib.auth.backends.ModelBackend",
     )
-    return Response(status=status.HTTP_204_NO_CONTENT)
+
+    code_langue = (
+        _normaliser_code_langue(request.data.get("langue"))
+        or _normaliser_code_langue(request.COOKIES.get("klasik_langue"))
+        or _normaliser_code_langue(getattr(utilisateur, "langue_preferee", ""))
+        or "fr"
+    )
+    request._request.session["klasik_langue"] = code_langue
+    if code_langue != _normaliser_code_langue(getattr(utilisateur, "langue_preferee", "")):
+        libelle_map = {"fr": "Français", "en": "English", "es": "Español", "ht": "Créole haïtien"}
+        utilisateur.langue_preferee = libelle_map.get(code_langue, "Français")
+        utilisateur.save(update_fields=["langue_preferee"])
+
+    reponse = Response({"langue": code_langue}, status=status.HTTP_200_OK)
+    reponse.set_cookie(
+        key="klasik_langue",
+        value=code_langue,
+        httponly=False,
+        secure=settings.SECURE_COOKIES,
+        samesite="None" if settings.SECURE_COOKIES else "Lax",
+        max_age=365 * 86400,
+    )
+    return reponse
 
 
 @api_view(["POST"])

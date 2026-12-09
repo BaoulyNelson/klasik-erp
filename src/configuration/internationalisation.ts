@@ -7,6 +7,7 @@ import { TRADUCTIONS_HT } from './traductions/ht';
 export type LangueSupportee = 'fr' | 'en' | 'es' | 'ht';
 
 const CLE_STOCKAGE_LANGUE = 'klasik_langue_v4';
+const CLE_COOKIE_LANGUE = 'klasik_langue';
 
 export const OPTIONS_LANGUES: { code: LangueSupportee; code_court: string; libelle: string }[] = [
   { code: 'fr', code_court: 'FR', libelle: 'Français' },
@@ -14,6 +15,77 @@ export const OPTIONS_LANGUES: { code: LangueSupportee; code_court: string; libel
   { code: 'es', code_court: 'ES', libelle: 'Español' },
   { code: 'ht', code_court: 'HT', libelle: 'Kreyòl Ayisyen' },
 ];
+
+export const CONVERSION_CODE_VERS_LIBELLE_LANGUE: Record<
+  LangueSupportee,
+  'Français' | 'Créole haïtien' | 'English' | 'Español'
+> = {
+  fr: 'Français',
+  ht: 'Créole haïtien',
+  en: 'English',
+  es: 'Español',
+};
+
+export function resoudre_code_langue(valeur?: string | null): LangueSupportee | null {
+  if (!valeur) return null;
+  const propre = valeur.trim().toLowerCase();
+  if (propre === 'fr' || propre === 'français' || propre === 'francais') return 'fr';
+  if (
+    propre === 'ht' ||
+    propre === 'créole haïtien' ||
+    propre === 'creole haitien' ||
+    propre === 'kreyòl ayisyen' ||
+    propre === 'kreyol ayisyen'
+  ) {
+    return 'ht';
+  }
+  if (propre === 'en' || propre === 'english' || propre === 'anglais') return 'en';
+  if (propre === 'es' || propre === 'español' || propre === 'espanol' || propre === 'espagnol') {
+    return 'es';
+  }
+  return null;
+}
+
+function lire_cookie_langue(): LangueSupportee | null {
+  try {
+    if (typeof document === 'undefined' || !document.cookie) return null;
+    const prefixe = `${CLE_COOKIE_LANGUE}=`;
+    for (const morceau of document.cookie.split(';')) {
+      const propre = morceau.trim();
+      if (propre.startsWith(prefixe)) {
+        return resoudre_code_langue(decodeURIComponent(propre.slice(prefixe.length)));
+      }
+    }
+  } catch {
+    // ignorer
+  }
+  return null;
+}
+
+function ecrire_cookie_langue(langue: LangueSupportee): void {
+  try {
+    if (typeof document === 'undefined') return;
+    document.cookie = `${CLE_COOKIE_LANGUE}=${encodeURIComponent(langue)}; path=/; max-age=31536000; SameSite=Lax`;
+  } catch {
+    // ignorer
+  }
+}
+
+export function obtenir_langue_stockee(): LangueSupportee | null {
+  try {
+    if (typeof window !== 'undefined') {
+      const url_lang = resoudre_code_langue(
+        new URLSearchParams(window.location.search).get('lang')
+      );
+      if (url_lang) return url_lang;
+      const sauvegardee = resoudre_code_langue(window.localStorage.getItem(CLE_STOCKAGE_LANGUE));
+      if (sauvegardee) return sauvegardee;
+    }
+  } catch {
+    // ignorer
+  }
+  return lire_cookie_langue();
+}
 
 export function obtenir_locale_langue(langue: LangueSupportee): string {
   switch (langue) {
@@ -30,15 +102,17 @@ export function obtenir_locale_langue(langue: LangueSupportee): string {
 }
 
 export function detecter_langue_navigateur(): LangueSupportee {
-  try {
-    if (typeof window !== 'undefined') {
-      const sauvegardee = window.localStorage.getItem(CLE_STOCKAGE_LANGUE);
-      if (sauvegardee === 'fr' || sauvegardee === 'en' || sauvegardee === 'es' || sauvegardee === 'ht') {
-        return sauvegardee;
+  const stockee = obtenir_langue_stockee();
+  if (stockee) {
+    ecrire_cookie_langue(stockee);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(CLE_STOCKAGE_LANGUE, stockee);
       }
+    } catch {
+      // ignorer
     }
-  } catch {
-    // ignorer
+    return stockee;
   }
   if (typeof navigator === 'undefined') return 'fr';
   const brut = (navigator.language || '').toLowerCase();
@@ -63,6 +137,7 @@ export function definir_langue_globale(langue: LangueSupportee): void {
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(CLE_STOCKAGE_LANGUE, langue);
     }
+    ecrire_cookie_langue(langue);
     if (typeof document !== 'undefined') {
       document.documentElement.lang = langue;
     }

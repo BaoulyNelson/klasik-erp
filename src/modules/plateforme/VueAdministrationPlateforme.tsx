@@ -1,14 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
+  Clock,
+  Copy,
   CreditCard,
+  Eye,
+  Filter,
   Globe,
+  Infinity as InfinityIcon,
+  KeyRound,
+  Lock,
   Mail,
   MapPin,
   Palette,
   PauseCircle,
+  Pencil,
   Phone,
   PlayCircle,
   Plus,
@@ -16,45 +26,107 @@ import {
   Save,
   Search,
   ShieldCheck,
+  ShieldOff,
   Sparkles,
   Trash2,
+  Unlock,
   Upload,
+  UserCheck,
+  UserX,
   Users,
+  X,
 } from 'lucide-react';
 import { BadgeTypeEtablissement } from '../../composants/interface/BadgeTypeEtablissement';
 import { Bouton } from '../../composants/interface/Bouton';
 import { Carte } from '../../composants/interface/Carte';
+import { ChampMotDePasse } from '../../composants/interface/ChampMotDePasse';
+import { JaugeForceMotDePasse } from '../../composants/interface/JaugeForceMotDePasse';
 import { LogoEtablissement } from '../../composants/interface/LogoEtablissement';
 import { LogoPlateforme } from '../../composants/interface/LogoPlateforme';
+import { Modale } from '../../composants/interface/Modale';
 import { ModaleConfirmationAction } from '../../composants/interface/ModaleConfirmationAction';
 import {
   convertir_prix_forfait_devise_vers_usd,
   convertir_prix_forfait_usd_vers_devise,
-  obtenir_definition_forfait,
+  formater_statut_abonnement_saas,
   obtenir_catalogue_forfaits_localise,
-  TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
+  obtenir_definition_forfait,
   resoudre_statut_abonnement_saas,
+  StatutAbonnementSaas,
+  TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
 } from '../../configuration/forfaits_saas';
+import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 import { obtenir_nom_pays_localise } from '../../configuration/regions_devises';
+import { obtenir_libelle_role_etablissement } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import {
+  CompteUtilisateur,
   ConfigurationEtablissement,
   ConfigurationPlateforme,
   ConfigurationTarifsForfaits,
   UtilisateurPlateforme,
 } from '../../modeles/erp';
 import {
-  convertir_devise_vers_pivot,
-  formater_date_fr,
-  formater_montant,
-} from '../../services/service_donnees';
-import {
   est_mode_backend_actif,
   lister_tout_api,
   verifier_document_public_api,
 } from '../../services/client_api_django';
+import {
+  convertir_devise_vers_pivot,
+  formater_date_fr,
+  formater_montant,
+} from '../../services/service_donnees';
 import { traiter_image_logo } from '../../utilitaires/image_logo';
-import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
+
+type OngletPlateforme = 'reseau' | 'forfaits' | 'utilisateurs' | 'marque';
+type FiltreSecuriteUtilisateur =
+  | 'TOUS'
+  | 'ACTIFS'
+  | 'SUSPENDUS'
+  | 'SUPER_ADMIN'
+  | '2FA'
+  | 'VERROUILLES';
+
+const ONGLETS_PLATEFORME_VALIDES = new Set<OngletPlateforme>([
+  'reseau',
+  'forfaits',
+  'utilisateurs',
+  'marque',
+]);
+
+function lire_onglet_initial_url(): OngletPlateforme {
+  if (typeof window === 'undefined') return 'reseau';
+  const brut = new URLSearchParams(window.location.search).get('onglet');
+  if (brut && ONGLETS_PLATEFORME_VALIDES.has(brut as OngletPlateforme)) {
+    return brut as OngletPlateforme;
+  }
+  return 'reseau';
+}
+
+function convertir_compte_en_plateforme(utilisateur: CompteUtilisateur): UtilisateurPlateforme {
+  return {
+    id: utilisateur.id,
+    nom_complet: utilisateur.nom_complet,
+    courriel: utilisateur.courriel,
+    telephone: utilisateur.telephone,
+    initiales_avatar: utilisateur.initiales_avatar,
+    poste: utilisateur.poste,
+    langue_preferee: utilisateur.langue_preferee,
+    est_super_admin_plateforme: Boolean(utilisateur.est_super_admin_plateforme),
+    est_actif: utilisateur.est_actif !== false,
+    double_facteur_actif: Boolean(utilisateur.double_facteur_actif),
+    doit_changer_mot_de_passe: Boolean(utilisateur.doit_changer_mot_de_passe),
+    verrouille_jusqua: utilisateur.verrouille_jusqua,
+    cree_le: '',
+    affiliations: utilisateur.affiliations,
+  };
+}
+
+function est_compte_verrouille(utilisateur: UtilisateurPlateforme): boolean {
+  if (!utilisateur.verrouille_jusqua) return false;
+  const date_verrou = new Date(utilisateur.verrouille_jusqua);
+  return !Number.isNaN(date_verrou.getTime()) && date_verrou.getTime() > Date.now();
+}
 
 const COULEURS_MARQUE: {
   id: ConfigurationPlateforme['couleur_marque'];
@@ -91,31 +163,59 @@ export const VueAdministrationPlateforme: React.FC = () => {
     definir_modale_nouvel_etablissement_ouverte,
     definir_route_active,
     ajouter_toast,
+    modifier_utilisateur_plateforme,
+    basculer_actif_utilisateur_plateforme,
+    basculer_2fa_utilisateur_plateforme,
+    reinitialiser_mot_de_passe_plateforme,
+    deverrouiller_utilisateur_plateforme,
   } = utiliserErp();
 
-  const [onglet_actif, definir_onglet_actif] = useState<
-    'reseau' | 'marque' | 'forfaits' | 'utilisateurs'
-  >('reseau');
+  const [onglet_actif, definir_onglet_actif] = useState<OngletPlateforme>(lire_onglet_initial_url);
   const [actualisation_en_cours, definir_actualisation_en_cours] = useState(false);
-  const [recherche_utilisateurs, definir_recherche_utilisateurs] = useState('');
+
+  // Filtres Réseau
+  const [recherche_reseau, definir_recherche_reseau] = useState('');
+  const [filtre_paiement_saas, definir_filtre_paiement_saas] = useState<
+    'TOUS' | StatutAbonnementSaas
+  >('TOUS');
+  const [filtre_offre_saas, definir_filtre_offre_saas] = useState<
+    'TOUS' | ConfigurationEtablissement['offre_saas']
+  >('TOUS');
+  const [filtre_statut_etab, definir_filtre_statut_etab] = useState<
+    'TOUS' | 'ACTIF' | 'SUSPENDU'
+  >('TOUS');
+
+  // Gestion Forfaits
   const [enregistrement_forfaits, definir_enregistrement_forfaits] = useState(false);
   const [tarifs_ebauche, definir_tarifs_ebauche] = useState<ConfigurationTarifsForfaits>(
     () => configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT
   );
+
+  // Gestion Utilisateurs globaux
+  const [recherche_utilisateurs, definir_recherche_utilisateurs] = useState('');
+  const [filtre_securite_utilisateur, definir_filtre_securite_utilisateur] =
+    useState<FiltreSecuriteUtilisateur>('TOUS');
   const [utilisateurs_globaux, definir_utilisateurs_globaux] = useState<UtilisateurPlateforme[]>(
-    () =>
-      utilisateurs.map((utilisateur) => ({
-        id: utilisateur.id,
-        nom_complet: utilisateur.nom_complet,
-        courriel: utilisateur.courriel,
-        telephone: utilisateur.telephone,
-        initiales_avatar: utilisateur.initiales_avatar,
-        est_super_admin_plateforme: Boolean(utilisateur.est_super_admin_plateforme),
-        est_actif: utilisateur.est_actif !== false,
-        cree_le: '',
-        affiliations: utilisateur.affiliations,
-      }))
+    () => utilisateurs.map(convertir_compte_en_plateforme)
   );
+  const [utilisateur_fiche, definir_utilisateur_fiche] = useState<UtilisateurPlateforme | null>(null);
+  const [utilisateur_edition, definir_utilisateur_edition] =
+    useState<UtilisateurPlateforme | null>(null);
+  const [edition_nom, definir_edition_nom] = useState('');
+  const [edition_telephone, definir_edition_telephone] = useState('');
+  const [edition_poste, definir_edition_poste] = useState('');
+  const [edition_langue, definir_edition_langue] =
+    useState<NonNullable<CompteUtilisateur['langue_preferee']>>('Français');
+  const [edition_2fa, definir_edition_2fa] = useState(false);
+  const [utilisateur_mdp_cible, definir_utilisateur_mdp_cible] =
+    useState<UtilisateurPlateforme | null>(null);
+  const [nouveau_mdp_saisi, definir_nouveau_mdp_saisi] = useState('');
+  const [exiger_changement_mdp, definir_exiger_changement_mdp] = useState(true);
+  const [cible_suspension_utilisateur, definir_cible_suspension_utilisateur] =
+    useState<UtilisateurPlateforme | null>(null);
+  const [action_utilisateur_en_cours, definir_action_utilisateur_en_cours] = useState(false);
+
+  // Vérification QR & Marque blanche
   const [recherche_verification, definir_recherche_verification] = useState('');
   const [verification_serveur_plateforme, definir_verification_serveur_plateforme] = useState<{
     numero_document: string;
@@ -130,8 +230,23 @@ export const VueAdministrationPlateforme: React.FC = () => {
     useState<ConfigurationEtablissement | null>(null);
   const [confirmation_reinit_marque, definir_confirmation_reinit_marque] = useState(false);
   const ref_champ_logo = useRef<HTMLInputElement>(null);
-
   const [ebauche, definir_ebauche] = useState<ConfigurationPlateforme>(configuration_plateforme);
+
+  // Synchronisation URL ?onglet=... pour conserver le sous-onglet au rafraîchissement
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (onglet_actif === 'reseau') {
+      url.searchParams.delete('onglet');
+    } else {
+      url.searchParams.set('onglet', onglet_actif);
+    }
+    const prochaine = `${url.pathname}${url.search}${url.hash}`;
+    const actuelle = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (prochaine !== actuelle) {
+      window.history.replaceState(null, '', prochaine);
+    }
+  }, [onglet_actif]);
 
   useEffect(() => {
     definir_ebauche(configuration_plateforme);
@@ -143,52 +258,53 @@ export const VueAdministrationPlateforme: React.FC = () => {
     );
   }, [configuration_plateforme.tarifs_forfaits_usd]);
 
-  const actualiser_donnees = useCallback(async () => {
-    definir_actualisation_en_cours(true);
-    try {
-      const actualisation_ok = await actualiser_donnees_plateforme();
-      if (!actualisation_ok) return;
-      if (est_mode_backend_actif()) {
-        const comptes = await lister_tout_api<UtilisateurPlateforme>(
-          '/api/plateforme/utilisateurs/'
-        );
-        definir_utilisateurs_globaux(comptes);
-      } else {
-        definir_utilisateurs_globaux(
-          utilisateurs.map((utilisateur) => ({
-            id: utilisateur.id,
-            nom_complet: utilisateur.nom_complet,
-            courriel: utilisateur.courriel,
-            telephone: utilisateur.telephone,
-            initiales_avatar: utilisateur.initiales_avatar,
-            est_super_admin_plateforme: Boolean(utilisateur.est_super_admin_plateforme),
-            est_actif: utilisateur.est_actif !== false,
-            cree_le: '',
-            affiliations: utilisateur.affiliations,
-          }))
-        );
-      }
-      ajouter_toast({
-        titre: t_ui("Données de la plateforme actualisées"),
-        variante: 'success',
-      });
-    } catch (erreur) {
-      ajouter_toast({
-        titre: t_ui("Actualisation des utilisateurs impossible"),
-        description:
-          erreur instanceof Error
-            ? erreur.message
-            : t_ui("Erreur de synchronisation avec le serveur."),
-        variante: 'error',
-      });
-    } finally {
-      definir_actualisation_en_cours(false);
+  // En mode autonome, garder utilisateurs_globaux aligné avec le contexte ERP
+  useEffect(() => {
+    if (!est_mode_backend_actif()) {
+      definir_utilisateurs_globaux(utilisateurs.map(convertir_compte_en_plateforme));
     }
-  }, [actualiser_donnees_plateforme, utilisateurs, ajouter_toast]);
+  }, [utilisateurs]);
+
+  const actualiser_donnees = useCallback(
+    async (silencieux = false) => {
+      definir_actualisation_en_cours(true);
+      try {
+        const actualisation_ok = await actualiser_donnees_plateforme();
+        if (!actualisation_ok) return;
+        if (est_mode_backend_actif()) {
+          const comptes = await lister_tout_api<UtilisateurPlateforme>(
+            '/api/plateforme/utilisateurs/'
+          );
+          definir_utilisateurs_globaux(comptes);
+        } else {
+          definir_utilisateurs_globaux(utilisateurs.map(convertir_compte_en_plateforme));
+        }
+        if (!silencieux) {
+          ajouter_toast({
+            titre: t_ui("Données de la plateforme actualisées"),
+            variante: 'success',
+          });
+        }
+      } catch (erreur) {
+        ajouter_toast({
+          titre: t_ui("Actualisation des utilisateurs impossible"),
+          description:
+            erreur instanceof Error
+              ? erreur.message
+              : t_ui("Erreur de synchronisation avec le serveur."),
+          variante: 'error',
+        });
+      } finally {
+        definir_actualisation_en_cours(false);
+      }
+    },
+    [actualiser_donnees_plateforme, utilisateurs, ajouter_toast]
+  );
 
   useEffect(() => {
-    void actualiser_donnees();
-  }, [actualiser_donnees]);
+    void actualiser_donnees(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const catalogue_forfaits = useMemo(
     () =>
@@ -199,6 +315,16 @@ export const VueAdministrationPlateforme: React.FC = () => {
         etablissement_actif.taux_change_usd
       ),
     [langue, tarifs_ebauche, devise_active, etablissement_actif.taux_change_usd]
+  );
+
+  const forfaits_modifies = useMemo(() => {
+    const ref = configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT;
+    return JSON.stringify(tarifs_ebauche) !== JSON.stringify(ref);
+  }, [tarifs_ebauche, configuration_plateforme.tarifs_forfaits_usd]);
+
+  const marque_modifiee = useMemo(
+    () => JSON.stringify(ebauche) !== JSON.stringify(configuration_plateforme),
+    [ebauche, configuration_plateforme]
   );
 
   const modifier_tarif_forfait = (
@@ -221,15 +347,40 @@ export const VueAdministrationPlateforme: React.FC = () => {
     }
   };
 
+  const demandes_paiement_attente = useMemo(
+    () =>
+      etablissements.filter(
+        (etab) => resoudre_statut_abonnement_saas(etab) === 'EN_ATTENTE_PAIEMENT'
+      ),
+    [etablissements]
+  );
+
   const indicateurs = useMemo(() => {
+    const etablissements_actifs = etablissements.filter((etab) => etab.statut !== 'SUSPENDU').length;
     const nombre_pays = new Set(etablissements.map((etab) => etab.code_pays)).size;
     const total_apprenants = tous_les_apprenants.length;
+    const total_documents = tous_les_documents.length;
     const nombre_essais = etablissements.filter(
       (etab) => resoudre_statut_abonnement_saas(etab) === 'ESSAI_14J'
     ).length;
     const abonnements_payes = etablissements.filter(
       (etab) => resoudre_statut_abonnement_saas(etab) === 'PAYE'
     ).length;
+    const abonnements_gratuits = etablissements.filter(
+      (etab) => resoudre_statut_abonnement_saas(etab) === 'GRATUIT'
+    ).length;
+
+    const revenu_attente_usd = demandes_paiement_attente.reduce(
+      (somme, etab) =>
+        somme +
+        obtenir_definition_forfait(
+          etab.offre_saas,
+          langue,
+          configuration_plateforme.tarifs_forfaits_usd
+        ).prix_mensuel_usd,
+      0
+    );
+
     const revenu_mensuel_usd = etablissements.reduce((somme, etab) => {
       if (resoudre_statut_abonnement_saas(etab) !== 'PAYE') return somme;
       return (
@@ -238,15 +389,32 @@ export const VueAdministrationPlateforme: React.FC = () => {
           .prix_mensuel_usd
       );
     }, 0);
+
     const total_encaisse_pivot = tous_les_paiements
       .filter((paiement) => paiement.statut === 'VALIDE')
       .reduce((somme, paiement) => somme + paiement.montant_htg, 0);
+
+    const utilisateurs_actifs = utilisateurs_globaux.filter((u) => u.est_actif).length;
+    const utilisateurs_2fa = utilisateurs_globaux.filter((u) => u.double_facteur_actif).length;
+    const utilisateurs_verrouilles = utilisateurs_globaux.filter(est_compte_verrouille).length;
+
     return {
+      etablissements_actifs,
       nombre_pays,
       total_apprenants,
+      total_documents,
       nombre_essais,
       abonnements_payes,
-      utilisateurs_actifs: utilisateurs_globaux.filter((u) => u.est_actif).length,
+      abonnements_gratuits,
+      nombre_paiements_attente: demandes_paiement_attente.length,
+      revenu_attente_pivot_htg: convertir_devise_vers_pivot(
+        revenu_attente_usd,
+        'USD',
+        etablissement_actif.taux_change_usd
+      ),
+      utilisateurs_actifs,
+      utilisateurs_2fa,
+      utilisateurs_verrouilles,
       revenu_mensuel_pivot_htg: convertir_devise_vers_pivot(
         revenu_mensuel_usd,
         'USD',
@@ -257,8 +425,10 @@ export const VueAdministrationPlateforme: React.FC = () => {
   }, [
     etablissements,
     tous_les_apprenants,
+    tous_les_documents,
     tous_les_paiements,
     utilisateurs_globaux,
+    demandes_paiement_attente,
     configuration_plateforme.tarifs_forfaits_usd,
     etablissement_actif.taux_change_usd,
     langue,
@@ -326,16 +496,74 @@ export const VueAdministrationPlateforme: React.FC = () => {
     return carte;
   }, [etablissements, utilisateurs_globaux]);
 
+  const etablissements_filtres = useMemo(() => {
+    const req = recherche_reseau.trim().toLocaleLowerCase(locale);
+    return etablissements.filter((etab) => {
+      if (filtre_paiement_saas !== 'TOUS') {
+        if (resoudre_statut_abonnement_saas(etab) !== filtre_paiement_saas) return false;
+      }
+      if (filtre_offre_saas !== 'TOUS' && etab.offre_saas !== filtre_offre_saas) return false;
+      if (filtre_statut_etab !== 'TOUS' && etab.statut !== filtre_statut_etab) return false;
+      if (!req) return true;
+      const proprietaire = proprietaires_par_etablissement.get(etab.id);
+      return (
+        etab.nom.toLocaleLowerCase(locale).includes(req) ||
+        etab.nom_court.toLocaleLowerCase(locale).includes(req) ||
+        etab.code.toLocaleLowerCase(locale).includes(req) ||
+        etab.ville.toLocaleLowerCase(locale).includes(req) ||
+        etab.nom_pays.toLocaleLowerCase(locale).includes(req) ||
+        (etab.reference_paiement_saas ?? '').toLocaleLowerCase(locale).includes(req) ||
+        (proprietaire?.nom_complet ?? '').toLocaleLowerCase(locale).includes(req) ||
+        (proprietaire?.courriel ?? '').toLocaleLowerCase(locale).includes(req)
+      );
+    });
+  }, [
+    etablissements,
+    recherche_reseau,
+    filtre_paiement_saas,
+    filtre_offre_saas,
+    filtre_statut_etab,
+    proprietaires_par_etablissement,
+    locale,
+  ]);
+
   const utilisateurs_filtres = useMemo(() => {
     const requete = recherche_utilisateurs.trim().toLocaleLowerCase(locale);
-    if (!requete) return utilisateurs_globaux;
-    return utilisateurs_globaux.filter(
-      (utilisateur) =>
+    return utilisateurs_globaux.filter((utilisateur) => {
+      if (filtre_securite_utilisateur === 'ACTIFS' && !utilisateur.est_actif) return false;
+      if (filtre_securite_utilisateur === 'SUSPENDUS' && utilisateur.est_actif) return false;
+      if (filtre_securite_utilisateur === 'SUPER_ADMIN' && !utilisateur.est_super_admin_plateforme)
+        return false;
+      if (filtre_securite_utilisateur === '2FA' && !utilisateur.double_facteur_actif)
+        return false;
+      if (filtre_securite_utilisateur === 'VERROUILLES' && !est_compte_verrouille(utilisateur))
+        return false;
+
+      if (!requete) return true;
+      const noms_etabs = utilisateur.affiliations
+        .map(
+          (aff) =>
+            etablissements.find((e) => e.id === aff.id_etablissement)?.nom_court ??
+            aff.id_etablissement
+        )
+        .join(' ')
+        .toLocaleLowerCase(locale);
+
+      return (
         utilisateur.nom_complet.toLocaleLowerCase(locale).includes(requete) ||
         utilisateur.courriel.toLocaleLowerCase(locale).includes(requete) ||
-        utilisateur.telephone.toLocaleLowerCase(locale).includes(requete)
-    );
-  }, [utilisateurs_globaux, recherche_utilisateurs, locale]);
+        utilisateur.telephone.toLocaleLowerCase(locale).includes(requete) ||
+        (utilisateur.poste ?? '').toLocaleLowerCase(locale).includes(requete) ||
+        noms_etabs.includes(requete)
+      );
+    });
+  }, [
+    utilisateurs_globaux,
+    recherche_utilisateurs,
+    filtre_securite_utilisateur,
+    etablissements,
+    locale,
+  ]);
 
   const document_correspondant = useMemo(() => {
     const requete = recherche_verification.trim().toLowerCase();
@@ -378,6 +606,108 @@ export const VueAdministrationPlateforme: React.FC = () => {
     };
   }, [recherche_verification, document_correspondant]);
 
+  const synchroniser_utilisateur_local = (mis_a_jour: CompteUtilisateur | null) => {
+    if (!mis_a_jour) return;
+    definir_utilisateurs_globaux((precedent) =>
+      precedent.map((u) =>
+        u.id === mis_a_jour.id
+          ? {
+              ...u,
+              ...convertir_compte_en_plateforme(mis_a_jour),
+              cree_le: u.cree_le,
+            }
+          : u
+      )
+    );
+    if (utilisateur_fiche?.id === mis_a_jour.id) {
+      definir_utilisateur_fiche((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...convertir_compte_en_plateforme(mis_a_jour),
+              cree_le: prev.cree_le,
+            }
+          : null
+      );
+    }
+  };
+
+  const ouvrir_edition_utilisateur = (u: UtilisateurPlateforme) => {
+    definir_utilisateur_edition(u);
+    definir_edition_nom(u.nom_complet);
+    definir_edition_telephone(u.telephone);
+    definir_edition_poste(u.poste ?? '');
+    definir_edition_langue(u.langue_preferee ?? 'Français');
+    definir_edition_2fa(Boolean(u.double_facteur_actif));
+  };
+
+  const enregistrer_edition_utilisateur = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!utilisateur_edition || !edition_nom.trim()) return;
+    definir_action_utilisateur_en_cours(true);
+    try {
+      const maj = await modifier_utilisateur_plateforme(utilisateur_edition.id, {
+        nom_complet: edition_nom.trim(),
+        telephone: edition_telephone.trim(),
+        poste: edition_poste.trim(),
+        langue_preferee: edition_langue,
+        double_facteur_actif: edition_2fa,
+      });
+      if (maj) {
+        synchroniser_utilisateur_local(maj);
+        definir_utilisateur_edition(null);
+      }
+    } finally {
+      definir_action_utilisateur_en_cours(false);
+    }
+  };
+
+  const soumettre_reinit_mdp_utilisateur = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!utilisateur_mdp_cible) return;
+    definir_action_utilisateur_en_cours(true);
+    try {
+      const ok = await reinitialiser_mot_de_passe_plateforme(
+        utilisateur_mdp_cible.id,
+        nouveau_mdp_saisi,
+        { doit_changer_mot_de_passe: exiger_changement_mdp }
+      );
+      if (ok) {
+        definir_utilisateurs_globaux((prev) =>
+          prev.map((u) =>
+            u.id === utilisateur_mdp_cible.id
+              ? {
+                  ...u,
+                  doit_changer_mot_de_passe: exiger_changement_mdp,
+                  verrouille_jusqua: undefined,
+                }
+              : u
+          )
+        );
+        definir_utilisateur_mdp_cible(null);
+        definir_nouveau_mdp_saisi('');
+      }
+    } finally {
+      definir_action_utilisateur_en_cours(false);
+    }
+  };
+
+  const copier_courriel_utilisateur = async (courriel: string) => {
+    try {
+      await navigator.clipboard.writeText(courriel);
+      ajouter_toast({
+        titre: t_ui("Courriel copié"),
+        description: courriel,
+        variante: 'info',
+      });
+    } catch {
+      ajouter_toast({
+        titre: t_ui("Copie impossible dans ce navigateur"),
+        variante: 'warning',
+      });
+    }
+  };
+
   const gerer_fichier_logo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fichier = e.target.files?.[0];
     if (!fichier) return;
@@ -409,9 +739,24 @@ export const VueAdministrationPlateforme: React.FC = () => {
     });
   };
 
+  const valider_paiement_etablissement = (etab: ConfigurationEtablissement) => {
+    mettre_a_jour_etablissement(etab.id, {
+      statut_abonnement_saas: 'PAYE',
+    });
+    ajouter_toast({
+      titre: t_ui("Paiement SaaS validé"),
+      description: t_ui("{p0} est maintenant actif sur le forfait {p1}.", {
+        p0: etab.nom_court,
+        p1: t_ui(etab.offre_saas),
+      }),
+      variante: 'success',
+    });
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div className="space-y-5">
+      {/* En-tête + Navigation principale du Superutilisateur */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
             {t_ui("Console SaaS Multi-Pays & Configuration Plateforme")}
@@ -421,14 +766,17 @@ export const VueAdministrationPlateforme: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <nav
+          aria-label={t_ui("Navigation espace Superutilisateur")}
+          className="flex flex-wrap items-center gap-2"
+        >
           <Bouton
             variante={onglet_actif === 'reseau' ? 'principal' : 'secondaire'}
             taille="sm"
             onClick={() => definir_onglet_actif('reseau')}
           >
             <Globe className="w-4 h-4" />
-            <span>{t_ui("Réseau (")}{etablissements.length})</span>
+            <span>{t_ui("Réseau ({p0})", { p0: etablissements.length })}</span>
           </Bouton>
           <Bouton
             variante={onglet_actif === 'forfaits' ? 'principal' : 'secondaire'}
@@ -444,7 +792,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
             onClick={() => definir_onglet_actif('utilisateurs')}
           >
             <Users className="w-4 h-4" />
-            <span>{t_ui("Utilisateurs globaux (")}{utilisateurs_globaux.length})</span>
+            <span>{t_ui("Utilisateurs globaux ({p0})", { p0: utilisateurs_globaux.length })}</span>
           </Bouton>
           <Bouton
             variante={onglet_actif === 'marque' ? 'principal' : 'secondaire'}
@@ -458,7 +806,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
             variante="secondaire"
             taille="sm"
             disabled={actualisation_en_cours}
-            onClick={() => void actualiser_donnees()}
+            onClick={() => void actualiser_donnees(false)}
             title={t_ui("Actualiser les données de la plateforme")}
           >
             <RotateCcw
@@ -466,80 +814,160 @@ export const VueAdministrationPlateforme: React.FC = () => {
             />
             <span>{t_ui("Actualiser")}</span>
           </Bouton>
-          <Bouton
-            variante="secondaire"
-            taille="sm"
-            onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t_ui("Déployer un établissement")}</span>
-          </Bouton>
-        </div>
+        </nav>
       </div>
 
       {onglet_actif === 'reseau' ? (
         <>
-          {/* Indicateurs plateforme mondiale */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-4">
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("Établissements actifs")}</div>
-              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
-                {etablissements.filter((etab) => etab.statut !== 'SUSPENDU').length}
+          {/* Indicateurs clés de performance (KPI) — Grille équilibrée 4×2 */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {/* Nouveau KPI prioritaire : Demandes de paiement en attente */}
+            <button
+              type="button"
+              onClick={() => {
+                if (indicateurs.nombre_paiements_attente > 0) {
+                  definir_filtre_paiement_saas((prev) =>
+                    prev === 'EN_ATTENTE_PAIEMENT' ? 'TOUS' : 'EN_ATTENTE_PAIEMENT'
+                  );
+                }
+              }}
+              className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
+                indicateurs.nombre_paiements_attente > 0
+                  ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50 dark:border-amber-800/80 dark:bg-amber-950/30 dark:hover:bg-amber-950/45'
+                  : 'border-slate-200 bg-white hover:bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  {t_ui("Demandes de paiement en attente")}
+                </span>
+                <Clock
+                  className={`w-4 h-4 shrink-0 ${
+                    indicateurs.nombre_paiements_attente > 0
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-400'
+                  }`}
+                />
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span
+                  className={`text-2xl font-display font-bold tabular-nums ${
+                    indicateurs.nombre_paiements_attente > 0
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {indicateurs.nombre_paiements_attente}
+                </span>
+                {indicateurs.nombre_paiements_attente > 0 && (
+                  <span className="text-xs font-mono font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                    ·{' '}
+                    {formater_montant(
+                      indicateurs.revenu_attente_pivot_htg,
+                      devise_active,
+                      etablissement_actif.taux_change_usd,
+                      locale
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {indicateurs.nombre_paiements_attente > 0
+                  ? t_ui("Cliquer pour filtrer et valider")
+                  : t_ui("Aucun paiement en attente")}
+              </div>
+            </button>
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("Établissements actifs")}
+                </span>
+                <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+              <div className="text-2xl font-display font-bold mt-1.5 tabular-nums text-slate-900 dark:text-slate-100">
+                {indicateurs.etablissements_actifs}{' '}
+                <span className="text-sm font-normal text-slate-400">/ {etablissements.length}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                 {t_ui("Déployés dans")} {indicateurs.nombre_pays} {t_ui("pays")}
               </div>
             </Carte>
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("Apprenants hébergés")}</div>
-              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
-                {indicateurs.total_apprenants}
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("Apprenants hébergés")}
+                </span>
+                <Users className="w-4 h-4 text-slate-400 shrink-0" />
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
-                {t_ui("Isolation stricte par id_etablissement")}
+              <div className="text-2xl font-display font-bold mt-1.5 tabular-nums text-slate-900 dark:text-slate-100">
+                {indicateurs.total_apprenants.toLocaleString(locale)}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {t_ui("{p0} documents QR émis", { p0: indicateurs.total_documents })}
               </div>
             </Carte>
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("Essais en cours")}</div>
-              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("Essais en cours")}
+                </span>
+                <Sparkles className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+              <div className="text-2xl font-display font-bold mt-1.5 tabular-nums text-slate-900 dark:text-slate-100">
                 {indicateurs.nombre_essais}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">{t_ui("Abonnements d’essai actifs")}</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {t_ui("Abonnements d’essai actifs")}
+              </div>
             </Carte>
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("Abonnements payés")}</div>
-              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("Abonnements payés")}
+                </span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              </div>
+              <div className="text-2xl font-display font-bold mt-1.5 tabular-nums text-slate-900 dark:text-slate-100">
                 {indicateurs.abonnements_payes}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">{t_ui("Forfaits facturés")}</div>
-            </Carte>
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("Utilisateurs actifs globaux")}</div>
-              <div className="text-2xl font-display font-bold mt-1 tabular-nums">
-                {indicateurs.utilisateurs_actifs}
-              </div>
-              <div className="text-[11px] text-slate-400 mt-1">
-                {t_ui("Sur")} {utilisateurs_globaux.length} {t_ui("comptes")}
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {t_ui("{p0} sur forfait Gratuit", { p0: indicateurs.abonnements_gratuits })}
               </div>
             </Carte>
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("MRR Plateforme (estimé)")}</div>
-              <div className="text-2xl font-display font-bold mt-1 font-mono tabular-nums text-emerald-600">
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("MRR Plateforme (estimé)")}
+                </span>
+                <CreditCard className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              </div>
+              <div className="text-xl font-display font-bold mt-1.5 font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                 {formater_montant(
                   indicateurs.revenu_mensuel_pivot_htg,
                   devise_active,
                   etablissement_actif.taux_change_usd,
                   locale
                 )}{' '}
-                {t_ui("/mois")}
+                <span className="text-xs font-sans font-medium">{t_ui("/mois")}</span>
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                 {t_ui("Devise affichée : {p0}", { p0: devise_active })}
               </div>
             </Carte>
-            <Carte>
-              <div className="text-xs text-slate-500">{t_ui("Volume encaissé consolidé")}</div>
-              <div className="text-2xl font-display font-bold mt-1 font-mono tabular-nums">
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("Volume encaissé consolidé")}
+                </span>
+                <Globe className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+              <div className="text-xl font-display font-bold mt-1.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {formater_montant(
                   indicateurs.total_encaisse_pivot,
                   devise_active,
@@ -547,20 +975,239 @@ export const VueAdministrationPlateforme: React.FC = () => {
                   locale
                 )}
               </div>
-              <div className="text-[11px] text-slate-400 mt-1">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                 {t_ui("Devise affichée : {p0}", { p0: devise_active })}
+              </div>
+            </Carte>
+
+            <Carte rembourrage="petit">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {t_ui("Utilisateurs actifs globaux")}
+                </span>
+                <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              </div>
+              <div className="text-2xl font-display font-bold mt-1.5 tabular-nums text-slate-900 dark:text-slate-100">
+                {indicateurs.utilisateurs_actifs}{' '}
+                <span className="text-sm font-normal text-slate-400">
+                  / {utilisateurs_globaux.length}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {t_ui("{p0} avec 2FA actif", { p0: indicateurs.utilisateurs_2fa })}
               </div>
             </Carte>
           </div>
 
+          {/* Section « Déployer un établissement » placée directement sous les KPI */}
+          <Carte
+            rembourrage="petit"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/80"
+          >
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                  {t_ui("Déployer un établissement")}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {t_ui("Provisionnement instantané d’un espace isolé (scolaire, université LMD ou centre technique) avec domaine, devise et compte directeur.")}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {indicateurs.nombre_paiements_attente > 0 && (
+                <Bouton
+                  variante="secondaire"
+                  taille="sm"
+                  onClick={() => definir_filtre_paiement_saas('EN_ATTENTE_PAIEMENT')}
+                >
+                  <Clock className="w-3.5 h-3.5 text-amber-600" />
+                  <span>
+                    {t_ui("Traiter les paiements ({p0})", {
+                      p0: indicateurs.nombre_paiements_attente,
+                    })}
+                  </span>
+                </Bouton>
+              )}
+              <Bouton
+                variante="principal"
+                taille="sm"
+                onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t_ui("Déployer un établissement")}</span>
+              </Bouton>
+            </div>
+          </Carte>
+
+          {/* Panneau d'action rapide pour les demandes de paiement en attente */}
+          {demandes_paiement_attente.length > 0 && (
+            <Carte className="border-amber-300 dark:border-amber-800/80 bg-amber-50/40 dark:bg-amber-950/20 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-amber-200/80 dark:border-amber-900/50">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                    {t_ui("Demandes de paiement SaaS à valider ({p0})", {
+                      p0: demandes_paiement_attente.length,
+                    })}
+                  </h3>
+                </div>
+                <span className="text-xs text-amber-800 dark:text-amber-200 font-medium">
+                  {t_ui("Vérifiez la référence transmise puis activez l’abonnement.")}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {demandes_paiement_attente.map((etab) => {
+                  const def_forfait = obtenir_definition_forfait(
+                    etab.offre_saas,
+                    langue,
+                    configuration_plateforme.tarifs_forfaits_usd,
+                    devise_active,
+                    etablissement_actif.taux_change_usd
+                  );
+                  return (
+                    <div
+                      key={etab.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-slate-900 p-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {etab.nom}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500">
+                            {etab.code}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                          {t_ui(etab.offre_saas)} ·{' '}
+                          <span className="font-mono font-semibold">{def_forfait.libelle_prix}/mois</span>
+                          {etab.reference_paiement_saas && (
+                            <>
+                              {' '}
+                              · {t_ui("Réf.")}{' '}
+                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                {etab.reference_paiement_saas}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Bouton
+                          variante="principal"
+                          taille="sm"
+                          onClick={() => valider_paiement_etablissement(etab)}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{t_ui("Valider le paiement")}</span>
+                        </Bouton>
+                        <Bouton
+                          variante="secondaire"
+                          taille="sm"
+                          onClick={() =>
+                            mettre_a_jour_etablissement(etab.id, {
+                              statut_abonnement_saas: 'ESSAI_14J',
+                            })
+                          }
+                        >
+                          <span>{t_ui("Essai 14j")}</span>
+                        </Bouton>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Carte>
+          )}
+
           {/* Tableau consolidé des établissements dans le monde */}
           <Carte rembourrage="aucun">
-            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
-              <Globe className="w-4 h-4 text-indigo-600" />
-              <h3 className="text-sm font-display font-bold">
-                {t_ui("Réseau mondial des établissements (")}{etablissements.length})
-              </h3>
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <h3 className="text-sm font-display font-bold">
+                  {t_ui("Réseau mondial des établissements ({p0})", {
+                    p0: etablissements_filtres.length,
+                  })}
+                </h3>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[220px] flex-1 sm:flex-none">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={recherche_reseau}
+                    onChange={(e) => definir_recherche_reseau(e.target.value)}
+                    placeholder={t_ui("Rechercher établissement, ville, référence...")}
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <select
+                  value={filtre_paiement_saas}
+                  onChange={(e) =>
+                    definir_filtre_paiement_saas(e.target.value as typeof filtre_paiement_saas)
+                  }
+                  aria-label={t_ui("Filtrer par paiement SaaS")}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="TOUS">{t_ui("Tous paiements SaaS")}</option>
+                  <option value="EN_ATTENTE_PAIEMENT">{t_ui("Paiement en attente")}</option>
+                  <option value="ESSAI_14J">{t_ui("Essai 14j")}</option>
+                  <option value="PAYE">{t_ui("Payé")}</option>
+                  <option value="GRATUIT">{t_ui("Gratuit")}</option>
+                </select>
+                <select
+                  value={filtre_offre_saas}
+                  onChange={(e) =>
+                    definir_filtre_offre_saas(e.target.value as typeof filtre_offre_saas)
+                  }
+                  aria-label={t_ui("Filtrer par forfait SaaS")}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="TOUS">{t_ui("Tous forfaits")}</option>
+                  <option value="Gratuit">{t_ui("Gratuit")}</option>
+                  <option value="Essentiel">{t_ui("Essentiel")}</option>
+                  <option value="Croissance">{t_ui("Croissance")}</option>
+                  <option value="Institutionnel">{t_ui("Institutionnel")}</option>
+                </select>
+                <select
+                  value={filtre_statut_etab}
+                  onChange={(e) =>
+                    definir_filtre_statut_etab(e.target.value as typeof filtre_statut_etab)
+                  }
+                  aria-label={t_ui("Filtrer par statut")}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="TOUS">{t_ui("Tous statuts")}</option>
+                  <option value="ACTIF">{t_ui("Actif")}</option>
+                  <option value="SUSPENDU">{t_ui("Suspendu")}</option>
+                </select>
+                {(recherche_reseau ||
+                  filtre_paiement_saas !== 'TOUS' ||
+                  filtre_offre_saas !== 'TOUS' ||
+                  filtre_statut_etab !== 'TOUS') && (
+                  <Bouton
+                    variante="fantome"
+                    taille="sm"
+                    onClick={() => {
+                      definir_recherche_reseau('');
+                      definir_filtre_paiement_saas('TOUS');
+                      definir_filtre_offre_saas('TOUS');
+                      definir_filtre_statut_etab('TOUS');
+                    }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{t_ui("Réinitialiser")}</span>
+                  </Bouton>
+                )}
+              </div>
             </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-xs border-collapse">
                 <thead>
@@ -568,25 +1215,34 @@ export const VueAdministrationPlateforme: React.FC = () => {
                     <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Établissement")}</th>
                     <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Propriétaire")}</th>
                     <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Pays & Fuseau")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Tutelle / Norme")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Devise")}</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Apprenants")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Tutelle & Devise")}</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Apprenants / Quota")}</th>
                     <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Statut")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Plan SaaS")}</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Action")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Plan SaaS & Paiement")}</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Actions")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {etablissements.map((etab) => {
+                  {etablissements_filtres.map((etab) => {
                     const effectif = tous_les_apprenants.filter(
                       (apprenant) => apprenant.id_etablissement === etab.id
                     ).length;
+                    const def_forfait = obtenir_definition_forfait(
+                      etab.offre_saas,
+                      langue,
+                      configuration_plateforme.tarifs_forfaits_usd
+                    );
+                    const quota = def_forfait.quota_apprenants;
+                    const taux_quota =
+                      quota && quota > 0 ? Math.min(100, Math.round((effectif / quota) * 100)) : 0;
+                    const statut_abo = resoudre_statut_abonnement_saas(etab);
                     const proprietaire = proprietaires_par_etablissement.get(etab.id) ?? {
                       nom_complet: (etab.proprietaire_nom || etab.nom_direction || '').trim(),
                       courriel: (etab.proprietaire_courriel || etab.courriel || '').trim(),
                     };
                     const peut_basculer =
                       !est_mode_backend_actif() || etab.id_proprietaire === utilisateur_actif.id;
+
                     return (
                       <tr key={etab.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                         <td className="px-4 py-3">
@@ -598,12 +1254,15 @@ export const VueAdministrationPlateforme: React.FC = () => {
                               nom={etab.nom}
                               taille="petit"
                             />
-                            <div>
+                            <div className="min-w-0">
                               <div className="font-semibold text-slate-900 dark:text-slate-100">
                                 {etab.nom}
                               </div>
-                              <div className="mt-0.5">
+                              <div className="flex items-center gap-1.5 mt-0.5">
                                 <BadgeTypeEtablissement type={etab.type} compact />
+                                <span className="font-mono text-[10px] text-slate-400">
+                                  {etab.code}
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -623,11 +1282,33 @@ export const VueAdministrationPlateforme: React.FC = () => {
                           <div className="text-[11px] text-slate-500">{etab.fuseau_horaire}</div>
                         </td>
                         <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                          {etab.autorite_tutelle}
+                          <div>{etab.autorite_tutelle}</div>
+                          <div className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+                            {etab.devise_defaut}
+                          </div>
                         </td>
-                        <td className="px-4 py-3 font-mono font-semibold">{etab.devise_defaut}</td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
-                          {effectif}
+                        <td className="px-4 py-3 text-right">
+                          <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                            {effectif}
+                            <span className="text-slate-400 font-normal">
+                              {' '}
+                              / {quota !== null ? quota : '∞'}
+                            </span>
+                          </div>
+                          {quota !== null && (
+                            <div className="w-20 ml-auto h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-1">
+                              <div
+                                className={`h-full rounded-full ${
+                                  effectif > quota
+                                    ? 'bg-red-500'
+                                    : taux_quota >= 85
+                                      ? 'bg-amber-500'
+                                      : 'bg-indigo-500'
+                                }`}
+                                style={{ width: `${taux_quota}%` }}
+                              />
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <span
@@ -641,7 +1322,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex flex-col gap-1">
+                          <div className="flex flex-col gap-1 min-w-[175px]">
                             <select
                               value={etab.offre_saas}
                               onChange={(e) => {
@@ -667,26 +1348,50 @@ export const VueAdministrationPlateforme: React.FC = () => {
                               ))}
                             </select>
                             {etab.offre_saas !== 'Gratuit' && (
-                              <select
-                                value={resoudre_statut_abonnement_saas(etab)}
-                                onChange={(e) =>
-                                  mettre_a_jour_etablissement(etab.id, {
-                                    statut_abonnement_saas: e.target.value as NonNullable<
-                                      ConfigurationEtablissement['statut_abonnement_saas']
-                                    >,
-                                  })
-                                }
-                                className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px]"
-                              >
-                                <option value="PAYE">{t_ui("Payé")}</option>
-                                <option value="ESSAI_14J">{t_ui("Essai 14j (non payé)")}</option>
-                                <option value="EN_ATTENTE_PAIEMENT">{t_ui("En attente paiement")}</option>
-                              </select>
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value={statut_abo}
+                                  onChange={(e) =>
+                                    mettre_a_jour_etablissement(etab.id, {
+                                      statut_abonnement_saas: e.target.value as NonNullable<
+                                        ConfigurationEtablissement['statut_abonnement_saas']
+                                      >,
+                                    })
+                                  }
+                                  className={`flex-1 px-2 py-0.5 rounded border text-[11px] ${
+                                    statut_abo === 'EN_ATTENTE_PAIEMENT'
+                                      ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 font-semibold'
+                                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
+                                  }`}
+                                >
+                                  <option value="PAYE">{t_ui("Payé")}</option>
+                                  <option value="ESSAI_14J">{t_ui("Essai 14j (non payé)")}</option>
+                                  <option value="EN_ATTENTE_PAIEMENT">
+                                    {t_ui("En attente paiement")}
+                                  </option>
+                                </select>
+                                {statut_abo === 'EN_ATTENTE_PAIEMENT' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => valider_paiement_etablissement(etab)}
+                                    title={t_ui("Valider le paiement")}
+                                    aria-label={t_ui("Valider le paiement")}
+                                    className="p-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            {etab.reference_paiement_saas && (
+                              <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                {t_ui("Réf.")} {etab.reference_paiement_saas}
+                              </div>
                             )}
                           </div>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex items-center justify-end gap-1">
                             <Bouton
                               variante="secondaire"
                               taille="sm"
@@ -747,6 +1452,13 @@ export const VueAdministrationPlateforme: React.FC = () => {
                       </tr>
                     );
                   })}
+                  {etablissements_filtres.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                        {t_ui("Aucun établissement ne correspond aux critères sélectionnés.")}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -821,17 +1533,619 @@ export const VueAdministrationPlateforme: React.FC = () => {
             )}
           </Carte>
         </>
-      ) : onglet_actif === 'marque' ? (
-        /* Onglet 2 : Configuration Marque Blanche de la plateforme SaaS */
+      ) : onglet_actif === 'forfaits' ? (
+        /* Onglet Forfaits & tarifs — Refonte visuelle complète */
+        <form onSubmit={enregistrer_tarifs_forfaits} className="space-y-5">
+          <Carte className="space-y-5">
+            {/* Barre d'en-tête structurée */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <h3 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
+                    {t_ui("Forfaits SaaS & quotas")}
+                  </h3>
+                  {forfaits_modifies && (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                      {t_ui("Modifications non enregistrées")}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {t_ui("Les prix sont saisis en {p0} et convertis automatiquement en USD (1 USD = {p1} HTG). Activez l’option « Illimité » pour lever le plafond d’apprenants.", {
+                    p0: devise_active,
+                    p1: etablissement_actif.taux_change_usd,
+                  })}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Bouton
+                  type="button"
+                  variante="secondaire"
+                  taille="sm"
+                  onClick={() => definir_tarifs_ebauche(TARIFS_FORFAITS_SAAS_PAR_DEFAUT)}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{t_ui("Rétablir par défaut")}</span>
+                </Bouton>
+                <Bouton
+                  type="submit"
+                  variante="principal"
+                  taille="sm"
+                  disabled={enregistrement_forfaits}
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{t_ui("Enregistrer les forfaits")}</span>
+                </Bouton>
+              </div>
+            </div>
+
+            {/* Grille des 4 formules SaaS */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
+              {catalogue_forfaits.map((forfait) => {
+                const tarif = tarifs_ebauche[forfait.nom];
+                const etabs_offre = etablissements.filter((e) => e.offre_saas === forfait.nom);
+                const apprenants_offre = tous_les_apprenants.filter((a) =>
+                  etabs_offre.some((e) => e.id === a.id_etablissement)
+                ).length;
+                const etabs_depassement =
+                  tarif.quota_apprenants !== null
+                    ? etabs_offre.filter(
+                        (e) =>
+                          tous_les_apprenants.filter((a) => a.id_etablissement === e.id).length >
+                          (tarif.quota_apprenants ?? 0)
+                      ).length
+                    : 0;
+                const est_illimite = tarif.quota_apprenants === null;
+                const prix_devise = convertir_prix_forfait_usd_vers_devise(
+                  tarif.prix_mensuel_usd,
+                  devise_active,
+                  etablissement_actif.taux_change_usd
+                );
+                const prix_annuel_usd = tarif.prix_mensuel_usd * 12;
+
+                return (
+                  <div
+                    key={forfait.nom}
+                    className={`rounded-xl border flex flex-col justify-between overflow-hidden transition-colors ${
+                      forfait.recommande
+                        ? 'border-indigo-300 bg-indigo-50/20 dark:border-indigo-700/80 dark:bg-indigo-950/20'
+                        : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                    }`}
+                  >
+                    <div className="p-4 space-y-4">
+                      {/* En-tête de la formule */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
+                            {t_ui(forfait.nom)}
+                          </h4>
+                          {forfait.recommande && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-600 text-white">
+                              {t_ui("Recommandé")}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 min-h-8">
+                          {forfait.description}
+                        </p>
+                      </div>
+
+                      {/* Adoption en direct */}
+                      <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 px-3 py-2 text-[11px]">
+                        <div>
+                          <div className="text-slate-400">{t_ui("Établissements")}</div>
+                          <div className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                            {etabs_offre.length}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400">{t_ui("Apprenants")}</div>
+                          <div className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                            {apprenants_offre.toLocaleString(locale)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bloc Tarification */}
+                      <div className="space-y-2 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/50 dark:bg-slate-950/40">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            {t_ui("Tarif mensuel ({p0})", { p0: devise_active })}
+                          </label>
+                          <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                            ${tarif.prix_mensuel_usd.toFixed(0)} USD
+                          </span>
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          required
+                          value={prix_devise}
+                          onChange={(e) =>
+                            modifier_tarif_forfait(forfait.nom, {
+                              prix_mensuel_usd:
+                                e.currentTarget.value === ''
+                                  ? 0
+                                  : Math.max(
+                                      0,
+                                      convertir_prix_forfait_devise_vers_usd(
+                                        Number(e.currentTarget.value),
+                                        devise_active,
+                                        etablissement_actif.taux_change_usd
+                                      )
+                                    ),
+                            })
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono font-semibold tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {tarif.prix_mensuel_usd === 0
+                            ? t_ui("Gratuit sans engagement")
+                            : t_ui("Soit ${p0} USD / an par établissement", {
+                                p0: Math.round(prix_annuel_usd).toLocaleString(locale),
+                              })}
+                        </div>
+                      </div>
+
+                      {/* Bloc Quota d'apprenants */}
+                      <div className="space-y-2 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/50 dark:bg-slate-950/40">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            {t_ui("Quota d’apprenants")}
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={est_illimite}
+                              onChange={(e) =>
+                                modifier_tarif_forfait(forfait.nom, {
+                                  quota_apprenants: e.target.checked
+                                    ? null
+                                    : TARIFS_FORFAITS_SAAS_PAR_DEFAUT[forfait.nom]
+                                        .quota_apprenants ?? 1000,
+                                })
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            <InfinityIcon className="w-3.5 h-3.5" />
+                            <span>{t_ui("Illimité")}</span>
+                          </label>
+                        </div>
+
+                        {est_illimite ? (
+                          <div className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-white/60 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                            <InfinityIcon className="w-4 h-4 text-indigo-500 shrink-0" />
+                            <span>{t_ui("Apprenants illimités")}</span>
+                          </div>
+                        ) : (
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            required
+                            value={tarif.quota_apprenants ?? ''}
+                            onChange={(e) =>
+                              modifier_tarif_forfait(forfait.nom, {
+                                quota_apprenants:
+                                  e.currentTarget.value === ''
+                                    ? 1
+                                    : Math.max(1, Math.round(Number(e.currentTarget.value))),
+                              })
+                            }
+                            className="w-full px-3 py-2 text-sm font-mono font-semibold tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          />
+                        )}
+
+                        {etabs_depassement > 0 && (
+                          <div className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>
+                              {t_ui("{p0} établissement(s) dépassent ce quota actuellement.", {
+                                p0: etabs_depassement,
+                              })}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Capacités incluses */}
+                    <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {t_ui("Capacités incluses")}
+                      </div>
+                      <ul className="space-y-1">
+                        {forfait.inclus.map((item) => (
+                          <li
+                            key={item}
+                            className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 leading-snug"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Carte>
+        </form>
+      ) : onglet_actif === 'utilisateurs' ? (
+        /* Onglet Utilisateurs globaux avec icônes d'action directes */
+        <div className="space-y-4">
+          <Carte className="space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                  {t_ui("Utilisateurs globaux ({p0})", { p0: utilisateurs_globaux.length })}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  {t_ui("{p0} actifs · {p1} avec 2FA · {p2} verrouillé(s)", {
+                    p0: indicateurs.utilisateurs_actifs,
+                    p1: indicateurs.utilisateurs_2fa,
+                    p2: indicateurs.utilisateurs_verrouilles,
+                  })}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[240px] flex-1 sm:flex-none">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={recherche_utilisateurs}
+                    onChange={(e) => definir_recherche_utilisateurs(e.target.value)}
+                    placeholder={t_ui("Rechercher par nom, courriel, téléphone ou école...")}
+                    className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Filter className="w-3.5 h-3.5 text-slate-400" />
+                  <select
+                    value={filtre_securite_utilisateur}
+                    onChange={(e) =>
+                      definir_filtre_securite_utilisateur(
+                        e.target.value as FiltreSecuriteUtilisateur
+                      )
+                    }
+                    aria-label={t_ui("Filtrer les utilisateurs")}
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="TOUS">{t_ui("Tous les comptes")}</option>
+                    <option value="ACTIFS">{t_ui("Comptes actifs")}</option>
+                    <option value="SUSPENDUS">{t_ui("Comptes suspendus")}</option>
+                    <option value="SUPER_ADMIN">{t_ui("Super-admins plateforme")}</option>
+                    <option value="2FA">{t_ui("Double facteur (2FA) actif")}</option>
+                    <option value="VERROUILLES">{t_ui("Comptes verrouillés")}</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </Carte>
+
+          <Carte rembourrage="aucun">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-slate-500">
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Utilisateur")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Contact")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Établissements & rôles")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Sécurité & Statut")}</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Créé le")}</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Actions")}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {utilisateurs_filtres.map((utilisateur) => {
+                    const verrouille = est_compte_verrouille(utilisateur);
+                    const est_soi_meme = utilisateur.id === utilisateur_actif.id;
+                    const premier_etab_id = utilisateur.affiliations[0]?.id_etablissement;
+                    const premier_etab = premier_etab_id
+                      ? etablissements.find((e) => e.id === premier_etab_id)
+                      : undefined;
+                    const peut_ouvrir_etab =
+                      Boolean(premier_etab) &&
+                      (!est_mode_backend_actif() ||
+                        premier_etab?.id_proprietaire === utilisateur_actif.id);
+
+                    return (
+                      <tr
+                        key={utilisateur.id}
+                        className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                              {utilisateur.initiales_avatar}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {utilisateur.nom_complet}
+                                </span>
+                                {est_soi_meme && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    {t_ui("Vous")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {utilisateur.est_super_admin_plateforme ? (
+                                  <span className="text-indigo-600 dark:text-indigo-400 font-medium">
+                                    {t_ui("Super-administrateur plateforme")}
+                                  </span>
+                                ) : (
+                                  utilisateur.poste || utilisateur.langue_preferee || '—'
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-slate-800 dark:text-slate-200">
+                              {utilisateur.courriel}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void copier_courriel_utilisateur(utilisateur.courriel)}
+                              title={t_ui("Copier le courriel")}
+                              aria-label={t_ui("Copier le courriel")}
+                              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                            {utilisateur.telephone || '—'}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {utilisateur.affiliations.length === 0 ? (
+                            <span className="text-slate-400">{t_ui("Aucune affiliation")}</span>
+                          ) : (
+                            <div className="space-y-0.5">
+                              {utilisateur.affiliations.slice(0, 2).map((aff) => {
+                                const etab = etablissements.find(
+                                  (e) => e.id === aff.id_etablissement
+                                );
+                                return (
+                                  <div
+                                    key={`${aff.id_etablissement}-${aff.id_role}`}
+                                    className="text-[11px] text-slate-700 dark:text-slate-300"
+                                  >
+                                    <span className="font-medium">
+                                      {etab?.nom_court ?? aff.id_etablissement}
+                                    </span>
+                                    <span className="text-slate-400">
+                                      {' '}
+                                      ·{' '}
+                                      {obtenir_libelle_role_etablissement(
+                                        aff.id_role,
+                                        etab?.type ?? 'PRO'
+                                      )}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              {utilisateur.affiliations.length > 2 && (
+                                <div className="text-[10px] text-slate-400">
+                                  +{utilisateur.affiliations.length - 2}{' '}
+                                  {t_ui("autre(s) établissement(s)")}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                                utilisateur.est_actif
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                                  : 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
+                              }`}
+                            >
+                              {utilisateur.est_actif ? t_ui("Actif") : t_ui("Suspendu")}
+                            </span>
+                            {utilisateur.double_facteur_actif && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>2FA</span>
+                              </span>
+                            )}
+                            {verrouille && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-800">
+                                <Lock className="w-3 h-3" />
+                                <span>{t_ui("Verrouillé")}</span>
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
+                          {utilisateur.cree_le
+                            ? new Date(utilisateur.cree_le).toLocaleDateString(locale)
+                            : '—'}
+                        </td>
+
+                        {/* Icônes d'action rapides directement sur chaque ligne */}
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => definir_utilisateur_fiche(utilisateur)}
+                              title={t_ui("Voir la fiche utilisateur")}
+                              aria-label={t_ui("Voir la fiche utilisateur")}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => ouvrir_edition_utilisateur(utilisateur)}
+                              title={t_ui("Modifier les informations")}
+                              aria-label={t_ui("Modifier les informations")}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:text-slate-400 dark:hover:text-indigo-400 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const maj = await basculer_2fa_utilisateur_plateforme(utilisateur.id);
+                                synchroniser_utilisateur_local(maj);
+                              }}
+                              title={
+                                utilisateur.double_facteur_actif
+                                  ? t_ui("Désactiver la 2FA")
+                                  : t_ui("Activer la 2FA")
+                              }
+                              aria-label={
+                                utilisateur.double_facteur_actif
+                                  ? t_ui("Désactiver la 2FA")
+                                  : t_ui("Activer la 2FA")
+                              }
+                              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                utilisateur.double_facteur_actif
+                                  ? 'text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40'
+                                  : 'text-slate-400 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {utilisateur.double_facteur_actif ? (
+                                <ShieldCheck className="w-4 h-4" />
+                              ) : (
+                                <ShieldOff className="w-4 h-4" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                definir_utilisateur_mdp_cible(utilisateur);
+                                definir_nouveau_mdp_saisi('');
+                                definir_exiger_changement_mdp(true);
+                              }}
+                              title={t_ui("Réinitialiser le mot de passe")}
+                              aria-label={t_ui("Réinitialiser le mot de passe")}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:text-slate-400 dark:hover:text-amber-400 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                            >
+                              <KeyRound className="w-4 h-4" />
+                            </button>
+
+                            {verrouille && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const maj = await deverrouiller_utilisateur_plateforme(
+                                    utilisateur.id
+                                  );
+                                  synchroniser_utilisateur_local(maj);
+                                }}
+                                title={t_ui("Déverrouiller le compte")}
+                                aria-label={t_ui("Déverrouiller le compte")}
+                                className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                              >
+                                <Unlock className="w-4 h-4" />
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={est_soi_meme || utilisateur.est_super_admin_plateforme}
+                              onClick={async () => {
+                                if (utilisateur.est_actif) {
+                                  definir_cible_suspension_utilisateur(utilisateur);
+                                } else {
+                                  const maj = await basculer_actif_utilisateur_plateforme(
+                                    utilisateur.id
+                                  );
+                                  synchroniser_utilisateur_local(maj);
+                                }
+                              }}
+                              title={
+                                est_soi_meme || utilisateur.est_super_admin_plateforme
+                                  ? t_ui("Compte protégé")
+                                  : utilisateur.est_actif
+                                    ? t_ui("Suspendre le compte")
+                                    : t_ui("Réactiver le compte")
+                              }
+                              aria-label={
+                                utilisateur.est_actif
+                                  ? t_ui("Suspendre le compte")
+                                  : t_ui("Réactiver le compte")
+                              }
+                              className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                utilisateur.est_actif
+                                  ? 'text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/40'
+                                  : 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40'
+                              }`}
+                            >
+                              {utilisateur.est_actif ? (
+                                <UserX className="w-4 h-4" />
+                              ) : (
+                                <UserCheck className="w-4 h-4" />
+                              )}
+                            </button>
+
+                            {peut_ouvrir_etab && premier_etab && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  changer_etablissement(premier_etab.id);
+                                  definir_route_active('tableau_de_bord');
+                                }}
+                                title={t_ui("Ouvrir {p0}", { p0: premier_etab.nom_court })}
+                                aria-label={t_ui("Ouvrir {p0}", { p0: premier_etab.nom_court })}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              >
+                                <ArrowRight className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {utilisateurs_filtres.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                        {t_ui("Aucun utilisateur trouvé.")}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Carte>
+        </div>
+      ) : (
+        /* Onglet Identité & Marque blanche */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={gerer_enregistrement_plateforme} className="lg:col-span-8 space-y-6">
             <Carte className="space-y-4">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-indigo-500" />
                   <h3 className="text-sm font-display font-bold">
                     {t_ui("Identité visuelle & Marque blanche SaaS")}
                   </h3>
+                  {marque_modifiee && (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                      {t_ui("Modifications non enregistrées")}
+                    </span>
+                  )}
                 </div>
                 <Bouton
                   type="button"
@@ -1098,7 +2412,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
 
           {/* Aperçu temps réel */}
           <Carte className="lg:col-span-4 space-y-4">
-            <div className="text-xs font-semibold text-slate-400">
+            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               {t_ui("Aperçu en direct (Barre latérale & Page d’accueil)")}
             </div>
 
@@ -1116,9 +2430,9 @@ export const VueAdministrationPlateforme: React.FC = () => {
               </div>
 
               <div className="space-y-2">
-                <span className="inline-block text-[10px] font-medium px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
                   {ebauche.slogan}
-                </span>
+                </div>
                 <div className="text-sm font-display font-bold leading-snug">
                   {ebauche.titre_banniere}
                 </div>
@@ -1144,202 +2458,290 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </div>
           </Carte>
         </div>
-      ) : onglet_actif === 'forfaits' ? (
-        <form onSubmit={enregistrer_tarifs_forfaits} className="space-y-4">
-          <Carte className="space-y-4">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+      )}
+
+      {/* Modale Fiche détaillée Utilisateur global */}
+      <Modale
+        ouverte={Boolean(utilisateur_fiche)}
+        sur_fermeture={() => definir_utilisateur_fiche(null)}
+        titre={utilisateur_fiche?.nom_complet ?? ''}
+        sous_titre={utilisateur_fiche?.courriel}
+        classe_largeur_max="max-w-xl"
+        pied_page={
+          utilisateur_fiche && (
+            <>
+              <Bouton
+                variante="secondaire"
+                taille="sm"
+                onClick={() => {
+                  const u = utilisateur_fiche;
+                  definir_utilisateur_fiche(null);
+                  ouvrir_edition_utilisateur(u);
+                }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>{t_ui("Modifier")}</span>
+              </Bouton>
+              <Bouton
+                variante="principal"
+                taille="sm"
+                onClick={() => definir_utilisateur_fiche(null)}
+              >
+                {t_ui("Fermer")}
+              </Bouton>
+            </>
+          )
+        }
+      >
+        {utilisateur_fiche && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/70 dark:bg-slate-950/40">
               <div>
-                <h3 className="text-sm font-display font-bold">{t_ui("Forfaits SaaS & quotas")}</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  {t_ui("Les prix sont saisis en {p0} et convertis en USD avant enregistrement.", {
-                    p0: devise_active,
-                  })}{' '}
-                  {t_ui("Laissez le quota vide pour un nombre d’apprenants illimité.")}
-                </p>
+                <div className="text-slate-400">{t_ui("Téléphone")}</div>
+                <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {utilisateur_fiche.telephone || '—'}
+                </div>
               </div>
-              <CreditCard className="w-5 h-5 text-slate-400 shrink-0" />
+              <div>
+                <div className="text-slate-400">{t_ui("Langue préférée")}</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {utilisateur_fiche.langue_preferee || 'Français'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">{t_ui("Statut du compte")}</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {utilisateur_fiche.est_actif ? t_ui("Actif") : t_ui("Suspendu")}
+                  {est_compte_verrouille(utilisateur_fiche) ? ` · ${t_ui("Verrouillé")}` : ''}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">{t_ui("Double Authentification (2FA)")}</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {utilisateur_fiche.double_facteur_actif ? t_ui("Activée") : t_ui("Désactivée")}
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {catalogue_forfaits.map((forfait) => {
-                const tarif = tarifs_ebauche[forfait.nom];
-                return (
-                  <div
-                    key={forfait.nom}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="font-semibold text-sm">{t_ui(forfait.nom)}</div>
-                      {forfait.recommande && (
-                        <span className="text-[10px] rounded-full border px-2 py-0.5">
-                          {t_ui("Recommandé")}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] leading-relaxed text-slate-500 min-h-8">
-                      {forfait.description}
-                    </p>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">
-                        {t_ui("Prix mensuel ({p0})", { p0: devise_active })}
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        required
-                        value={convertir_prix_forfait_usd_vers_devise(
-                          tarif.prix_mensuel_usd,
-                          devise_active,
-                          etablissement_actif.taux_change_usd
+
+            <div className="space-y-2">
+              <div className="font-semibold text-slate-700 dark:text-slate-200">
+                {t_ui("Affiliations multi-établissements ({p0})", {
+                  p0: utilisateur_fiche.affiliations.length,
+                })}
+              </div>
+              {utilisateur_fiche.affiliations.length === 0 ? (
+                <div className="text-slate-500 p-3 rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+                  {t_ui("Aucune affiliation à un établissement.")}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {utilisateur_fiche.affiliations.map((aff) => {
+                    const etab = etablissements.find((e) => e.id === aff.id_etablissement);
+                    return (
+                      <div
+                        key={`${aff.id_etablissement}-${aff.id_role}`}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-2.5"
+                      >
+                        <div>
+                          <div className="font-semibold text-slate-900 dark:text-slate-100">
+                            {etab?.nom ?? aff.id_etablissement}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {obtenir_libelle_role_etablissement(aff.id_role, etab?.type ?? 'PRO')}
+                            {aff.fonction_locale ? ` · ${aff.fonction_locale}` : ''}
+                          </div>
+                        </div>
+                        {etab && (
+                          <span className="font-mono text-[11px] text-slate-400">{etab.code}</span>
                         )}
-                        onChange={(e) =>
-                          modifier_tarif_forfait(forfait.nom, {
-                            prix_mensuel_usd:
-                              e.currentTarget.value === ''
-                                ? 0
-                                : convertir_prix_forfait_devise_vers_usd(
-                                    Number(e.currentTarget.value),
-                                    devise_active,
-                                    etablissement_actif.taux_change_usd
-                                  ),
-                          })
-                        }
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">
-                        {t_ui("Quota d’apprenants")}
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={tarif.quota_apprenants ?? ''}
-                        placeholder={t_ui("Illimité")}
-                        onChange={(e) =>
-                          modifier_tarif_forfait(forfait.nom, {
-                            quota_apprenants:
-                              e.currentTarget.value === ''
-                                ? null
-                                : Number(e.currentTarget.value),
-                          })
-                        }
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                    </div>
-                  </div>
-                );
-              })}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div className="flex justify-end pt-1">
+          </div>
+        )}
+      </Modale>
+
+      {/* Modale Modification Utilisateur global */}
+      <Modale
+        ouverte={Boolean(utilisateur_edition)}
+        sur_fermeture={() => definir_utilisateur_edition(null)}
+        titre={t_ui("Modifier le compte utilisateur")}
+        sous_titre={utilisateur_edition?.courriel}
+        classe_largeur_max="max-w-lg"
+      >
+        {utilisateur_edition && (
+          <form onSubmit={enregistrer_edition_utilisateur} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold mb-1">{t_ui("Nom complet *")}</label>
+              <input
+                type="text"
+                required
+                value={edition_nom}
+                onChange={(e) => definir_edition_nom(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">{t_ui("Téléphone")}</label>
+                <input
+                  type="text"
+                  value={edition_telephone}
+                  onChange={(e) => definir_edition_telephone(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{t_ui("Langue préférée")}</label>
+                <select
+                  value={edition_langue}
+                  onChange={(e) =>
+                    definir_edition_langue(
+                      e.target.value as NonNullable<CompteUtilisateur['langue_preferee']>
+                    )
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="Français">Français</option>
+                  <option value="Créole haïtien">Créole haïtien</option>
+                  <option value="English">English</option>
+                  <option value="Español">Español</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1">{t_ui("Fonction / Poste")}</label>
+              <input
+                type="text"
+                value={edition_poste}
+                onChange={(e) => definir_edition_poste(e.target.value)}
+                placeholder={t_ui("Ex: Directeur académique")}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={edition_2fa}
+                onChange={(e) => definir_edition_2fa(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span className="font-medium">
+                {t_ui("Exiger la double authentification (2FA)")}
+              </span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <Bouton
+                type="button"
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_utilisateur_edition(null)}
+              >
+                {t_ui("Annuler")}
+              </Bouton>
               <Bouton
                 type="submit"
                 variante="principal"
                 taille="sm"
-                disabled={enregistrement_forfaits}
+                disabled={action_utilisateur_en_cours}
               >
-                <Save className="w-4 h-4" />
-                <span>{t_ui("Enregistrer les forfaits")}</span>
+                <Save className="w-3.5 h-3.5" />
+                <span>{t_ui("Enregistrer les modifications")}</span>
               </Bouton>
             </div>
-          </Carte>
-        </form>
-      ) : (
-        <div className="space-y-4">
-          <Carte className="space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-display font-bold">{t_ui("Utilisateurs globaux")}</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  {t_ui("{p0} comptes sur l’ensemble de la plateforme", {
-                    p0: utilisateurs_globaux.length,
-                  })}
-                </p>
-              </div>
-              <div className="relative w-full sm:max-w-xs">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={recherche_utilisateurs}
-                  onChange={(e) => definir_recherche_utilisateurs(e.target.value)}
-                  placeholder={t_ui("Rechercher par nom, courriel ou téléphone")}
-                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
+          </form>
+        )}
+      </Modale>
+
+      {/* Modale Réinitialisation mot de passe Utilisateur global */}
+      <Modale
+        ouverte={Boolean(utilisateur_mdp_cible)}
+        sur_fermeture={() => definir_utilisateur_mdp_cible(null)}
+        titre={t_ui("Réinitialiser le mot de passe")}
+        sous_titre={
+          utilisateur_mdp_cible
+            ? `${utilisateur_mdp_cible.nom_complet} · ${utilisateur_mdp_cible.courriel}`
+            : undefined
+        }
+        classe_largeur_max="max-w-md"
+      >
+        {utilisateur_mdp_cible && (
+          <form onSubmit={soumettre_reinit_mdp_utilisateur} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold mb-1">{t_ui("Nouveau mot de passe *")}</label>
+              <ChampMotDePasse
+                required
+                value={nouveau_mdp_saisi}
+                onChange={(e) => definir_nouveau_mdp_saisi(e.target.value)}
+                placeholder={t_ui("Minimum 8 caractères sécurisés...")}
+                className="w-full py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <JaugeForceMotDePasse
+                mot_de_passe={nouveau_mdp_saisi}
+                sur_generation={(genere) => definir_nouveau_mdp_saisi(genere)}
+              />
             </div>
-          </Carte>
-          <Carte rembourrage="aucun">
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-slate-500">
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Utilisateur")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Courriel")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Téléphone")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Établissements")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Statut")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Créé le")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {utilisateurs_filtres.map((utilisateur) => {
-                    const noms_etablissements = utilisateur.affiliations
-                      .map(
-                        (affiliation) =>
-                          etablissements.find((etab) => etab.id === affiliation.id_etablissement)
-                            ?.nom_court ?? affiliation.id_etablissement
-                      )
-                      .join(', ');
-                    return (
-                      <tr key={utilisateur.id}>
-                        <td className="px-4 py-3">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100">
-                            {utilisateur.nom_complet}
-                          </div>
-                          {utilisateur.est_super_admin_plateforme && (
-                            <div className="text-[10px] text-indigo-600 dark:text-indigo-300">
-                              {t_ui("Super-administrateur plateforme")}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">{utilisateur.courriel}</td>
-                        <td className="px-4 py-3">{utilisateur.telephone || '—'}</td>
-                        <td className="px-4 py-3">
-                          {noms_etablissements || t_ui("Aucune affiliation")}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                              utilisateur.est_actif
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-                            }`}
-                          >
-                            {utilisateur.est_actif ? t_ui("Actif") : t_ui("Inactif")}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          {utilisateur.cree_le
-                            ? new Date(utilisateur.cree_le).toLocaleDateString(locale)
-                            : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {utilisateurs_filtres.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                        {t_ui("Aucun utilisateur trouvé.")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+
+            <label className="flex items-center gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={exiger_changement_mdp}
+                onChange={(e) => definir_exiger_changement_mdp(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span className="font-medium">
+                {t_ui("Exiger un nouveau mot de passe personnel à la prochaine connexion")}
+              </span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <Bouton
+                type="button"
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_utilisateur_mdp_cible(null)}
+              >
+                {t_ui("Annuler")}
+              </Bouton>
+              <Bouton
+                type="submit"
+                variante="principal"
+                taille="sm"
+                disabled={action_utilisateur_en_cours}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{t_ui("Réinitialiser le mot de passe")}</span>
+              </Bouton>
             </div>
-          </Carte>
-        </div>
-      )}
+          </form>
+        )}
+      </Modale>
+
+      {/* Modales de confirmation */}
+      <ModaleConfirmationAction
+        ouverte={Boolean(cible_suspension_utilisateur)}
+        sur_fermeture={() => definir_cible_suspension_utilisateur(null)}
+        sur_confirmation={async () => {
+          if (!cible_suspension_utilisateur) return;
+          const maj = await basculer_actif_utilisateur_plateforme(cible_suspension_utilisateur.id);
+          synchroniser_utilisateur_local(maj);
+          definir_cible_suspension_utilisateur(null);
+        }}
+        tonalite="avertissement"
+        titre={t_ui("Suspendre le compte de {p0}", {
+          p0: cible_suspension_utilisateur?.nom_complet ?? '',
+        })}
+        sous_titre={cible_suspension_utilisateur?.courriel}
+        description={t_ui("L’utilisateur ne pourra plus se connecter à aucun établissement tant que son compte reste suspendu.")}
+        libelle_confirmation={t_ui("Suspendre le compte")}
+      />
 
       <ModaleConfirmationAction
         ouverte={Boolean(cible_suppression)}
@@ -1349,7 +2751,10 @@ export const VueAdministrationPlateforme: React.FC = () => {
         }}
         tonalite="danger"
         titre={t_ui("Supprimer définitivement {p0}", { p0: cible_suppression?.nom_court ?? '' })}
-        sous_titre={t_ui("{p0} · Code {p1}", { p0: cible_suppression?.nom ?? '', p1: cible_suppression?.code ?? '' })}
+        sous_titre={t_ui("{p0} · Code {p1}", {
+          p0: cible_suppression?.nom ?? '',
+          p1: cible_suppression?.code ?? '',
+        })}
         description={t_ui("Cette opération supprime l’établissement du réseau SaaS et purge l’intégralité de ses dossiers apprenants, paiements et documents.")}
         elements_impact={
           cible_suppression
@@ -1393,7 +2798,10 @@ export const VueAdministrationPlateforme: React.FC = () => {
         }}
         tonalite="avertissement"
         titre={t_ui("Suspendre {p0}", { p0: cible_suspension?.nom_court ?? '' })}
-        sous_titre={t_ui("{p0} · Code {p1}", { p0: cible_suspension?.nom ?? '', p1: cible_suspension?.code ?? '' })}
+        sous_titre={t_ui("{p0} · Code {p1}", {
+          p0: cible_suspension?.nom ?? '',
+          p1: cible_suspension?.code ?? '',
+        })}
         description={t_ui("Tous les utilisateurs de cet établissement (hors Super Admin) verront immédiatement un écran de blocage opérationnel jusqu’à réactivation.")}
         note_irreversible={t_ui("Les données restent intégralement conservées et peuvent être réactivées à tout moment.")}
         libelle_confirmation={t_ui("Suspendre l’établissement")}

@@ -1,5 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect } from 'react';
-import { Ban, Clock, CreditCard, ShieldAlert } from 'lucide-react';
+import { Ban, Clock, CreditCard, Loader2, ShieldAlert } from 'lucide-react';
 import { PageAccueil } from './composants/accueil/PageAccueil';
 import { Bouton } from './composants/interface/Bouton';
 import { Carte } from './composants/interface/Carte';
@@ -417,11 +417,20 @@ const CoquilleEspaceTravail: React.FC = () => {
 
 const RouteurPrincipal: React.FC = () => {
   utiliserTraduction();
-  const { mode_affichage, jeton_invitation_actif } = utiliserErp();
+  const { mode_affichage, jeton_invitation_actif, chargement_session_backend } = utiliserErp();
 
   return (
     <>
-      {mode_affichage === 'accueil' ? <PageAccueil /> : <CoquilleEspaceTravail />}
+      {chargement_session_backend ? (
+        <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300">
+          <Loader2 className="w-6 h-6 animate-spin text-indigo-600 dark:text-indigo-400" />
+          <span className="text-xs font-medium">{t_ui("Restauration de votre session...")}</span>
+        </div>
+      ) : mode_affichage === 'accueil' ? (
+        <PageAccueil />
+      ) : (
+        <CoquilleEspaceTravail />
+      )}
       <ModaleNouvelEtablissement />
       <EcranConnexion />
       {jeton_invitation_actif && <EcranActivationInvitation />}

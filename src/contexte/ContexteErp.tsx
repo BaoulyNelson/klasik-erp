@@ -5,10 +5,13 @@ import {
   ROLES,
 } from '../configuration/roles_permissions';
 import {
+  CONVERSION_CODE_VERS_LIBELLE_LANGUE,
   definir_langue_globale,
   detecter_langue_navigateur,
   LangueSupportee,
   obtenir_langue_globale,
+  obtenir_langue_stockee,
+  resoudre_code_langue,
   t_ui,
   traduire_ui,
 } from '../configuration/internationalisation';
@@ -179,6 +182,70 @@ const CONVERSION_LANGUE_PREFEREE: Record<string, LangueSupportee> = {
   es: 'es',
 };
 
+const ROUTES_VALIDES = new Set<IdentifiantRoute>([
+  'tableau_de_bord',
+  'apprenants',
+  'structure',
+  'terminologie',
+  'roles_audit',
+  'comptes',
+  'admissions',
+  'pedagogie',
+  'emplois_du_temps',
+  'stages',
+  'badges',
+  'finances',
+  'ressources_humaines',
+  'documents',
+  'communication',
+  'messagerie',
+  'actualites',
+  'services',
+  'bibliotheque_materiels',
+  'importations',
+  'rgpd',
+  'rapports',
+  'parametres',
+  'portail_parent',
+  'portail_apprenant',
+  'portail_enseignant',
+  'campus_numerique',
+  'plateforme',
+  'profil',
+]);
+
+interface ContexteUrlInitial {
+  route_url: IdentifiantRoute | null;
+  id_etab_url: string | null;
+  id_apprenant_url: string | null;
+  depuis_admin: boolean;
+  langue_url: LangueSupportee | null;
+}
+
+function lire_contexte_url_initial(): ContexteUrlInitial {
+  if (typeof window === 'undefined') {
+    return {
+      route_url: null,
+      id_etab_url: null,
+      id_apprenant_url: null,
+      depuis_admin: false,
+      langue_url: null,
+    };
+  }
+  const segment = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  const route_url = ROUTES_VALIDES.has(segment as IdentifiantRoute)
+    ? (segment as IdentifiantRoute)
+    : null;
+  const params = new URLSearchParams(window.location.search);
+  return {
+    route_url,
+    id_etab_url: params.get('etab')?.trim() || null,
+    id_apprenant_url: params.get('apprenant')?.trim() || null,
+    depuis_admin: params.get('source') === 'admin',
+    langue_url: resoudre_code_langue(params.get('lang')),
+  };
+}
+
 const UTILISATEUR_INVITE_VIDE: CompteUtilisateur = {
   id: '__invite__',
   nom_complet: '',
@@ -246,6 +313,10 @@ interface SessionPersistee {
   route_active: IdentifiantRoute;
   langue_active?: LangueSupportee;
   devise_active?: CodeDevise;
+  surcharge_role?: IdentifiantRole | null;
+  theme?: 'clair' | 'sombre';
+  barre_laterale_reduite?: boolean;
+  id_apprenant_selectionne?: string | null;
 }
 
 export const CONFIGURATION_PLATEFORME_DEFAUT: ConfigurationPlateforme = {
@@ -567,57 +638,85 @@ function charger_etat_initial(): EtatPersiste {
   }
 }
 
-function charger_session_initiale(): SessionPersistee {
-  const langue_navigateur = detecter_langue_navigateur();
+function charger_session_initiale(): SessionPersistee & {
+  session_backend_en_attente: boolean;
+} {
+  const url_initiale = lire_contexte_url_initial();
+  const langue_defaut = url_initiale.langue_url ?? detecter_langue_navigateur();
   try {
     const brut = localStorage.getItem(CLE_STOCKAGE_SESSION);
-    if (!brut) {
-      return {
-        mode_affichage: 'accueil',
-        est_authentifie: false,
-        id_utilisateur_actif: EST_MODE_BACKEND ? '' : UTILISATEURS_INITIAUX[1].id,
-        id_etablissement_actif: EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id,
-        route_active: 'tableau_de_bord',
-        langue_active: langue_navigateur,
-      };
-    }
-    const analyse = JSON.parse(brut) as Partial<SessionPersistee>;
-    const mode_resolu = EST_MODE_BACKEND
+    const analyse = brut ? (JSON.parse(brut) as Partial<SessionPersistee>) : {};
+    const route_stockee =
+      analyse.route_active && ROUTES_VALIDES.has(analyse.route_active)
+        ? analyse.route_active
+        : null;
+    const route_resolue: IdentifiantRoute =
+      url_initiale.route_url ?? route_stockee ?? 'tableau_de_bord';
+
+    const mode_stocke =
+      analyse.mode_affichage === 'espace_travail' ? 'espace_travail' : 'accueil';
+    const mode_resolu: 'accueil' | 'espace_travail' = url_initiale.depuis_admin
       ? 'accueil'
-      : analyse.mode_affichage === 'espace_travail'
+      : url_initiale.route_url
         ? 'espace_travail'
-        : 'accueil';
+        : mode_stocke;
+
+    const id_etab_resolu =
+      url_initiale.id_etab_url ||
+      analyse.id_etablissement_actif ||
+      (EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id);
+
+    const langue_resolue =
+      url_initiale.langue_url ??
+      resoudre_code_langue(analyse.langue_active) ??
+      langue_defaut;
+
+    const est_auth_stocke =
+      typeof analyse.est_authentifie === 'boolean'
+        ? analyse.est_authentifie
+        : mode_resolu === 'espace_travail';
+
+    const surcharge_valide =
+      analyse.surcharge_role && analyse.surcharge_role in ROLES
+        ? analyse.surcharge_role
+        : null;
+
     return {
       mode_affichage: mode_resolu,
-      est_authentifie: EST_MODE_BACKEND
-        ? false
-        : typeof analyse.est_authentifie === 'boolean'
-          ? analyse.est_authentifie
-          : mode_resolu === 'espace_travail',
+      est_authentifie: EST_MODE_BACKEND ? false : est_auth_stocke,
+      session_backend_en_attente: EST_MODE_BACKEND && !url_initiale.depuis_admin && (est_auth_stocke || Boolean(url_initiale.route_url)),
       id_utilisateur_actif: EST_MODE_BACKEND
-        ? ''
+        ? analyse.id_utilisateur_actif || ''
         : analyse.id_utilisateur_actif || UTILISATEURS_INITIAUX[1].id,
-      id_etablissement_actif: EST_MODE_BACKEND
-        ? ''
-        : analyse.id_etablissement_actif || ETABLISSEMENTS_INITIAUX[0].id,
-      route_active: EST_MODE_BACKEND ? 'plateforme' : analyse.route_active || 'tableau_de_bord',
-      langue_active:
-        analyse.langue_active && ['fr', 'en', 'ht', 'es'].includes(analyse.langue_active)
-          ? analyse.langue_active
-          : langue_navigateur,
+      id_etablissement_actif: id_etab_resolu,
+      route_active: route_resolue,
+      langue_active: langue_resolue,
       devise_active:
         analyse.devise_active && TOUTES_LES_DEVISES.includes(analyse.devise_active)
           ? analyse.devise_active
           : undefined,
+      surcharge_role: surcharge_valide,
+      theme: analyse.theme === 'sombre' ? 'sombre' : 'clair',
+      barre_laterale_reduite: Boolean(analyse.barre_laterale_reduite),
+      id_apprenant_selectionne:
+        url_initiale.id_apprenant_url ?? analyse.id_apprenant_selectionne ?? null,
     };
   } catch {
+    const mode_repli =
+      !url_initiale.depuis_admin && url_initiale.route_url ? 'espace_travail' : 'accueil';
     return {
-      mode_affichage: 'accueil',
-      est_authentifie: false,
+      mode_affichage: mode_repli,
+      est_authentifie: EST_MODE_BACKEND ? false : mode_repli === 'espace_travail',
+      session_backend_en_attente: EST_MODE_BACKEND && Boolean(url_initiale.route_url),
       id_utilisateur_actif: EST_MODE_BACKEND ? '' : UTILISATEURS_INITIAUX[1].id,
-      id_etablissement_actif: EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id,
-      route_active: 'tableau_de_bord',
-      langue_active: langue_navigateur,
+      id_etablissement_actif:
+        url_initiale.id_etab_url || (EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id),
+      route_active: url_initiale.route_url ?? 'tableau_de_bord',
+      langue_active: langue_defaut,
+      surcharge_role: null,
+      theme: 'clair',
+      barre_laterale_reduite: false,
+      id_apprenant_selectionne: url_initiale.id_apprenant_url ?? null,
     };
   }
 }
@@ -628,6 +727,7 @@ interface ValeurContexteErp {
   mode_affichage: 'accueil' | 'espace_travail';
   definir_mode_affichage: (mode: 'accueil' | 'espace_travail') => void;
   est_authentifie: boolean;
+  chargement_session_backend: boolean;
   etablissements: ConfigurationEtablissement[];
   etablissements_accessibles: ConfigurationEtablissement[];
   utilisateurs: CompteUtilisateur[];
@@ -1216,6 +1316,24 @@ interface ValeurContexteErp {
   ) => Promise<boolean>;
   actualiser_donnees_plateforme: () => Promise<boolean>;
   reinitialiser_configuration_plateforme: () => void;
+  modifier_utilisateur_plateforme: (
+    id_utilisateur: string,
+    modifications: {
+      nom_complet?: string;
+      telephone?: string;
+      poste?: string;
+      langue_preferee?: CompteUtilisateur['langue_preferee'];
+      double_facteur_actif?: boolean;
+    }
+  ) => Promise<CompteUtilisateur | null>;
+  basculer_actif_utilisateur_plateforme: (id_utilisateur: string) => Promise<CompteUtilisateur | null>;
+  basculer_2fa_utilisateur_plateforme: (id_utilisateur: string) => Promise<CompteUtilisateur | null>;
+  reinitialiser_mot_de_passe_plateforme: (
+    id_utilisateur: string,
+    nouveau_mot_de_passe: string,
+    options?: { doit_changer_mot_de_passe?: boolean }
+  ) => Promise<boolean>;
+  deverrouiller_utilisateur_plateforme: (id_utilisateur: string) => Promise<CompteUtilisateur | null>;
 
   // Notifications, Toasts & Audit
   ajouter_toast: (toast: Omit<MessageToast, 'id'>) => void;
@@ -1235,13 +1353,20 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const [est_authentifie, definir_est_authentifie] = useState<boolean>(
     Boolean(session_initiale.est_authentifie)
   );
+  const [chargement_session_backend, definir_chargement_session_backend] = useState<boolean>(
+    Boolean(session_initiale.session_backend_en_attente)
+  );
+  const ref_est_authentifie = React.useRef(est_authentifie);
+  ref_est_authentifie.current = est_authentifie;
   const [id_etablissement_actif, definir_id_etablissement_actif] = useState<string>(
     session_initiale.id_etablissement_actif
   );
   const [id_utilisateur_actif, definir_id_utilisateur_actif] = useState<string>(
     session_initiale.id_utilisateur_actif
   );
-  const [surcharge_role, definir_surcharge_role] = useState<IdentifiantRole | null>(null);
+  const [surcharge_role, definir_surcharge_role] = useState<IdentifiantRole | null>(
+    session_initiale.surcharge_role ?? null
+  );
   const [devise_active, definir_devise_active] = useState<CodeDevise>(() => {
     if (session_initiale.devise_active) return session_initiale.devise_active;
     const etab = charger_etat_initial().etablissements.find(
@@ -1257,7 +1382,22 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const definir_langue_active = useCallback((langue: LangueSupportee) => {
     definir_langue_globale(langue);
     definir_langue_active_interne(langue);
-  }, []);
+    const libelle_langue = CONVERSION_CODE_VERS_LIBELLE_LANGUE[langue];
+    definir_etat((precedent) => ({
+      ...precedent,
+      utilisateurs: precedent.utilisateurs.map((u) =>
+        u.id === id_utilisateur_actif ? { ...u, langue_preferee: libelle_langue } : u
+      ),
+    }));
+    if (EST_MODE_BACKEND && ref_est_authentifie.current) {
+      void requete_api('/api/auth/me/', {
+        methode: 'PATCH',
+        corps: { langue_preferee: libelle_langue },
+      }).catch(() => {
+        // Synchronisation silencieuse de la préférence linguistique
+      });
+    }
+  }, [id_utilisateur_actif]);
   useEffect(() => {
     definir_langue_globale(langue_active);
   }, [langue_active]);
@@ -1266,13 +1406,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       traduire_ui(texte_fr, langue_active, parametres),
     [langue_active]
   );
-  const [theme, definir_theme] = useState<'clair' | 'sombre'>('clair');
-  const [barre_laterale_reduite, definir_barre_laterale_reduite] = useState<boolean>(false);
+  const [theme, definir_theme] = useState<'clair' | 'sombre'>(
+    session_initiale.theme ?? 'clair'
+  );
+  const [barre_laterale_reduite, definir_barre_laterale_reduite] = useState<boolean>(
+    Boolean(session_initiale.barre_laterale_reduite)
+  );
   const [route_active, definir_route_active_interne] = useState<IdentifiantRoute>(
     session_initiale.route_active
   );
   const [id_apprenant_selectionne, definir_id_apprenant_selectionne] = useState<string | null>(
-    null
+    session_initiale.id_apprenant_selectionne ?? null
   );
   const [ecran_connexion_ouvert, definir_ecran_connexion_ouvert] = useState<boolean>(false);
   const [palette_commandes_ouverte, definir_palette_commandes_ouverte] = useState<boolean>(false);
@@ -1340,27 +1484,44 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [etat]);
 
+  const ref_navigation_popstate = React.useRef(false);
+  const ref_dernier_chemin_url = React.useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sur_navigation_historique = () => {
+      const ctx = lire_contexte_url_initial();
+      ref_navigation_popstate.current = true;
+      if (ctx.route_url) {
+        definir_route_active_interne(ctx.route_url);
+        definir_id_apprenant_selectionne(ctx.id_apprenant_url ?? null);
+        if (ctx.id_etab_url) definir_id_etablissement_actif(ctx.id_etab_url);
+        if (ref_est_authentifie.current) {
+          definir_mode_affichage('espace_travail');
+        }
+      } else {
+        definir_mode_affichage('accueil');
+      }
+    };
+    window.addEventListener('popstate', sur_navigation_historique);
+    return () => window.removeEventListener('popstate', sur_navigation_historique);
+  }, []);
+
   useEffect(() => {
     try {
-      const session: SessionPersistee = EST_MODE_BACKEND
-        ? {
-            mode_affichage: 'accueil',
-            est_authentifie: false,
-            id_utilisateur_actif: '',
-            id_etablissement_actif,
-            route_active,
-            langue_active,
-            devise_active,
-          }
-        : {
-            mode_affichage,
-            est_authentifie,
-            id_utilisateur_actif,
-            id_etablissement_actif,
-            route_active,
-            langue_active,
-            devise_active,
-          };
+      const session: SessionPersistee = {
+        mode_affichage,
+        est_authentifie,
+        id_utilisateur_actif,
+        id_etablissement_actif,
+        route_active,
+        langue_active,
+        devise_active,
+        surcharge_role,
+        theme,
+        barre_laterale_reduite,
+        id_apprenant_selectionne,
+      };
       localStorage.setItem(CLE_STOCKAGE_SESSION, JSON.stringify(session));
     } catch {
       // Ignorer les erreurs de stockage
@@ -1373,6 +1534,63 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     route_active,
     langue_active,
     devise_active,
+    surcharge_role,
+    theme,
+    barre_laterale_reduite,
+    id_apprenant_selectionne,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (chargement_session_backend) return;
+    const url = new URL(window.location.href);
+    const chemin_actuel = url.pathname;
+    const requete_actuelle = url.search;
+
+    if (mode_affichage === 'accueil' || !est_authentifie) {
+      url.pathname = '/';
+      url.searchParams.delete('etab');
+      url.searchParams.delete('apprenant');
+      url.searchParams.delete('onglet');
+      url.searchParams.delete('source');
+      url.searchParams.delete('lang');
+    } else {
+      url.pathname = `/${route_active}`;
+      if (id_etablissement_actif && id_etablissement_actif !== '__aucun__') {
+        url.searchParams.set('etab', id_etablissement_actif);
+      } else {
+        url.searchParams.delete('etab');
+      }
+      if (route_active === 'apprenants' && id_apprenant_selectionne) {
+        url.searchParams.set('apprenant', id_apprenant_selectionne);
+      } else {
+        url.searchParams.delete('apprenant');
+      }
+      if (route_active !== 'plateforme') {
+        url.searchParams.delete('onglet');
+      }
+      url.searchParams.delete('source');
+      url.searchParams.delete('lang');
+    }
+
+    const meme_chemin = chemin_actuel === url.pathname;
+    const meme_requete = requete_actuelle === url.search;
+    if (!meme_chemin || !meme_requete) {
+      if (ref_navigation_popstate.current || ref_dernier_chemin_url.current === null || meme_chemin) {
+        window.history.replaceState({}, '', url.toString());
+      } else {
+        window.history.pushState({}, '', url.toString());
+      }
+    }
+    ref_navigation_popstate.current = false;
+    ref_dernier_chemin_url.current = url.pathname;
+  }, [
+    chargement_session_backend,
+    mode_affichage,
+    est_authentifie,
+    route_active,
+    id_etablissement_actif,
+    id_apprenant_selectionne,
   ]);
 
   useEffect(() => {
@@ -1727,8 +1945,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     let annule = false;
 
     const amorcer = async () => {
-      const conserver_accueil_depuis_admin =
-        new URLSearchParams(window.location.search).get('source') === 'admin';
+      const params_url = new URLSearchParams(window.location.search);
+      const conserver_accueil_depuis_admin = params_url.get('source') === 'admin';
+      const langue_url = resoudre_code_langue(params_url.get('lang'));
+      const langue_locale = langue_url ?? obtenir_langue_stockee();
+      if (langue_url) {
+        definir_langue_globale(langue_url);
+        definir_langue_active_interne(langue_url);
+      }
+
       try {
         const cfg = await requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
           sans_reessai_auth: true,
@@ -1750,7 +1975,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
         const prefere = session_initiale.id_etablissement_actif;
         const etab_cible = utilisateur.est_super_admin_plateforme
-          ? undefined
+          ? prefere === '__aucun__'
+            ? undefined
+            : etabs.find((e) => e.id === prefere)
           : etabs.find((e) => e.id === prefere) ??
             etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ??
             etabs[0];
@@ -1767,26 +1994,61 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         } else {
           definir_id_etablissement_actif('__aucun__');
         }
+
         const code_langue_profil = utilisateur.langue_preferee
           ? CONVERSION_LANGUE_PREFEREE[utilisateur.langue_preferee]
           : undefined;
-        if (code_langue_profil) {
-          definir_langue_active(code_langue_profil);
+
+        if (langue_url) {
+          definir_langue_globale(langue_url);
+          definir_langue_active_interne(langue_url);
+          if (code_langue_profil !== langue_url) {
+            void requete_api('/api/auth/me/', {
+              methode: 'PATCH',
+              corps: { langue_preferee: CONVERSION_CODE_VERS_LIBELLE_LANGUE[langue_url] },
+            }).catch(() => {});
+          }
+        } else if (langue_locale) {
+          definir_langue_globale(langue_locale);
+          definir_langue_active_interne(langue_locale);
+          if (conserver_accueil_depuis_admin && code_langue_profil !== langue_locale) {
+            void requete_api('/api/auth/me/', {
+              methode: 'PATCH',
+              corps: { langue_preferee: CONVERSION_CODE_VERS_LIBELLE_LANGUE[langue_locale] },
+            }).catch(() => {});
+          }
+        } else if (code_langue_profil) {
+          definir_langue_globale(code_langue_profil);
+          definir_langue_active_interne(code_langue_profil);
         }
+
         definir_est_authentifie(true);
         if (session_api.besoin_etablissement) {
           definir_mode_affichage('accueil');
           definir_modale_nouvel_etablissement_ouverte(true);
+        } else if (conserver_accueil_depuis_admin) {
+          definir_mode_affichage('accueil');
         } else {
-          definir_mode_affichage(
-            conserver_accueil_depuis_admin ? 'accueil' : 'espace_travail'
-          );
-          if (utilisateur.est_super_admin_plateforme && !prefere) {
+          const mode_cible =
+            session_initiale.mode_affichage === 'espace_travail' ? 'espace_travail' : 'accueil';
+          definir_mode_affichage(mode_cible);
+          if (
+            utilisateur.est_super_admin_plateforme &&
+            (!session_initiale.route_active || session_initiale.route_active === 'tableau_de_bord') &&
+            !etab_cible
+          ) {
             definir_route_active_interne('plateforme');
           }
         }
       } catch {
-        // Aucune session serveur active (visiteur non authentifié)
+        definir_est_authentifie(false);
+        if (!conserver_accueil_depuis_admin && session_initiale.mode_affichage === 'espace_travail') {
+          definir_mode_affichage('accueil');
+        }
+      } finally {
+        if (!annule) {
+          definir_chargement_session_backend(false);
+        }
       }
     };
 
@@ -1794,7 +2056,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => {
       annule = true;
     };
-  }, [definir_langue_active, definir_modale_nouvel_etablissement_ouverte, session_initiale.id_etablissement_actif]);
+  }, [
+    definir_modale_nouvel_etablissement_ouverte,
+    session_initiale.devise_active,
+    session_initiale.id_etablissement_actif,
+    session_initiale.mode_affichage,
+    session_initiale.route_active,
+  ]);
 
   // Hydratation automatique lors du changement d'établissement, de rôle simulé ou de connexion
   useEffect(() => {
@@ -3104,8 +3372,19 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           const code_langue_profil = utilisateur.langue_preferee
             ? CONVERSION_LANGUE_PREFEREE[utilisateur.langue_preferee]
             : undefined;
-          if (code_langue_profil) {
-            definir_langue_active(code_langue_profil);
+          const langue_choisie = obtenir_langue_stockee();
+          if (langue_choisie) {
+            definir_langue_globale(langue_choisie);
+            definir_langue_active_interne(langue_choisie);
+            if (code_langue_profil !== langue_choisie) {
+              void requete_api('/api/auth/me/', {
+                methode: 'PATCH',
+                corps: { langue_preferee: CONVERSION_CODE_VERS_LIBELLE_LANGUE[langue_choisie] },
+              }).catch(() => {});
+            }
+          } else if (code_langue_profil) {
+            definir_langue_globale(code_langue_profil);
+            definir_langue_active_interne(code_langue_profil);
           }
 
           if (session_api.besoin_etablissement) {
@@ -11644,6 +11923,349 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, [utilisateur_actif.est_super_admin_plateforme, executer_mutation_api, ajouter_toast]);
 
+  const modifier_utilisateur_plateforme = useCallback(
+    async (
+      id_utilisateur: string,
+      modifications: {
+        nom_complet?: string;
+        telephone?: string;
+        poste?: string;
+        langue_preferee?: CompteUtilisateur['langue_preferee'];
+        double_facteur_actif?: boolean;
+      }
+    ): Promise<CompteUtilisateur | null> => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Accès réservé au Super-administrateur de plateforme"),
+          variante: 'error',
+        });
+        return null;
+      }
+      if (EST_MODE_BACKEND) {
+        const res = await executer_mutation_api(() =>
+          requete_api<CompteUtilisateur>(
+            `/api/plateforme/utilisateurs/${encodeURIComponent(id_utilisateur)}/`,
+            {
+              methode: 'PATCH',
+              corps: modifications,
+            }
+          )
+        );
+        if (!res) return null;
+        const u_norm = normaliser_utilisateur_api(res);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? { ...u, ...u_norm } : u)),
+        }));
+        ajouter_toast({ titre: t_ui("Utilisateur global mis à jour"), variante: 'success' });
+        return u_norm;
+      }
+      let resultat: CompteUtilisateur | null = null;
+      definir_etat((precedent) => ({
+        ...precedent,
+        utilisateurs: precedent.utilisateurs.map((u) => {
+          if (u.id !== id_utilisateur) return u;
+          const nom_final = modifications.nom_complet?.trim() || u.nom_complet;
+          const initiales =
+            nom_final
+              .split(/\s+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((m) => m[0]?.toUpperCase() ?? '')
+              .join('') || u.initiales_avatar;
+          resultat = {
+            ...u,
+            ...modifications,
+            nom_complet: nom_final,
+            telephone:
+              modifications.telephone !== undefined ? modifications.telephone.trim() : u.telephone,
+            poste:
+              modifications.poste !== undefined ? modifications.poste.trim() : u.poste,
+            initiales_avatar: initiales,
+          };
+          return resultat;
+        }),
+      }));
+      ajouter_entree_audit({
+        id_etablissement: etablissement_actif.id,
+        nom_acteur: utilisateur_actif.nom_complet,
+        role_acteur: ROLES[id_role_actif].libelle,
+        action: 'Mise à jour utilisateur global (Console SaaS)',
+        cible: resultat ? (resultat as CompteUtilisateur).courriel : id_utilisateur,
+        categorie: 'AUTH',
+      });
+      ajouter_toast({ titre: t_ui("Utilisateur global mis à jour"), variante: 'success' });
+      return resultat;
+    },
+    [
+      utilisateur_actif.est_super_admin_plateforme,
+      utilisateur_actif.nom_complet,
+      executer_mutation_api,
+      etablissement_actif.id,
+      id_role_actif,
+      ajouter_entree_audit,
+      ajouter_toast,
+    ]
+  );
+
+  const basculer_actif_utilisateur_plateforme = useCallback(
+    async (id_utilisateur: string): Promise<CompteUtilisateur | null> => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Accès réservé au Super-administrateur de plateforme"), variante: 'error' });
+        return null;
+      }
+      if (id_utilisateur === utilisateur_actif.id) {
+        ajouter_toast({
+          titre: t_ui("Action impossible"),
+          description: t_ui("Vous ne pouvez pas suspendre votre propre compte actif."),
+          variante: 'warning',
+        });
+        return null;
+      }
+      if (EST_MODE_BACKEND) {
+        const res = await executer_mutation_api(() =>
+          requete_api<CompteUtilisateur>(
+            `/api/plateforme/utilisateurs/${encodeURIComponent(id_utilisateur)}/basculer-actif/`,
+            { methode: 'POST', corps: {} }
+          )
+        );
+        if (!res) return null;
+        const u_norm = normaliser_utilisateur_api(res);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? { ...u, ...u_norm } : u)),
+        }));
+        ajouter_toast({
+          titre: u_norm.est_actif ? t_ui("Compte réactivé") : t_ui("Compte suspendu"),
+          variante: 'info',
+        });
+        return u_norm;
+      }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (!cible) return null;
+      if (cible.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Compte protégé"),
+          description: t_ui("Le compte Super-admin plateforme ne peut pas être suspendu."),
+          variante: 'error',
+        });
+        return null;
+      }
+      const prochain_statut = cible.est_actif === false;
+      const mis_a_jour: CompteUtilisateur = { ...cible, est_actif: prochain_statut };
+      definir_etat((precedent) => ({
+        ...precedent,
+        utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? mis_a_jour : u)),
+      }));
+      ajouter_entree_audit({
+        id_etablissement: etablissement_actif.id,
+        nom_acteur: utilisateur_actif.nom_complet,
+        role_acteur: ROLES[id_role_actif].libelle,
+        action: prochain_statut
+          ? 'Réactivation compte global (Console SaaS)'
+          : 'Suspension compte global (Console SaaS)',
+        cible: cible.courriel,
+        categorie: 'AUTH',
+      });
+      ajouter_toast({
+        titre: prochain_statut ? t_ui("Compte réactivé") : t_ui("Compte suspendu"),
+        variante: 'info',
+      });
+      return mis_a_jour;
+    },
+    [
+      utilisateur_actif.est_super_admin_plateforme,
+      utilisateur_actif.id,
+      utilisateur_actif.nom_complet,
+      etat.utilisateurs,
+      executer_mutation_api,
+      etablissement_actif.id,
+      id_role_actif,
+      ajouter_entree_audit,
+      ajouter_toast,
+    ]
+  );
+
+  const basculer_2fa_utilisateur_plateforme = useCallback(
+    async (id_utilisateur: string): Promise<CompteUtilisateur | null> => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Accès réservé au Super-administrateur de plateforme"), variante: 'error' });
+        return null;
+      }
+      if (EST_MODE_BACKEND) {
+        const res = await executer_mutation_api(() =>
+          requete_api<CompteUtilisateur>(
+            `/api/plateforme/utilisateurs/${encodeURIComponent(id_utilisateur)}/basculer-2fa/`,
+            { methode: 'POST', corps: {} }
+          )
+        );
+        if (!res) return null;
+        const u_norm = normaliser_utilisateur_api(res);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? { ...u, ...u_norm } : u)),
+        }));
+        ajouter_toast({ titre: t_ui("Politique 2FA mise à jour"), variante: 'success' });
+        return u_norm;
+      }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (!cible) return null;
+      const prochain_2fa = !cible.double_facteur_actif;
+      const mis_a_jour: CompteUtilisateur = { ...cible, double_facteur_actif: prochain_2fa };
+      definir_etat((precedent) => ({
+        ...precedent,
+        utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? mis_a_jour : u)),
+      }));
+      ajouter_entree_audit({
+        id_etablissement: etablissement_actif.id,
+        nom_acteur: utilisateur_actif.nom_complet,
+        role_acteur: ROLES[id_role_actif].libelle,
+        action: prochain_2fa ? 'Activation 2FA globale' : 'Désactivation 2FA globale',
+        cible: cible.courriel,
+        categorie: 'AUTH',
+      });
+      ajouter_toast({ titre: t_ui("Politique 2FA mise à jour"), variante: 'success' });
+      return mis_a_jour;
+    },
+    [
+      utilisateur_actif.est_super_admin_plateforme,
+      utilisateur_actif.nom_complet,
+      etat.utilisateurs,
+      executer_mutation_api,
+      etablissement_actif.id,
+      id_role_actif,
+      ajouter_entree_audit,
+      ajouter_toast,
+    ]
+  );
+
+  const reinitialiser_mot_de_passe_plateforme = useCallback(
+    async (
+      id_utilisateur: string,
+      nouveau_mot_de_passe: string,
+      options?: { doit_changer_mot_de_passe?: boolean }
+    ): Promise<boolean> => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Accès réservé au Super-administrateur de plateforme"), variante: 'error' });
+        return false;
+      }
+      const politique = valider_politique_mot_de_passe(nouveau_mot_de_passe);
+      if (!politique.valide) {
+        ajouter_toast({
+          titre: t_ui("Mot de passe non conforme"),
+          description: politique.message,
+          variante: 'warning',
+        });
+        return false;
+      }
+      const doit_changer = options?.doit_changer_mot_de_passe ?? true;
+      if (EST_MODE_BACKEND) {
+        const res = await executer_mutation_api(() =>
+          requete_api<CompteUtilisateur>(
+            `/api/plateforme/utilisateurs/${encodeURIComponent(id_utilisateur)}/reinitialiser-mot-de-passe/`,
+            {
+              methode: 'POST',
+              corps: {
+                nouveau_mot_de_passe: nouveau_mot_de_passe.trim(),
+                doit_changer_mot_de_passe: doit_changer,
+              },
+            }
+          )
+        );
+        if (!res) return false;
+        const u_norm = normaliser_utilisateur_api(res);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? { ...u, ...u_norm } : u)),
+        }));
+      } else {
+        const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+        if (!cible) return false;
+        const aujourdhui = new Date().toISOString().slice(0, 10);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) =>
+            u.id === id_utilisateur
+              ? {
+                  ...u,
+                  mot_de_passe_demo: nouveau_mot_de_passe.trim(),
+                  mot_de_passe_mis_a_jour_le: aujourdhui,
+                  doit_changer_mot_de_passe: doit_changer,
+                  tentatives_connexion_echouees: 0,
+                  verrouille_jusqua: undefined,
+                }
+              : u
+          ),
+        }));
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Réinitialisation mot de passe global (Console SaaS)',
+          cible: cible.courriel,
+          categorie: 'AUTH',
+        });
+      }
+      ajouter_toast({
+        titre: t_ui("Mot de passe réinitialisé"),
+        description: doit_changer
+          ? t_ui("L’utilisateur devra définir un nouveau mot de passe à sa prochaine connexion.")
+          : t_ui("Le nouveau mot de passe est actif immédiatement."),
+        variante: 'success',
+      });
+      return true;
+    },
+    [
+      utilisateur_actif.est_super_admin_plateforme,
+      utilisateur_actif.nom_complet,
+      etat.utilisateurs,
+      executer_mutation_api,
+      etablissement_actif.id,
+      id_role_actif,
+      ajouter_entree_audit,
+      ajouter_toast,
+    ]
+  );
+
+  const deverrouiller_utilisateur_plateforme = useCallback(
+    async (id_utilisateur: string): Promise<CompteUtilisateur | null> => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Accès réservé au Super-administrateur de plateforme"), variante: 'error' });
+        return null;
+      }
+      if (EST_MODE_BACKEND) {
+        const res = await executer_mutation_api(() =>
+          requete_api<CompteUtilisateur>(
+            `/api/plateforme/utilisateurs/${encodeURIComponent(id_utilisateur)}/debloquer/`,
+            { methode: 'POST', corps: {} }
+          )
+        );
+        if (!res) return null;
+        const u_norm = normaliser_utilisateur_api(res);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? { ...u, ...u_norm } : u)),
+        }));
+        ajouter_toast({ titre: t_ui("Compte déverrouillé"), variante: 'success' });
+        return u_norm;
+      }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (!cible) return null;
+      const mis_a_jour: CompteUtilisateur = {
+        ...cible,
+        tentatives_connexion_echouees: 0,
+        verrouille_jusqua: undefined,
+      };
+      definir_etat((precedent) => ({
+        ...precedent,
+        utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? mis_a_jour : u)),
+      }));
+      ajouter_toast({ titre: t_ui("Compte déverrouillé"), variante: 'success' });
+      return mis_a_jour;
+    },
+    [utilisateur_actif.est_super_admin_plateforme, etat.utilisateurs, executer_mutation_api, ajouter_toast]
+  );
+
   const ajouter_unite_academique = useCallback(
     (unite: Omit<UniteAcademique, 'id' | 'id_etablissement'>): UniteAcademique | null => {
       if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
@@ -12822,6 +13444,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     mode_affichage,
     definir_mode_affichage,
     est_authentifie,
+    chargement_session_backend,
     etablissements: etat.etablissements,
     etablissements_accessibles,
     utilisateurs: etat.utilisateurs,
@@ -13039,6 +13662,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     mettre_a_jour_configuration_plateforme,
     actualiser_donnees_plateforme,
     reinitialiser_configuration_plateforme,
+    modifier_utilisateur_plateforme,
+    basculer_actif_utilisateur_plateforme,
+    basculer_2fa_utilisateur_plateforme,
+    reinitialiser_mot_de_passe_plateforme,
+    deverrouiller_utilisateur_plateforme,
     ajouter_toast,
     fermer_toast,
     marquer_toutes_notifications_lues,
