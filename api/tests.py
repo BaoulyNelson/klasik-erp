@@ -1080,3 +1080,129 @@ class TestsSecuriteEtIsolationApi(TestCase):
             resp_dl_b = self.client.get(f"/api/fichiers/{fichier_id}/")
             self.assertEqual(resp_dl_b.status_code, 404)
 
+    def test_paiement_saas_multi_methodes_taux_et_simulation_protegee(self):
+        from django.test import override_settings
+
+        self.client.force_authenticate(user=self.directeur_a)
+
+        # 1. Rejet si forfait Gratuit
+        resp_gratuit = self.client.post(
+            f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/",
+            {
+                "offre_saas": "Gratuit",
+                "moyen_paiement_saas": "MONCASH",
+                "reference_paiement_saas": "PAY-20261209-100001",
+            },
+            format="json",
+        )
+        self.assertEqual(resp_gratuit.status_code, 400)
+
+        # 2. Rejet si référence trop courte
+        resp_ref_courte = self.client.post(
+            f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/",
+            {
+                "offre_saas": "Essentiel",
+                "moyen_paiement_saas": "MONCASH",
+                "reference_paiement_saas": "AB",
+            },
+            format="json",
+        )
+        self.assertEqual(resp_ref_courte.status_code, 400)
+
+        # 3. Simulation dev/test refusée en production (DEBUG=False) pour un directeur standard
+        with override_settings(DEBUG=False):
+            resp_sim_interdite = self.client.post(
+                f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/",
+                {
+                    "offre_saas": "Essentiel",
+                    "moyen_paiement_saas": "MONCASH",
+                    "reference_paiement_saas": "PAY-20261209-100002",
+                    "simuler_confirmation": True,
+                },
+                format="json",
+            )
+            self.assertEqual(resp_sim_interdite.status_code, 403)
+
+        # 4. Soumission réelle Moncash (79 USD * 133.50 HTG = 10546.50 HTG) -> EN_ATTENTE_PAIEMENT
+        resp_moncash = self.client.post(
+            f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/",
+            {
+                "offre_saas": "Essentiel",
+                "moyen_paiement_saas": "MONCASH",
+                "reference_paiement_saas": "PAY-20261209-100003",
+                "simuler_confirmation": False,
+            },
+            format="json",
+        )
+        self.assertEqual(resp_moncash.status_code, 200)
+        self.etab.refresh_from_db()
+        self.assertEqual(self.etab.statut_abonnement_saas, "EN_ATTENTE_PAIEMENT")
+        self.assertEqual(self.etab.moyen_paiement_saas, "MONCASH")
+        self.assertEqual(self.etab.devise_paiement_saas, "HTG")
+        self.assertEqual(float(self.etab.taux_change_paiement_saas), 133.5)
+        self.assertEqual(float(self.etab.montant_paiement_saas), 10546.5)
+        self.assertIn("509 44521822", self.etab.coordonnees_paiement_saas)
+
+        # 5. Simulation autorisée en DEBUG=True (Agent Natcash : 1 USD = 135.00 HTG) -> PAYE
+        with override_settings(DEBUG=True):
+            resp_natcash = self.client.post(
+                f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/",
+                {
+                    "offre_saas": "Croissance",
+                    "moyen_paiement_saas": "NATCASH_AGENT",
+                    "reference_paiement_saas": "PAY-20261209-100004",
+                    "simuler_confirmation": True,
+                },
+                format="json",
+            )
+            self.assertEqual(resp_natcash.status_code, 200)
+            self.etab.refresh_from_db()
+            self.assertEqual(self.etab.statut_abonnement_saas, "PAYE")
+            self.assertEqual(self.etab.moyen_paiement_saas, "NATCASH_AGENT")
+            self.assertEqual(float(self.etab.taux_change_paiement_saas), 135.0)
+            self.assertEqual(float(self.etab.montant_paiement_saas), 199.0 * 135.0)
+
+        # 6. Création complète autonome Étape 5 avec Sogebank US en DEBUG=True
+        self.client.force_authenticate(user=None)
+        with override_settings(DEBUG=True):
+            resp_onboard_pay = self.client.post(
+                "/api/etablissements/creer-complet/",
+                {
+                    "etablissement": {
+                        "code": "SOGE",
+                        "nom": "Institut Sogebank Test",
+                        "nom_court": "SogeTest",
+                        "type": "SCOLAIRE",
+                        "code_pays": "HT",
+                        "nom_pays": "Haïti",
+                        "fuseau_horaire": "America/Port-au-Prince",
+                        "ville": "Port-au-Prince",
+                        "adresse": "Delmas 33",
+                        "telephone": "+50944521822",
+                        "courriel": "dir@sogetest.ht",
+                        "annee_academique": "2026-2027",
+                        "libelle_periode_courante": "Trimestre 1",
+                        "devise_defaut": "HTG",
+                        "nom_direction": "Marc Jean",
+                        "code_sceau": "SCEAU-SOGE",
+                        "offre_saas": "Essentiel",
+                        "statut_abonnement_saas": "PAYE",
+                        "moyen_paiement_saas": "SOGEBANK_US",
+                        "reference_paiement_saas": "PAY-20261209-998877",
+                    },
+                    "fondateur": {
+                        "nom_complet": "Marc Jean",
+                        "courriel": "marc.jean@sogetest.ht",
+                        "mot_de_passe": "FondateurSoge2026!",
+                    },
+                    "simuler_confirmation": True,
+                },
+                format="json",
+            )
+            self.assertEqual(resp_onboard_pay.status_code, 201)
+            etab_data = resp_onboard_pay.data["etablissement"]
+            self.assertEqual(etab_data["moyen_paiement_saas"], "SOGEBANK_US")
+            self.assertEqual(etab_data["devise_paiement_saas"], "USD")
+            self.assertEqual(float(etab_data["montant_paiement_saas"]), 79.0)
+            self.assertEqual(etab_data["statut_abonnement_saas"], "PAYE")
+

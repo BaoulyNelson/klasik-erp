@@ -45,6 +45,7 @@ import { LogoEtablissement } from '../../composants/interface/LogoEtablissement'
 import { LogoPlateforme } from '../../composants/interface/LogoPlateforme';
 import { Modale } from '../../composants/interface/Modale';
 import { ModaleConfirmationAction } from '../../composants/interface/ModaleConfirmationAction';
+import { LogoMoyenPaiement } from '../../composants/paiements/LogoMoyenPaiement';
 import {
   convertir_prix_forfait_devise_vers_usd,
   convertir_prix_forfait_usd_vers_devise,
@@ -55,6 +56,7 @@ import {
   StatutAbonnementSaas,
   TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
 } from '../../configuration/forfaits_saas';
+import { obtenir_moyen_paiement_saas } from '../../configuration/paiements_saas';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 import { obtenir_nom_pays_localise } from '../../configuration/regions_devises';
 import { obtenir_libelle_role_etablissement } from '../../configuration/roles_permissions';
@@ -1082,18 +1084,41 @@ export const VueAdministrationPlateforme: React.FC = () => {
                             {etab.code}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                          {t_ui(etab.offre_saas)} ·{' '}
-                          <span className="font-mono font-semibold">{def_forfait.libelle_prix}/mois</span>
-                          {etab.reference_paiement_saas && (
-                            <>
-                              {' '}
-                              · {t_ui("Réf.")}{' '}
-                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                                {etab.reference_paiement_saas}
-                              </span>
-                            </>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
+                          {etab.moyen_paiement_saas && (
+                            <LogoMoyenPaiement
+                              moyen={obtenir_moyen_paiement_saas(etab.moyen_paiement_saas)}
+                              taille="sm"
+                            />
                           )}
+                          <span>
+                            {t_ui(etab.offre_saas)} ·{' '}
+                            <span className="font-mono font-semibold">{def_forfait.libelle_prix}/mois</span>
+                            {etab.moyen_paiement_saas && (
+                              <> · {obtenir_moyen_paiement_saas(etab.moyen_paiement_saas).nom}</>
+                            )}
+                            {typeof etab.montant_paiement_saas === 'number' && etab.devise_paiement_saas && (
+                              <>
+                                {' '}
+                                (<span className="font-mono font-semibold tabular-nums">
+                                  {etab.montant_paiement_saas.toLocaleString(locale, {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}{' '}
+                                  {etab.devise_paiement_saas}
+                                </span>)
+                              </>
+                            )}
+                            {etab.reference_paiement_saas && (
+                              <>
+                                {' '}
+                                · {t_ui("Réf.")}{' '}
+                                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                  {etab.reference_paiement_saas}
+                                </span>
+                              </>
+                            )}
+                          </span>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1384,8 +1409,16 @@ export const VueAdministrationPlateforme: React.FC = () => {
                               </div>
                             )}
                             {etab.reference_paiement_saas && (
-                              <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                                {t_ui("Réf.")} {etab.reference_paiement_saas}
+                              <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                {etab.moyen_paiement_saas && (
+                                  <LogoMoyenPaiement
+                                    moyen={obtenir_moyen_paiement_saas(etab.moyen_paiement_saas)}
+                                    taille="sm"
+                                  />
+                                )}
+                                <span className="truncate">
+                                  {t_ui("Réf.")} {etab.reference_paiement_saas}
+                                </span>
                               </div>
                             )}
                           </div>

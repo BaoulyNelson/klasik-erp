@@ -20,6 +20,11 @@ import {
   obtenir_definition_forfait,
   TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
 } from '../configuration/forfaits_saas';
+import {
+  calculer_conversion_moyen_paiement,
+  IdentifiantMoyenPaiementSaas,
+  obtenir_moyen_paiement_saas,
+} from '../configuration/paiements_saas';
 import { EST_MODE_DEMO } from '../configuration/mode_demo';
 import { DictionnaireTerminologie, obtenir_terminologie } from '../configuration/terminologie';
 import {
@@ -746,6 +751,7 @@ interface ValeurContexteErp {
   ecran_connexion_ouvert: boolean;
   palette_commandes_ouverte: boolean;
   modale_nouvel_etablissement_ouverte: boolean;
+  modale_don_ouverte: boolean;
   offre_saas_creation_selectionnee: ConfigurationEtablissement['offre_saas'];
   hors_ligne_simule: boolean;
   navigateur_en_ligne: boolean;
@@ -805,12 +811,20 @@ interface ValeurContexteErp {
     id_etablissement: string,
     modifications: Partial<ConfigurationEtablissement>
   ) => boolean;
+  confirmer_paiement_saas: (parametres: {
+    id_etablissement: string;
+    offre_saas: ConfigurationEtablissement['offre_saas'];
+    moyen_paiement_saas: IdentifiantMoyenPaiementSaas;
+    reference_paiement_saas: string;
+    simuler_confirmation?: boolean;
+  }) => Promise<ConfigurationEtablissement | null>;
   basculer_statut_etablissement: (id_etablissement: string) => void;
   creer_etablissement_complet: (
     etablissement: ConfigurationEtablissement,
     nouvelles_unites: UniteAcademique[],
     nouveaux_elements: ElementPedagogique[],
-    compte_fondateur?: SaisieFondateurEtablissement
+    compte_fondateur?: SaisieFondateurEtablissement,
+    options?: { simuler_confirmation?: boolean }
   ) => Promise<boolean>;
   supprimer_etablissement: (id_etablissement: string) => boolean;
   connecter_utilisateur: (id_utilisateur: string, id_etablissement_prefere?: string) => void;
@@ -847,6 +861,7 @@ interface ValeurContexteErp {
     ouverte: boolean,
     offre?: ConfigurationEtablissement['offre_saas']
   ) => void;
+  definir_modale_don_ouverte: (ouverte: boolean) => void;
   definir_offre_saas_creation_selectionnee: (
     offre: ConfigurationEtablissement['offre_saas']
   ) => void;
@@ -1424,6 +1439,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     modale_nouvel_etablissement_ouverte,
     definir_modale_nouvel_etablissement_ouverte_interne,
   ] = useState<boolean>(false);
+  const [modale_don_ouverte, definir_modale_don_ouverte] = useState<boolean>(false);
   const [offre_saas_creation_selectionnee, definir_offre_saas_creation_selectionnee] =
     useState<ConfigurationEtablissement['offre_saas']>('Gratuit');
   const definir_modale_nouvel_etablissement_ouverte = useCallback(
@@ -2330,6 +2346,162 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     ]
   );
 
+  const confirmer_paiement_saas = useCallback(
+    async (parametres: {
+      id_etablissement: string;
+      offre_saas: ConfigurationEtablissement['offre_saas'];
+      moyen_paiement_saas: IdentifiantMoyenPaiementSaas;
+      reference_paiement_saas: string;
+      simuler_confirmation?: boolean;
+    }): Promise<ConfigurationEtablissement | null> => {
+      const est_super = Boolean(utilisateur_actif.est_super_admin_plateforme);
+      if (
+        !est_super &&
+        (!a_permission('parametres:gerer') || parametres.id_etablissement !== etablissement_actif.id)
+      ) {
+        ajouter_toast({
+          titre: t_ui("Action refusée"),
+          description: t_ui("Permission parametres:gerer requise pour confirmer le paiement SaaS."),
+          variante: 'error',
+        });
+        return null;
+      }
+
+      const etab_cible = etat.etablissements.find((e) => e.id === parametres.id_etablissement);
+      if (!etab_cible) return null;
+      if (!est_super && etab_cible.statut === 'SUSPENDU') {
+        ajouter_toast({
+          titre: t_ui("Établissement suspendu"),
+          description: t_ui("Contactez l’opérateur plateforme pour réactiver l’accès."),
+          variante: 'error',
+        });
+        return null;
+      }
+      if (parametres.offre_saas === 'Gratuit') {
+        ajouter_toast({
+          titre: t_ui("Forfait payant requis"),
+          description: t_ui("Sélectionnez Essentiel, Croissance ou Institutionnel."),
+          variante: 'error',
+        });
+        return null;
+      }
+      const ref_propre = parametres.reference_paiement_saas.trim();
+      if (ref_propre.length < 4) {
+        ajouter_toast({
+          titre: t_ui("Référence invalide"),
+          description: t_ui("Indiquez une référence de transaction d’au moins 4 caractères."),
+          variante: 'error',
+        });
+        return null;
+      }
+
+      const moyen = obtenir_moyen_paiement_saas(parametres.moyen_paiement_saas);
+      const def_forfait = obtenir_definition_forfait(
+        parametres.offre_saas,
+        langue_active,
+        etat.configuration_plateforme.tarifs_forfaits_usd,
+        'USD',
+        132
+      );
+      const conversion = calculer_conversion_moyen_paiement(
+        def_forfait.prix_mensuel_usd,
+        moyen,
+        langue_active
+      );
+      const simule = Boolean(parametres.simuler_confirmation);
+
+      if (EST_MODE_BACKEND) {
+        try {
+          const maj = await requete_api<ConfigurationEtablissement>(
+            `/api/etablissements/${encodeURIComponent(parametres.id_etablissement)}/confirmer-paiement-saas/`,
+            {
+              methode: 'POST',
+              corps: {
+                offre_saas: parametres.offre_saas,
+                moyen_paiement_saas: moyen.id,
+                reference_paiement_saas: ref_propre,
+                simuler_confirmation: simule,
+              },
+              id_etablissement: parametres.id_etablissement,
+            }
+          );
+          definir_etat((precedent) => ({
+            ...precedent,
+            etablissements: precedent.etablissements.map((e) =>
+              e.id === parametres.id_etablissement ? { ...e, ...maj } : e
+            ),
+          }));
+          ajouter_toast({
+            titre:
+              maj.statut_abonnement_saas === 'PAYE'
+                ? t_ui("Paiement SaaS confirmé")
+                : t_ui("Confirmation transmise au serveur"),
+            description: `${moyen.nom} · ${conversion.montant_formate} (${ref_propre})`,
+            variante: 'success',
+          });
+          return maj;
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Confirmation de paiement refusée"),
+            description:
+              err instanceof Error
+                ? err.message
+                : t_ui("Impossible d’enregistrer le paiement SaaS sur le serveur."),
+            variante: 'error',
+          });
+          return null;
+        }
+      }
+
+      const maj_locale: ConfigurationEtablissement = {
+        ...etab_cible,
+        offre_saas: parametres.offre_saas,
+        statut_abonnement_saas: simule ? 'PAYE' : 'EN_ATTENTE_PAIEMENT',
+        date_fin_essai_saas: undefined,
+        reference_paiement_saas: ref_propre,
+        moyen_paiement_saas: moyen.id,
+        devise_paiement_saas: moyen.devise,
+        taux_change_paiement_saas: moyen.taux_usd,
+        montant_paiement_saas: conversion.montant_converti,
+        coordonnees_paiement_saas: moyen.coordonnees_resume,
+        date_paiement_saas: new Date().toISOString(),
+      };
+
+      definir_etat((precedent) => ({
+        ...precedent,
+        etablissements: precedent.etablissements.map((e) =>
+          e.id === parametres.id_etablissement ? maj_locale : e
+        ),
+      }));
+      ajouter_entree_audit({
+        id_etablissement: parametres.id_etablissement,
+        nom_acteur: utilisateur_actif.nom_complet,
+        role_acteur: ROLES[id_role_actif].libelle,
+        action: `Confirmation paiement SaaS (${moyen.nom} · ${maj_locale.statut_abonnement_saas})`,
+        cible: `${etab_cible.nom_court} · ${ref_propre}`,
+        categorie: 'FINANCE',
+      });
+      ajouter_toast({
+        titre: simule ? t_ui("Paiement SaaS simulé confirmé") : t_ui("Confirmation de paiement soumise"),
+        description: `${moyen.nom} · ${conversion.montant_formate} (${ref_propre})`,
+        variante: 'success',
+      });
+      return maj_locale;
+    },
+    [
+      utilisateur_actif.est_super_admin_plateforme,
+      utilisateur_actif.nom_complet,
+      a_permission,
+      etablissement_actif.id,
+      etat.etablissements,
+      etat.configuration_plateforme.tarifs_forfaits_usd,
+      langue_active,
+      ajouter_toast,
+      ajouter_entree_audit,
+      id_role_actif,
+    ]
+  );
+
   const basculer_statut_etablissement = useCallback(
     (id_etablissement: string) => {
       if (!utilisateur_actif.est_super_admin_plateforme) {
@@ -2412,7 +2584,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etablissement: ConfigurationEtablissement,
       nouvelles_unites: UniteAcademique[],
       nouveaux_elements: ElementPedagogique[],
-      compte_fondateur?: SaisieFondateurEtablissement
+      compte_fondateur?: SaisieFondateurEtablissement,
+      options?: { simuler_confirmation?: boolean }
     ): Promise<boolean> => {
       if (!etablissement.nom.trim() || etablissement.nom.trim().length < 2) {
         ajouter_toast({
@@ -2451,7 +2624,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (
         etablissement.offre_saas !== 'Gratuit' &&
-        etablissement.statut_abonnement_saas === 'PAYE' &&
+        (etablissement.statut_abonnement_saas === 'PAYE' ||
+          etablissement.statut_abonnement_saas === 'EN_ATTENTE_PAIEMENT') &&
         !(etablissement.reference_paiement_saas ?? '').trim()
       ) {
         ajouter_toast({
@@ -2590,6 +2764,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 mot_de_passe: mot_de_passe_saisi,
               },
               rattacher_compte_courant: est_fondateur_personnalise,
+              simuler_confirmation: Boolean(options?.simuler_confirmation),
             },
             sans_reessai_auth: !est_authentifie,
           });
@@ -13467,6 +13642,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     ecran_connexion_ouvert,
     palette_commandes_ouverte,
     modale_nouvel_etablissement_ouverte,
+    modale_don_ouverte,
     offre_saas_creation_selectionnee,
     hors_ligne_simule,
     navigateur_en_ligne,
@@ -13519,6 +13695,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     file_hors_ligne: file_hors_ligne_etablissement,
     changer_etablissement,
     mettre_a_jour_etablissement,
+    confirmer_paiement_saas,
     basculer_statut_etablissement,
     creer_etablissement_complet,
     supprimer_etablissement,
@@ -13538,6 +13715,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     definir_ecran_connexion_ouvert,
     definir_palette_commandes_ouverte,
     definir_modale_nouvel_etablissement_ouverte,
+    definir_modale_don_ouverte,
     definir_offre_saas_creation_selectionnee,
     definir_hors_ligne_simule,
     obtenir_permissions_role,

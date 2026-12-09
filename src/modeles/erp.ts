@@ -200,6 +200,12 @@ export interface ConfigurationEtablissement {
   statut_abonnement_saas?: 'GRATUIT' | 'ESSAI_14J' | 'PAYE' | 'EN_ATTENTE_PAIEMENT';
   date_fin_essai_saas?: string;
   reference_paiement_saas?: string;
+  moyen_paiement_saas?: string;
+  devise_paiement_saas?: 'HTG' | 'USD' | string;
+  taux_change_paiement_saas?: number | null;
+  montant_paiement_saas?: number | null;
+  coordonnees_paiement_saas?: string;
+  date_paiement_saas?: string | null;
   bloquer_documents_si_impaye: boolean;
   statut?: 'ACTIF' | 'SUSPENDU';
   id_proprietaire?: string;

@@ -24,6 +24,15 @@ import {
   resoudre_statut_abonnement_saas,
 } from '../../configuration/forfaits_saas';
 import {
+  calculer_conversion_moyen_paiement,
+  DonneesRecuPaiementSaas,
+  IdentifiantMoyenPaiementSaas,
+  obtenir_moyen_paiement_saas,
+  telecharger_recu_paiement,
+} from '../../configuration/paiements_saas';
+import { LogoMoyenPaiement } from '../../composants/paiements/LogoMoyenPaiement';
+import { PanneauPaiementSaas } from '../../composants/paiements/PanneauPaiementSaas';
+import {
   INDICATIFS_INTERNATIONAUX,
   obtenir_profil_pays_localise,
   TOUTES_LES_DEVISES,
@@ -42,13 +51,14 @@ import { t_ui, utiliserTraduction } from '../../configuration/internationalisati
 import { EST_MODE_DEMO } from '../../configuration/mode_demo';
 
 export const VueParametres: React.FC = () => {
-  const { locale } = utiliserTraduction();
+  const { langue, locale } = utiliserTraduction();
   const {
     etablissements,
     etablissement_actif,
     devise_active,
     terminologie,
     mettre_a_jour_etablissement,
+    confirmer_paiement_saas,
     supprimer_etablissement,
     promouvoir_annee_academique,
     reinitialiser_donnees_demo,
@@ -634,166 +644,283 @@ export const VueParametres: React.FC = () => {
         </form>
       </Carte>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* Passage d'année académique */}
-        <Carte className="space-y-3">
-          <div className="flex items-center gap-2 text-sm font-bold pb-2 border-b border-slate-100 dark:border-slate-800">
-            <ArrowUpRight className="w-4 h-4 text-slate-400" />
-            <span>{t_ui("Clôture & Passage à l’année suivante")}</span>
-          </div>
-          <p className="text-xs text-slate-500">
-            {t_ui("Promeut en masse les")} {terminologie.apprenant_pluriel.toLowerCase()} {t_ui("ayant atteint le seuil de")}{' '}
-            <strong className="font-mono">
-              {etablissement_actif.note_passage}/{etablissement_actif.echelle_notation}
-            </strong>{' '}
-            {t_ui("vers l’étape suivante.")}
-          </p>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              disabled={!peut_gerer}
-              value={annee_suivante}
-              onChange={(e) => definir_annee_suivante(e.target.value)}
-              className="flex-1 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
-            />
-            <Bouton
-              variante="principal"
-              taille="sm"
-              disabled={!peut_gerer || !annee_suivante.trim()}
-              classe_accent={theme.bouton_principal}
-              onClick={() => definir_confirmation_promotion_ouverte(true)}
-            >
-              {t_ui("Lancer la promotion")}
-            </Bouton>
-          </div>
-        </Carte>
+      {/* Passage d'année académique */}
+      <Carte className="space-y-3">
+        <div className="flex items-center gap-2 text-sm font-bold pb-2 border-b border-slate-100 dark:border-slate-800">
+          <ArrowUpRight className="w-4 h-4 text-slate-400" />
+          <span>{t_ui("Clôture & Passage à l’année suivante")}</span>
+        </div>
+        <p className="text-xs text-slate-500">
+          {t_ui("Promeut en masse les")} {terminologie.apprenant_pluriel.toLowerCase()} {t_ui("ayant atteint le seuil de")}{' '}
+          <strong className="font-mono">
+            {etablissement_actif.note_passage}/{etablissement_actif.echelle_notation}
+          </strong>{' '}
+          {t_ui("vers l’étape suivante.")}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            disabled={!peut_gerer}
+            value={annee_suivante}
+            onChange={(e) => definir_annee_suivante(e.target.value)}
+            className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
+          />
+          <Bouton
+            variante="principal"
+            taille="sm"
+            disabled={!peut_gerer || !annee_suivante.trim()}
+            classe_accent={theme.bouton_principal}
+            onClick={() => definir_confirmation_promotion_ouverte(true)}
+          >
+            {t_ui("Lancer la promotion")}
+          </Bouton>
+        </div>
+      </Carte>
 
-        {/* Abonnement SaaS */}
-        {(() => {
-          const def_forfait = obtenir_definition_forfait(
-            etablissement_actif.offre_saas,
-            undefined,
-            configuration_plateforme.tarifs_forfaits_usd,
-            devise_active,
-            etablissement_actif.taux_change_usd
-          );
-          const statut_saas = resoudre_statut_abonnement_saas(etablissement_actif);
-          const info_statut = formater_statut_abonnement_saas(statut_saas);
-          return (
-            <Carte className="space-y-3">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2 text-sm font-bold">
-                  <Settings2 className="w-4 h-4 text-slate-400" />
-                  <span>{t_ui("Abonnement SaaS")} {configuration_plateforme.nom_plateforme}</span>
-                </div>
+      {/* Abonnement SaaS & Paiement multi-canaux */}
+      {(() => {
+        const def_forfait = obtenir_definition_forfait(
+          etablissement_actif.offre_saas,
+          langue,
+          configuration_plateforme.tarifs_forfaits_usd,
+          devise_active,
+          etablissement_actif.taux_change_usd
+        );
+        const def_forfait_usd = obtenir_definition_forfait(
+          etablissement_actif.offre_saas,
+          langue,
+          configuration_plateforme.tarifs_forfaits_usd,
+          'USD',
+          132
+        );
+        const statut_saas = resoudre_statut_abonnement_saas(etablissement_actif);
+        const info_statut = formater_statut_abonnement_saas(statut_saas, langue);
+        const moyen_enregistre = etablissement_actif.moyen_paiement_saas
+          ? obtenir_moyen_paiement_saas(etablissement_actif.moyen_paiement_saas)
+          : null;
+        const recu_existant: DonneesRecuPaiementSaas | null =
+          etablissement_actif.offre_saas !== 'Gratuit' &&
+          etablissement_actif.reference_paiement_saas
+            ? (() => {
+                const m = moyen_enregistre ?? obtenir_moyen_paiement_saas('MONCASH');
+                const conv = calculer_conversion_moyen_paiement(
+                  def_forfait_usd.prix_mensuel_usd,
+                  m,
+                  langue
+                );
+                return {
+                  type_recu: 'ABONNEMENT',
+                  reference_transaction: etablissement_actif.reference_paiement_saas,
+                  moyen: m,
+                  montant_usd: conv.montant_usd,
+                  montant_converti:
+                    typeof etablissement_actif.montant_paiement_saas === 'number'
+                      ? etablissement_actif.montant_paiement_saas
+                      : conv.montant_converti,
+                  montant_formate: conv.montant_formate,
+                  taux_formate: conv.taux_formate,
+                  coordonnees_utilisees:
+                    etablissement_actif.coordonnees_paiement_saas || m.coordonnees_resume,
+                  libelle_objet: `${t_ui('Forfait')} ${t_ui(etablissement_actif.offre_saas)}`,
+                  payeur_nom: etablissement_actif.nom,
+                  payeur_detail: `${etablissement_actif.code} · ${etablissement_actif.ville}`,
+                  statut_libelle: info_statut.libelle,
+                  date_iso:
+                    etablissement_actif.date_paiement_saas || new Date().toISOString(),
+                  nom_plateforme: configuration_plateforme.nom_plateforme,
+                };
+              })()
+            : null;
+
+        return (
+          <Carte className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Settings2 className="w-4 h-4 text-slate-400" />
+                <span>
+                  {t_ui("Abonnement SaaS")} {configuration_plateforme.nom_plateforme}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${info_statut.classe_badge}`}
+                  className={`text-[11px] font-semibold px-2.5 py-0.5 rounded border ${info_statut.classe_badge}`}
                 >
                   {info_statut.libelle}
                 </span>
-              </div>
-              <div className="text-xs space-y-2">
-                <div className="flex justify-between items-center gap-2">
-                  <span className="text-slate-500">{t_ui("Formule active")}</span>
-                  <select
-                    value={etablissement_actif.offre_saas}
-                    disabled={!peut_gerer}
-                    onChange={(e) => {
-                      const nouvelle_offre = e.target
-                        .value as ConfigurationEtablissement['offre_saas'];
-                      mettre_a_jour_etablissement(etablissement_actif.id, {
-                        offre_saas: nouvelle_offre,
-                        statut_abonnement_saas:
-                          nouvelle_offre === 'Gratuit' ? 'GRATUIT' : 'ESSAI_14J',
-                        date_fin_essai_saas:
-                          nouvelle_offre === 'Gratuit'
-                            ? undefined
-                            : new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-                      });
-                    }}
-                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold text-xs disabled:opacity-60"
+                {recu_existant && (
+                  <Bouton
+                    variante="secondaire"
+                    taille="sm"
+                    onClick={() => telecharger_recu_paiement(recu_existant)}
                   >
-                    {obtenir_catalogue_forfaits_localise(
-                      undefined,
-                      configuration_plateforme.tarifs_forfaits_usd,
-                      devise_active,
-                      etablissement_actif.taux_change_usd
-                    ).map((f) => (
-                      <option key={f.nom} value={f.nom}>
-                        {t_ui(f.nom)} ({f.libelle_prix}{t_ui("/mois)")}
-                      </option>
-                    ))}
-                  </select>
+                    <span>{t_ui("Télécharger le reçu")}</span>
+                  </Bouton>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60">
+                <div className="text-[11px] text-slate-500 mb-1">{t_ui("Formule active")}</div>
+                <select
+                  value={etablissement_actif.offre_saas}
+                  disabled={!peut_gerer}
+                  onChange={(e) => {
+                    const nouvelle_offre = e.target
+                      .value as ConfigurationEtablissement['offre_saas'];
+                    mettre_a_jour_etablissement(etablissement_actif.id, {
+                      offre_saas: nouvelle_offre,
+                      statut_abonnement_saas:
+                        nouvelle_offre === 'Gratuit' ? 'GRATUIT' : 'ESSAI_14J',
+                      date_fin_essai_saas:
+                        nouvelle_offre === 'Gratuit'
+                          ? undefined
+                          : new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                    });
+                  }}
+                  className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold text-xs disabled:opacity-60"
+                >
+                  {obtenir_catalogue_forfaits_localise(
+                    langue,
+                    configuration_plateforme.tarifs_forfaits_usd,
+                    devise_active,
+                    etablissement_actif.taux_change_usd
+                  ).map((f) => (
+                    <option key={f.nom} value={f.nom}>
+                      {t_ui(f.nom)} ({f.libelle_prix}{t_ui("/mois)")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60">
+                <div className="text-[11px] text-slate-500">
+                  {t_ui("Quota")} {terminologie.apprenant_pluriel.toLowerCase()}
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">
-                    {t_ui("Quota")} {terminologie.apprenant_pluriel.toLowerCase()}
-                  </span>
-                  <span className="font-mono">
-                    {apprenants_etablissement.length} /{' '}
-                    {def_forfait.quota_apprenants !== null
-                      ? def_forfait.quota_apprenants.toLocaleString(locale)
-                      : t_ui("Illimité")}
-                  </span>
+                <div className="font-mono font-bold text-sm mt-1 tabular-nums">
+                  {apprenants_etablissement.length} /{' '}
+                  {def_forfait.quota_apprenants !== null
+                    ? def_forfait.quota_apprenants.toLocaleString(locale)
+                    : t_ui("Illimité")}
                 </div>
-                {etablissement_actif.date_fin_essai_saas && statut_saas === 'ESSAI_14J' && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t_ui("Fin de la période d’essai")}</span>
-                    <span className="font-mono text-amber-600 dark:text-amber-400">
-                      {etablissement_actif.date_fin_essai_saas}
-                    </span>
+              </div>
+
+              <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60">
+                <div className="text-[11px] text-slate-500">{t_ui("Tarif de référence (USD)")}</div>
+                <div className="font-mono font-bold text-sm mt-1 tabular-nums">
+                  {def_forfait_usd.prix_mensuel_usd.toFixed(2)} USD{t_ui("/mois")}
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60">
+                <div className="text-[11px] text-slate-500">
+                  {statut_saas === 'ESSAI_14J' && etablissement_actif.date_fin_essai_saas
+                    ? t_ui("Fin de la période d’essai")
+                    : t_ui("Isolation multi-établissements")}
+                </div>
+                <div className="font-mono font-semibold text-xs mt-1 truncate">
+                  {statut_saas === 'ESSAI_14J' && etablissement_actif.date_fin_essai_saas
+                    ? etablissement_actif.date_fin_essai_saas
+                    : etablissement_actif.id}
+                </div>
+              </div>
+            </div>
+
+            {moyen_enregistre && etablissement_actif.reference_paiement_saas && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <LogoMoyenPaiement moyen={moyen_enregistre} taille="md" />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      {moyen_enregistre.nom} · {t_ui("Réf.")}{' '}
+                      <span className="font-mono">{etablissement_actif.reference_paiement_saas}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {etablissement_actif.taux_change_paiement_saas
+                        ? `1 USD = ${etablissement_actif.taux_change_paiement_saas.toLocaleString(locale, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })} ${etablissement_actif.devise_paiement_saas || moyen_enregistre.devise}`
+                        : ''}{' '}
+                      · {etablissement_actif.coordonnees_paiement_saas || moyen_enregistre.coordonnees_resume}
+                    </div>
+                  </div>
+                </div>
+                {typeof etablissement_actif.montant_paiement_saas === 'number' && (
+                  <div className="font-mono font-bold text-sm text-indigo-600 dark:text-indigo-400 tabular-nums">
+                    {etablissement_actif.montant_paiement_saas.toLocaleString(locale, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}{' '}
+                    {etablissement_actif.devise_paiement_saas || moyen_enregistre.devise}
                   </div>
                 )}
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t_ui("Isolation multi-établissements")}</span>
-                  <span className="font-mono text-emerald-600">
-                    {t_ui("id_etablissement =")} {etablissement_actif.id}
-                  </span>
-                </div>
               </div>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {peut_gerer && statut_saas !== 'GRATUIT' && statut_saas !== 'PAYE' && (
-                  <>
-                    <Bouton
-                      variante="principal"
-                      taille="sm"
-                      classe_accent={theme.bouton_principal}
-                      onClick={() =>
-                        mettre_a_jour_etablissement(etablissement_actif.id, {
-                          statut_abonnement_saas: 'EN_ATTENTE_PAIEMENT',
-                          reference_paiement_saas: `REG-${Date.now().toString().slice(-6)}`,
-                        })
-                      }
-                    >
-                      {t_ui("Soumettre le règlement pour validation (")}{def_forfait.libelle_prix}{t_ui("/mois)")}
-                    </Bouton>
-                    <Bouton
-                      variante="secondaire"
-                      taille="sm"
-                      onClick={() =>
-                        mettre_a_jour_etablissement(etablissement_actif.id, {
-                          offre_saas: 'Gratuit',
-                          statut_abonnement_saas: 'GRATUIT',
-                          date_fin_essai_saas: undefined,
-                        })
-                      }
-                    >
-                      {t_ui("Passer au Gratuit (0 $)")}
-                    </Bouton>
-                  </>
-                )}
+            )}
+
+            {etablissement_actif.offre_saas !== 'Gratuit' && (
+              <PanneauPaiementSaas
+                type_operation_recu="ABONNEMENT"
+                titre_objet={`${t_ui("Forfait")} ${t_ui(etablissement_actif.offre_saas)}`}
+                montant_usd={def_forfait_usd.prix_mensuel_usd}
+                payeur_nom={etablissement_actif.nom}
+                payeur_detail={`${etablissement_actif.code} · ${etablissement_actif.ville}`}
+                nom_plateforme={configuration_plateforme.nom_plateforme}
+                id_moyen_initial={
+                  (etablissement_actif.moyen_paiement_saas as IdentifiantMoyenPaiementSaas) ||
+                  'MONCASH'
+                }
+                reference_initiale={etablissement_actif.reference_paiement_saas || ''}
+                recu_initial={recu_existant}
+                desactive={!peut_gerer}
+                sur_confirmer={async ({ moyen, reference, simuler_confirmation, recu }) => {
+                  const maj = await confirmer_paiement_saas({
+                    id_etablissement: etablissement_actif.id,
+                    offre_saas: etablissement_actif.offre_saas,
+                    moyen_paiement_saas: moyen.id,
+                    reference_paiement_saas: reference,
+                    simuler_confirmation,
+                  });
+                  if (!maj) return false;
+                  const statut_maj = resoudre_statut_abonnement_saas(maj);
+                  return {
+                    ...recu,
+                    statut_libelle: formater_statut_abonnement_saas(statut_maj, langue).libelle,
+                    date_iso: maj.date_paiement_saas || recu.date_iso,
+                  };
+                }}
+              />
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              {peut_gerer && statut_saas !== 'GRATUIT' ? (
                 <Bouton
                   variante="secondaire"
                   taille="sm"
-                  onClick={() => definir_route_active('terminologie')}
+                  onClick={() =>
+                    mettre_a_jour_etablissement(etablissement_actif.id, {
+                      offre_saas: 'Gratuit',
+                      statut_abonnement_saas: 'GRATUIT',
+                      date_fin_essai_saas: undefined,
+                    })
+                  }
                 >
-                  {t_ui("Paramètres généraux & Barèmes →")}
+                  {t_ui("Passer au Gratuit (0 $)")}
                 </Bouton>
-              </div>
-            </Carte>
-          );
-        })()}
-      </div>
+              ) : (
+                <span />
+              )}
+              <Bouton
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_route_active('terminologie')}
+              >
+                {t_ui("Paramètres généraux & Barèmes →")}
+              </Bouton>
+            </div>
+          </Carte>
+        );
+      })()}
 
       {/* Services complémentaires activables */}
       <Carte className="space-y-3">

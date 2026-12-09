@@ -105,6 +105,12 @@ class Etablissement(models.Model):
     statut_abonnement_saas = models.CharField(max_length=32, choices=STATUTS_SAAS, default="GRATUIT")
     date_fin_essai_saas = models.DateField(null=True, blank=True)
     reference_paiement_saas = models.CharField(max_length=120, blank=True, default="")
+    moyen_paiement_saas = models.CharField(max_length=32, blank=True, default="")
+    devise_paiement_saas = models.CharField(max_length=8, blank=True, default="")
+    taux_change_paiement_saas = models.FloatField(null=True, blank=True)
+    montant_paiement_saas = models.FloatField(null=True, blank=True)
+    coordonnees_paiement_saas = models.CharField(max_length=255, blank=True, default="")
+    date_paiement_saas = models.DateTimeField(null=True, blank=True)
     bloquer_documents_si_impaye = models.BooleanField(default=True)
     statut = models.CharField(max_length=16, choices=STATUTS_ETABLISSEMENT, default="ACTIF")
     proprietaire = models.ForeignKey(

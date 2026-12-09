@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Globe,
   GraduationCap,
+  Heart,
   Home,
   Laptop,
   Layers,
@@ -138,6 +139,7 @@ export const PageAccueil: React.FC = () => {
     definir_langue_active,
     definir_ecran_connexion_ouvert,
     definir_modale_nouvel_etablissement_ouverte,
+    definir_modale_don_ouverte,
     connecter_utilisateur,
     definir_route_active,
   } = utiliserErp();
@@ -955,17 +957,28 @@ export const PageAccueil: React.FC = () => {
 
         {/* Tarifs SaaS */}
         <section id="tarifs" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16">
-          <div className="mb-8">
-            <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100">
-              {textes.section_tarifs_titre}
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              {textes.section_tarifs_sous_titre} {t_ui("Régions préconfigurées :")}{' '}
-              {TOUS_LES_PAYS.filter((c) => c !== 'INTL')
-                .map((c) => obtenir_nom_pays_localise(c, langue_active))
-                .join(', ')}{' '}
-              {t_ui("+ Autre pays (Monde).")}
-            </p>
+          <div className="mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100">
+                {textes.section_tarifs_titre}
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                {textes.section_tarifs_sous_titre} {t_ui("Régions préconfigurées :")}{' '}
+                {TOUS_LES_PAYS.filter((c) => c !== 'INTL')
+                  .map((c) => obtenir_nom_pays_localise(c, langue_active))
+                  .join(', ')}{' '}
+                {t_ui("+ Autre pays (Monde).")}
+              </p>
+            </div>
+            <Bouton
+              variante="secondaire"
+              taille="sm"
+              onClick={() => definir_modale_don_ouverte(true)}
+              className="shrink-0 whitespace-nowrap"
+            >
+              <Heart className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+              <span>{t_ui("Soutenir / Faire un don")}</span>
+            </Bouton>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
@@ -1223,6 +1236,16 @@ export const PageAccueil: React.FC = () => {
                     <span>{t_ui(configuration_plateforme.horaires_support)}</span>
                   </li>
                 )}
+                <li className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => definir_modale_don_ouverte(true)}
+                    className="inline-flex items-center gap-2 text-rose-300 hover:text-rose-200 font-semibold transition-colors cursor-pointer text-left"
+                  >
+                    <Heart className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span>{t_ui("Soutenir la plateforme / Faire un don")}</span>
+                  </button>
+                </li>
               </ul>
 
               <div className="pt-2 border-t border-slate-800/80 text-[11px] text-slate-400 tabular-nums">

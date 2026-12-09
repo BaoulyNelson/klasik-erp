@@ -118,6 +118,12 @@ class EtablissementSerializer(serializers.ModelSerializer):
             "statut_abonnement_saas",
             "date_fin_essai_saas",
             "reference_paiement_saas",
+            "moyen_paiement_saas",
+            "devise_paiement_saas",
+            "taux_change_paiement_saas",
+            "montant_paiement_saas",
+            "coordonnees_paiement_saas",
+            "date_paiement_saas",
             "bloquer_documents_si_impaye",
             "statut",
             "comptes_bancaires",
@@ -170,6 +176,11 @@ class EtablissementParametresTenantSerializer(EtablissementSerializer):
             "statut",
             "statut_abonnement_saas",
             "date_fin_essai_saas",
+            "devise_paiement_saas",
+            "taux_change_paiement_saas",
+            "montant_paiement_saas",
+            "coordonnees_paiement_saas",
+            "date_paiement_saas",
         ]
 
 

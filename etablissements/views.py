@@ -3,6 +3,7 @@ import secrets
 import time
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -26,7 +27,16 @@ from comptes.serializers import (
     UtilisateurSerializer,
 )
 from comptes.views import _attacher_cookies_jwt
-from etablissements.models import CompteBancaire, ConfigurationPlateforme, Etablissement
+from etablissements.models import (
+    CompteBancaire,
+    ConfigurationPlateforme,
+    Etablissement,
+    tarifs_forfaits_saas_defaut,
+)
+from etablissements.paiements_saas import (
+    calculer_montant_paiement_saas,
+    resoudre_moyen_paiement_saas,
+)
 from etablissements.serializers import (
     CompteBancaireSerializer,
     ConfigurationPlateformeSerializer,
@@ -244,6 +254,19 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
         if ref_paiement and str(ref_paiement).strip():
             # La confirmation réelle PAYE reste exclusivement validée par la console Super-Admin Plateforme
             extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
+            code_moyen = serializer.validated_data.get("moyen_paiement_saas") or etab.moyen_paiement_saas
+            moyen = resoudre_moyen_paiement_saas(code_moyen)
+            if moyen:
+                config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
+                tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
+                offre_cible = nouvelle_offre or etab.offre_saas
+                prix_usd = float(
+                    (tarifs.get(offre_cible) or tarifs_forfaits_saas_defaut().get(offre_cible) or {}).get(
+                        "prix_mensuel_usd", 0
+                    )
+                )
+                extra_updates.update(calculer_montant_paiement_saas(prix_usd, moyen["id"]))
+                extra_updates["date_paiement_saas"] = timezone.now()
 
         serializer.save(**extra_updates)
 
@@ -279,6 +302,82 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             action="Mise à jour paramètres établissement",
             cible=etab.nom_court,
             categorie="CONFIG",
+        )
+        return Response(EtablissementSerializer(etab).data)
+
+    @action(detail=True, methods=["post"], url_path="confirmer-paiement-saas")
+    @transaction.atomic
+    def confirmer_paiement_saas(self, request, *args, **kwargs):
+        etab: Etablissement = self.get_object()
+        if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
+            raise PermissionDenied("Permission parametres:gerer requise.")
+        est_super = bool(getattr(request.user, "est_super_admin_plateforme", False))
+        if etab.statut == "SUSPENDU" and not est_super:
+            raise PermissionDenied("Cet établissement est actuellement suspendu.")
+
+        offre = str(request.data.get("offre_saas") or etab.offre_saas).strip()
+        if offre not in {"Essentiel", "Croissance", "Institutionnel"}:
+            raise ValidationError(
+                {"offre_saas": "Sélectionnez un forfait payant valide (Essentiel, Croissance ou Institutionnel)."}
+            )
+
+        code_moyen = str(request.data.get("moyen_paiement_saas") or "").strip()
+        moyen = resoudre_moyen_paiement_saas(code_moyen)
+        if not moyen:
+            raise ValidationError({"moyen_paiement_saas": "Moyen de paiement SaaS invalide."})
+
+        reference = str(request.data.get("reference_paiement_saas") or "").strip()
+        if len(reference) < 4:
+            raise ValidationError(
+                {"reference_paiement_saas": "Une référence de transaction valide (min. 4 caractères) est requise."}
+            )
+
+        simuler_confirmation = bool(request.data.get("simuler_confirmation", False))
+        if simuler_confirmation and not (settings.DEBUG or est_super):
+            raise PermissionDenied(
+                "La confirmation simulée est réservée à l'environnement de développement ou de test."
+            )
+
+        config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
+        tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
+        prix_usd = float(
+            (tarifs.get(offre) or tarifs_forfaits_saas_defaut().get(offre) or {}).get("prix_mensuel_usd", 0)
+        )
+        calcul = calculer_montant_paiement_saas(prix_usd, moyen["id"])
+
+        etab.offre_saas = offre
+        etab.reference_paiement_saas = reference[:120]
+        etab.moyen_paiement_saas = calcul["moyen_paiement_saas"]
+        etab.devise_paiement_saas = calcul["devise_paiement_saas"]
+        etab.taux_change_paiement_saas = calcul["taux_change_paiement_saas"]
+        etab.montant_paiement_saas = calcul["montant_paiement_saas"]
+        etab.coordonnees_paiement_saas = calcul["coordonnees_paiement_saas"]
+        etab.date_paiement_saas = timezone.now()
+        etab.date_fin_essai_saas = None
+        etab.statut_abonnement_saas = "PAYE" if simuler_confirmation else "EN_ATTENTE_PAIEMENT"
+        etab.save(
+            update_fields=[
+                "offre_saas",
+                "reference_paiement_saas",
+                "moyen_paiement_saas",
+                "devise_paiement_saas",
+                "taux_change_paiement_saas",
+                "montant_paiement_saas",
+                "coordonnees_paiement_saas",
+                "date_paiement_saas",
+                "date_fin_essai_saas",
+                "statut_abonnement_saas",
+                "modifie_le",
+            ]
+        )
+
+        enregistrer_audit(
+            etablissement_id=etab.id,
+            utilisateur=request.user,
+            role="parametres:gerer",
+            action=f"Confirmation paiement SaaS ({moyen['nom']} · {etab.statut_abonnement_saas})",
+            cible=f"{etab.nom_court} · {etab.reference_paiement_saas}",
+            categorie="FINANCE",
         )
         return Response(EtablissementSerializer(etab).data)
 
@@ -329,20 +428,62 @@ def creer_etablissement_complet_vue(request):
     unites_initiales = request.data.get("unites") or []
     elements_initiaux = request.data.get("elements") or []
     rattacher_compte_courant = bool(request.data.get("rattacher_compte_courant", False))
+    simuler_confirmation = bool(request.data.get("simuler_confirmation", False))
 
     etab_id = f"etb-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
     offre = str(donnees_etab.get("offre_saas") or "Gratuit")
     if offre not in {"Gratuit", "Essentiel", "Croissance", "Institutionnel"}:
         offre = "Gratuit"
 
+    statut_abo_initial = "GRATUIT" if offre == "Gratuit" else "ESSAI_14J"
+    date_fin_essai = None if offre == "Gratuit" else (timezone.localdate() + timedelta(days=14)).isoformat()
+    reference_paiement = ""
+    champs_paiement_saas: dict = {
+        "moyen_paiement_saas": "",
+        "devise_paiement_saas": "",
+        "taux_change_paiement_saas": None,
+        "montant_paiement_saas": None,
+        "coordonnees_paiement_saas": "",
+        "date_paiement_saas": None,
+    }
+
+    code_moyen_saisi = str(donnees_etab.get("moyen_paiement_saas") or "").strip()
+    ref_paiement_saisie = str(donnees_etab.get("reference_paiement_saas") or "").strip()
+
+    if offre != "Gratuit" and (code_moyen_saisi or ref_paiement_saisie):
+        moyen = resoudre_moyen_paiement_saas(code_moyen_saisi)
+        if not moyen:
+            raise ValidationError({"etablissement": {"moyen_paiement_saas": "Moyen de paiement SaaS invalide."}})
+        if len(ref_paiement_saisie) < 4:
+            raise ValidationError(
+                {"etablissement": {"reference_paiement_saas": "Une référence de transaction valide (min. 4 caractères) est requise."}}
+            )
+        if simuler_confirmation and not (settings.DEBUG or est_super):
+            raise PermissionDenied(
+                "La confirmation simulée est réservée à l'environnement de développement ou de test."
+            )
+        tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
+        prix_usd = float(
+            (tarifs.get(offre) or tarifs_forfaits_saas_defaut().get(offre) or {}).get("prix_mensuel_usd", 0)
+        )
+        calcul = calculer_montant_paiement_saas(prix_usd, moyen["id"])
+        champs_paiement_saas = {
+            **calcul,
+            "date_paiement_saas": timezone.now().isoformat(),
+        }
+        reference_paiement = ref_paiement_saisie[:120]
+        date_fin_essai = None
+        statut_abo_initial = "PAYE" if simuler_confirmation else "EN_ATTENTE_PAIEMENT"
+
     donnees_etab_norm = {
         **donnees_etab,
         "id": etab_id,
         "statut": "ACTIF",
         "offre_saas": offre,
-        "statut_abonnement_saas": "GRATUIT" if offre == "Gratuit" else "ESSAI_14J",
-        "date_fin_essai_saas": None if offre == "Gratuit" else (timezone.localdate() + timedelta(days=14)).isoformat(),
-        "reference_paiement_saas": "",
+        "statut_abonnement_saas": statut_abo_initial,
+        "date_fin_essai_saas": date_fin_essai,
+        "reference_paiement_saas": reference_paiement,
+        **champs_paiement_saas,
     }
 
     serializer_etab = EtablissementSerializer(data=donnees_etab_norm)
