@@ -1206,3 +1206,63 @@ class TestsSecuriteEtIsolationApi(TestCase):
             self.assertEqual(float(etab_data["montant_paiement_saas"]), 79.0)
             self.assertEqual(etab_data["statut_abonnement_saas"], "PAYE")
 
+    def test_assistant_discuter_validation_et_isolation_multi_tenant(self):
+        import os
+        from unittest.mock import patch
+
+        # 1. Mode invalide -> 400
+        resp_mode = self.client.post(
+            "/api/assistant/discuter/",
+            {"mode": "inconnu", "messages": [{"role": "user", "texte": "Bonjour"}]},
+            format="json",
+        )
+        self.assertEqual(resp_mode.status_code, 400)
+
+        # 2. Messages vides -> 400
+        resp_vide = self.client.post(
+            "/api/assistant/discuter/",
+            {"mode": "global", "messages": []},
+            format="json",
+        )
+        self.assertEqual(resp_vide.status_code, 400)
+
+        # 3. Mode etablissement sans authentification -> 401
+        self.client.force_authenticate(user=None)
+        resp_anon = self.client.post(
+            "/api/assistant/discuter/",
+            {
+                "mode": "etablissement",
+                "messages": [{"role": "user", "texte": "Combien d'élèves ?"}],
+                "contexte": {"etablissement": {"id": self.etab.id}},
+            },
+            format="json",
+        )
+        self.assertEqual(resp_anon.status_code, 401)
+
+        # 4. Utilisateur de l'établissement A demandant l'assistant de l'établissement B -> 403
+        self.client.force_authenticate(user=self.directeur_a)
+        resp_cross = self.client.post(
+            "/api/assistant/discuter/",
+            {
+                "mode": "etablissement",
+                "messages": [{"role": "user", "texte": "Données internes"}],
+                "contexte": {"etablissement": {"id": self.etab_b.id}},
+            },
+            format="json",
+        )
+        self.assertEqual(resp_cross.status_code, 403)
+
+        # 5. Sans GEMINI_API_KEY, l'endpoint renvoie 503 explicite (pas de fausse réponse simulée)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            resp_sans_cle = self.client.post(
+                "/api/assistant/discuter/",
+                {
+                    "mode": "etablissement",
+                    "messages": [{"role": "user", "texte": "Résumé de mon école"}],
+                    "contexte": {"etablissement": {"id": self.etab.id}},
+                },
+                format="json",
+            )
+            self.assertEqual(resp_sans_cle.status_code, 503)
+
+

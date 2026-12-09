@@ -14,6 +14,7 @@ import { ModaleNouvelEtablissement } from './composants/mise_en_page/ModaleNouve
 import { NavigationMobileBasse } from './composants/mise_en_page/NavigationMobileBasse';
 import { PaletteCommandes } from './composants/mise_en_page/PaletteCommandes';
 import { ModaleDon } from './composants/paiements/ModaleDon';
+import { AssistantEtablissement } from './composants/assistant/AssistantEtablissement';
 import { resoudre_statut_abonnement_saas } from './configuration/forfaits_saas';
 import { DICTIONNAIRE_I18N, t_ui, utiliserTraduction } from './configuration/internationalisation';
 import { obtenir_libelle_role_etablissement, PERMISSIONS_PAR_ROUTE } from './configuration/roles_permissions';
@@ -425,6 +426,9 @@ const CoquilleEspaceTravail: React.FC = () => {
 
       <NavigationMobileBasse />
       <PaletteCommandes />
+      {!administrateur_sans_etablissement &&
+        etablissements_accessibles.length > 0 &&
+        etablissement_actif.id !== '__aucun__' && <AssistantEtablissement />}
 
       <ModaleConfirmationAction
         ouverte={confirmation_deconnexion_ouverte}

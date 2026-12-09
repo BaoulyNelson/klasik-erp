@@ -49,6 +49,7 @@ import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { Bouton } from '../interface/Bouton';
 import { LogoPlateforme } from '../interface/LogoPlateforme';
 import { ModaleConfirmationAction } from '../interface/ModaleConfirmationAction';
+import { AssistantGlobalAccueil } from '../assistant/AssistantGlobalAccueil';
 
 const DONNEES_APERCU_MOBILE: Record<
   TypeEtablissement,
@@ -1306,6 +1307,8 @@ export const PageAccueil: React.FC = () => {
         libelle_confirmation={t_ui("Oui, me déconnecter")}
         libelle_annulation={t_ui("Rester connecté")}
       />
+
+      <AssistantGlobalAccueil />
     </div>
   );
 };
