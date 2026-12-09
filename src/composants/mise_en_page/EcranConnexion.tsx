@@ -16,6 +16,7 @@ import {
   OPTIONS_LANGUES, t_ui, utiliserTraduction,
 } from '../../configuration/internationalisation';
 import { obtenir_role_localise } from '../../configuration/roles_permissions';
+import { EST_MODE_DEMO } from '../../configuration/mode_demo';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { Bouton } from '../interface/Bouton';
@@ -173,9 +174,14 @@ export const EcranConnexion: React.FC = () => {
 
   const txt = TEXTES_CONNEXION[langue_active] ?? TEXTES_CONNEXION.fr;
 
-  const [courriel_saisi, definir_courriel_saisi] = useState('superadmin@klasik-erp.org');
-  const [mot_de_passe_saisi, definir_mot_de_passe_saisi] = useState('Demo2026!');
+  const [courriel_saisi, definir_courriel_saisi] = useState(
+    EST_MODE_DEMO ? 'superadmin@klasik-erp.org' : ''
+  );
+  const [mot_de_passe_saisi, definir_mot_de_passe_saisi] = useState(
+    EST_MODE_DEMO ? 'Demo2026!' : ''
+  );
   const [message_erreur, definir_message_erreur] = useState<string | null>(null);
+  const [chargement_connexion, definir_chargement_connexion] = useState(false);
   const [chargement_google, definir_chargement_google] = useState(false);
 
   // Parcours Mot de passe oublié (OTP)
@@ -199,14 +205,21 @@ export const EcranConnexion: React.FC = () => {
     (utilisateur) => utilisateur.id !== super_utilisateur?.id
   );
 
-  const gerer_connexion_manuelle = (evenement: React.FormEvent) => {
+  const gerer_connexion_manuelle = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
-    const resultat = authentifier_par_identifiants(courriel_saisi, mot_de_passe_saisi);
-    if (!resultat.ok) {
-      definir_message_erreur(resultat.erreur ?? 'Identifiants incorrects.');
-      return;
-    }
+    if (chargement_connexion) return;
     definir_message_erreur(null);
+    definir_chargement_connexion(true);
+    try {
+      const resultat = await authentifier_par_identifiants(courriel_saisi, mot_de_passe_saisi);
+      if (!resultat.ok) {
+        definir_message_erreur(resultat.erreur ?? 'Identifiants incorrects.');
+        return;
+      }
+      definir_message_erreur(null);
+    } finally {
+      definir_chargement_connexion(false);
+    }
   };
 
   const gerer_connexion_google = async () => {
@@ -333,9 +346,15 @@ export const EcranConnexion: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div
+          className={
+            EST_MODE_DEMO
+              ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+              : 'max-w-lg mx-auto space-y-4'
+          }
+        >
           {/* Formulaire de connexion classique + création SaaS */}
-          <div className="lg:col-span-4 space-y-4">
+          <div className={EST_MODE_DEMO ? 'lg:col-span-4 space-y-4' : 'space-y-4'}>
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
               {mode_reinitialisation === 'aucun' ? (
                 <>
@@ -362,7 +381,7 @@ export const EcranConnexion: React.FC = () => {
                           value={courriel_saisi}
                           onChange={(evenement) => definir_courriel_saisi(evenement.target.value)}
                           className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                          placeholder="superadmin@klasik-erp.org"
+                          placeholder={EST_MODE_DEMO ? 'superadmin@klasik-erp.org' : 'nom@etablissement.org'}
                         />
                       </div>
                     </div>
@@ -400,8 +419,8 @@ export const EcranConnexion: React.FC = () => {
                       </p>
                     )}
 
-                    <Bouton type="submit" variante="principal" className="w-full">
-                      <span>{txt.se_connecter}</span>
+                    <Bouton type="submit" variante="principal" className="w-full" disabled={chargement_connexion}>
+                      <span>{chargement_connexion ? t_ui("Connexion...") : txt.se_connecter}</span>
                       <ArrowRight className="w-4 h-4" />
                     </Bouton>
                   </form>
@@ -441,18 +460,20 @@ export const EcranConnexion: React.FC = () => {
                     </span>
                   </button>
 
-                  <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1">
-                    <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>{txt.mdp_demo}</span>
-                      <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                        {t_ui("Demo2026!")}
-                      </code>
+                  {EST_MODE_DEMO && (
+                    <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1">
+                      <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{txt.mdp_demo}</span>
+                        <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+                          {t_ui("Demo2026!")}
+                        </code>
+                      </div>
+                      <p>
+                        {txt.id_super} <code className="font-mono">{t_ui("superuser")}</code>
+                      </p>
                     </div>
-                    <p>
-                      {txt.id_super} <code className="font-mono">{t_ui("superuser")}</code>
-                    </p>
-                  </div>
+                  )}
                 </>
               ) : mode_reinitialisation === 'demande' ? (
                 <>
@@ -521,7 +542,7 @@ export const EcranConnexion: React.FC = () => {
                     <span className="font-mono font-semibold">{cible_masquee_reinit}</span> {t_ui("(valide 15 min).")}
                   </p>
 
-                  {otp_demo_reinit && (
+                  {EST_MODE_DEMO && otp_demo_reinit && (
                     <div className="mt-3 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/30 text-xs flex items-center justify-between gap-2">
                       <span className="text-indigo-800 dark:text-indigo-300">
                         {t_ui("Code OTP (aperçu local sans SMTP) :")}
@@ -641,7 +662,8 @@ export const EcranConnexion: React.FC = () => {
             )}
           </div>
 
-          {/* Grille des comptes de test par rôle */}
+          {/* Grille des comptes de test par rôle (mode démonstration uniquement) */}
+          {EST_MODE_DEMO && (
           <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
@@ -731,6 +753,7 @@ export const EcranConnexion: React.FC = () => {
               ))}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

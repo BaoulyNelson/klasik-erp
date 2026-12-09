@@ -40,6 +40,7 @@ import {
   TOUTES_LES_DEVISES,
   TOUS_LES_PAYS,
 } from '../../configuration/regions_devises';
+import { EST_MODE_DEMO } from '../../configuration/mode_demo';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { TypeEtablissement } from '../../modeles/erp';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
@@ -153,6 +154,10 @@ export const PageAccueil: React.FC = () => {
     id_etablissement?: string,
     route?: 'tableau_de_bord' | 'plateforme'
   ) => {
+    if (!EST_MODE_DEMO) {
+      definir_ecran_connexion_ouvert(true);
+      return;
+    }
     connecter_utilisateur(id_utilisateur, id_etablissement);
     if (route) definir_route_active(route);
   };
@@ -338,14 +343,16 @@ export const PageAccueil: React.FC = () => {
                     <span>{textes.hero_cta_connexion}</span>
                   </Bouton>
 
-                  <Bouton
-                    variante="fantome"
-                    taille="lg"
-                    onClick={() => lancer_demo('usr-super', undefined, 'plateforme')}
-                  >
-                    <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>{textes.hero_cta_superadmin}</span>
-                  </Bouton>
+                  {EST_MODE_DEMO && (
+                    <Bouton
+                      variante="fantome"
+                      taille="lg"
+                      onClick={() => lancer_demo('usr-super', undefined, 'plateforme')}
+                    >
+                      <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>{textes.hero_cta_superadmin}</span>
+                    </Bouton>
+                  )}
                 </div>
 
                 <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">

@@ -109,20 +109,18 @@ export const VueEmploisDuTemps: React.FC = () => {
   const peut_gerer = a_permission('emplois_du_temps:gerer') && id_role_actif !== 'SUPER_ADMIN';
 
   const unite_personnelle = useMemo(() => {
+    const ids_lies = utilisateur_actif.ids_apprenants_lies ?? [];
+    const courriel = utilisateur_actif.courriel.trim().toLowerCase();
     if (id_role_actif === 'APPRENANT') {
-      const apprenant =
-        apprenants_etablissement.find(
-          (a) =>
-            utilisateur_actif.ids_apprenants_lies?.includes(a.id) ||
-            (a.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase()
-        ) ?? apprenants_etablissement[0];
+      const apprenant = apprenants_etablissement.find(
+        (a) =>
+          ids_lies.includes(a.id) ||
+          (Boolean(courriel) && (a.courriel ?? '').trim().toLowerCase() === courriel)
+      );
       return apprenant?.id_unite ?? '';
     }
     if (id_role_actif === 'PARENT') {
-      const enfant =
-        apprenants_etablissement.find((a) =>
-          utilisateur_actif.ids_apprenants_lies?.includes(a.id)
-        ) ?? apprenants_etablissement[0];
+      const enfant = apprenants_etablissement.find((a) => ids_lies.includes(a.id));
       return enfant?.id_unite ?? '';
     }
     return '';

@@ -12,6 +12,10 @@ import { Modale } from '../../composants/interface/Modale';
 import { obtenir_theme_etablissement } from '../../composants/interface/theme_etablissement';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { DocumentOfficielEmis } from '../../modeles/erp';
+import {
+  est_mode_backend_actif,
+  verifier_document_public_api,
+} from '../../services/client_api_django';
 import { formater_date_fr, formater_montant } from '../../services/service_donnees';
 import { convertir_note_internationale } from '../../utilitaires/notation';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
@@ -47,7 +51,7 @@ export const VueDocuments: React.FC = () => {
       (a) => (a.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase()
     );
     if (par_courriel.length > 0) return par_courriel;
-    return apprenants_etablissement.slice(0, 1);
+    return [];
   }, [
     est_profil_personnel,
     apprenants_etablissement,
@@ -74,6 +78,11 @@ export const VueDocuments: React.FC = () => {
   const [fiche_vierge_ouverte, definir_fiche_vierge_ouverte] = useState(false);
   const [format_fiche_vierge, definir_format_fiche_vierge] = useState<'a4' | '80mm'>('a4');
   const [code_verification, definir_code_verification] = useState('');
+  const [verification_serveur, definir_verification_serveur] = useState<{
+    numero_document: string;
+    type_document: string;
+    etablissement: string;
+  } | null>(null);
 
   useEffect(() => {
     if (apercu_document && !documents_visibles.some((d) => d.id === apercu_document.id)) {
@@ -101,9 +110,36 @@ export const VueDocuments: React.FC = () => {
       )
     : null;
 
-  const gerer_emission = () => {
+  useEffect(() => {
+    const code = code_verification.trim();
+    if (!est_mode_backend_actif() || !code || document_verifie || code.length < 6) {
+      definir_verification_serveur(null);
+      return;
+    }
+    let annule = false;
+    const minuteur = setTimeout(() => {
+      verifier_document_public_api(code)
+        .then((res) => {
+          if (annule || !res.valide) return;
+          definir_verification_serveur({
+            numero_document: res.numero_document,
+            type_document: res.type_document,
+            etablissement: res.etablissement,
+          });
+        })
+        .catch(() => {
+          if (!annule) definir_verification_serveur(null);
+        });
+    }, 300);
+    return () => {
+      annule = true;
+      clearTimeout(minuteur);
+    };
+  }, [code_verification, document_verifie]);
+
+  const gerer_emission = async () => {
     if (!apprenant_selectionne || bloque_par_solde || !peut_emettre) return;
-    const doc = emettre_document_officiel(apprenant_selectionne.id, type_document);
+    const doc = await emettre_document_officiel(apprenant_selectionne.id, type_document);
     if (doc) definir_apercu_document(doc);
   };
 
@@ -244,6 +280,14 @@ export const VueDocuments: React.FC = () => {
                     <span>
                       {t_ui("Authentique :")} {document_verifie.type_document} (
                       {document_verifie.numero_document})
+                    </span>
+                  </span>
+                ) : verification_serveur ? (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-600 font-semibold">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {t_ui("Authentique :")} {verification_serveur.type_document} (
+                      {verification_serveur.numero_document}) · {verification_serveur.etablissement}
                     </span>
                   </span>
                 ) : (

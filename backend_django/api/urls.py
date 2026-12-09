@@ -2,10 +2,12 @@
 from django.urls import include, path
 
 from api.views import sante_api
+from comptes.urls import urlpatterns_tenant as comptes_tenant_urls
 
 urlpatterns = [
     path("sante/", sante_api, name="api-sante"),
     path("auth/", include("comptes.urls")),
+    path("", include(comptes_tenant_urls)),
     path("", include("etablissements.urls")),
     path("", include("scolarite.urls")),
     path("", include("pedagogie.urls")),

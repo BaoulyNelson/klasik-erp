@@ -111,6 +111,7 @@ const CoquilleEspaceTravail: React.FC = () => {
     etablissement_actif,
     etablissements_accessibles,
     utilisateur_actif,
+    id_role_actif,
     langue_active,
     route_active,
     a_permission,
@@ -205,19 +206,31 @@ const CoquilleEspaceTravail: React.FC = () => {
                 <code className="font-mono text-xs">{permission_requise}</code>{t_ui(") pour consulter cet écran.")}
               </p>
               <div className="flex flex-wrap gap-2 mt-4">
-                <Bouton
-                  variante="secondaire"
-                  taille="sm"
-                  onClick={() => simuler_role_etablissement('DIRECTEUR')}
-                >
-                  {t_ui("Revenir en vue Direction")}
-                </Bouton>
+                {utilisateur_actif.est_super_admin_plateforme && (
+                  <Bouton
+                    variante="secondaire"
+                    taille="sm"
+                    onClick={() => simuler_role_etablissement('DIRECTEUR')}
+                  >
+                    {t_ui("Revenir en vue Direction")}
+                  </Bouton>
+                )}
                 <Bouton
                   variante="fantome"
                   taille="sm"
-                  onClick={() => definir_route_active('tableau_de_bord')}
+                  onClick={() =>
+                    definir_route_active(
+                      id_role_actif === 'PARENT'
+                        ? 'portail_parent'
+                        : id_role_actif === 'APPRENANT'
+                          ? 'portail_apprenant'
+                          : id_role_actif === 'ENSEIGNANT'
+                            ? 'portail_enseignant'
+                            : 'tableau_de_bord'
+                    )
+                  }
                 >
-                  {t_ui("Accueil")}
+                  {t_ui("Retour à mon espace autorisé")}
                 </Bouton>
               </div>
             </div>

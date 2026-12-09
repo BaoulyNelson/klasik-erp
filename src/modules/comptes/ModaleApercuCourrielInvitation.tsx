@@ -58,7 +58,8 @@ export const ModaleApercuCourrielInvitation: React.FC<PropsModaleApercuCourriel>
     etablissements.find((e) => e.id === invitation.id_etablissement) ?? etablissement_actif;
   const theme_etab = obtenir_theme_etablissement(etablissement_cible.type);
   const statut_effectif = calculer_statut_effectif_invitation(invitation);
-  const lien_unique = construire_lien_invitation(invitation.jeton);
+  const a_jeton_local = Boolean(invitation.jeton && invitation.jeton.trim());
+  const lien_unique = a_jeton_local ? construire_lien_invitation(invitation.jeton) : '';
   const role_libelle = obtenir_role_localise(invitation.id_role, langue_active).libelle;
 
   const contenu_localise = construire_contenu_courriel_invitation({
@@ -74,6 +75,7 @@ export const ModaleApercuCourrielInvitation: React.FC<PropsModaleApercuCourriel>
   });
 
   const gerer_copie = async () => {
+    if (!lien_unique) return;
     try {
       await navigator.clipboard.writeText(lien_unique);
       definir_lien_copie(true);
@@ -167,24 +169,30 @@ export const ModaleApercuCourrielInvitation: React.FC<PropsModaleApercuCourriel>
             <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               {t_ui("Lien unique d’activation")}
             </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                readOnly
-                value={lien_unique}
-                onFocus={(e) => e.currentTarget.select()}
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono text-[11px] text-slate-700 dark:text-slate-200"
-              />
-              <Bouton
-                type="button"
-                variante="secondaire"
-                taille="sm"
-                onClick={gerer_copie}
-              >
-                {lien_copie ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{lien_copie ? t_ui("Copié") : t_ui("Copier le lien")}</span>
-              </Bouton>
-            </div>
+            {a_jeton_local ? (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={lien_unique}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono text-[11px] text-slate-700 dark:text-slate-200"
+                />
+                <Bouton
+                  type="button"
+                  variante="secondaire"
+                  taille="sm"
+                  onClick={gerer_copie}
+                >
+                  {lien_copie ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{lien_copie ? t_ui("Copié") : t_ui("Copier le lien")}</span>
+                </Bouton>
+              </div>
+            ) : (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-lg px-3 py-2">
+                {t_ui("Par sécurité serveur, le jeton d’activation n’est plus réaffiché après rechargement. Utilisez « Renvoyer (+48h) » pour régénérer un lien accessible.")}
+              </p>
+            )}
           </div>
         </div>
 
@@ -195,8 +203,8 @@ export const ModaleApercuCourrielInvitation: React.FC<PropsModaleApercuCourriel>
                 type="button"
                 variante="secondaire"
                 taille="sm"
-                onClick={() => {
-                  const maj = renvoyer_invitation(invitation.id);
+                onClick={async () => {
+                  const maj = await renvoyer_invitation(invitation.id);
                   if (maj && sur_invitation_mise_a_jour) {
                     sur_invitation_mise_a_jour(maj);
                   }
@@ -211,9 +219,9 @@ export const ModaleApercuCourrielInvitation: React.FC<PropsModaleApercuCourriel>
                 type="button"
                 variante="danger"
                 taille="sm"
-                onClick={() => {
-                  revoquer_invitation(invitation.id);
-                  sur_fermeture();
+                onClick={async () => {
+                  const ok = await revoquer_invitation(invitation.id);
+                  if (ok) sur_fermeture();
                 }}
               >
                 <Ban className="w-3.5 h-3.5" />
@@ -231,20 +239,22 @@ export const ModaleApercuCourrielInvitation: React.FC<PropsModaleApercuCourriel>
             >
               {t_ui("Fermer")}
             </Bouton>
-            <Bouton
-              type="button"
-              variante="principal"
-              taille="sm"
-              classe_accent={theme_etab.bouton_principal}
-              onClick={() => {
-                const jeton = invitation.jeton;
-                sur_fermeture();
-                ouvrir_activation_invitation(jeton);
-              }}
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>{t_ui("Ouvrir l’écran d’activation")}</span>
-            </Bouton>
+            {a_jeton_local && (
+              <Bouton
+                type="button"
+                variante="principal"
+                taille="sm"
+                classe_accent={theme_etab.bouton_principal}
+                onClick={() => {
+                  const jeton = invitation.jeton;
+                  sur_fermeture();
+                  ouvrir_activation_invitation(jeton);
+                }}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{t_ui("Ouvrir l’écran d’activation")}</span>
+              </Bouton>
+            )}
           </div>
         </div>
       </div>

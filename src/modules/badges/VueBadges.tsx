@@ -65,7 +65,7 @@ export const VueBadges: React.FC = () => {
       (a) => (a.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase()
     );
     if (par_courriel.length > 0) return par_courriel;
-    return apprenants_etablissement.slice(0, 1);
+    return [];
   }, [
     est_profil_personnel,
     apprenants_etablissement,

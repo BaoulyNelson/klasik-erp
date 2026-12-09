@@ -40,7 +40,11 @@ class PaiementEnregistre(models.Model):
             models.CheckConstraint(
                 condition=models.Q(montant_htg__gt=0),
                 name="paiement_montant_positif",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["id_etablissement", "numero_recu"],
+                name="unique_recu_par_etablissement",
+            ),
         ]
 
 

@@ -1,9 +1,14 @@
-"""ViewSets scolarité avec isolation multi-tenant, RBAC et cycle de vie sécurisé des inscriptions."""
+"""ViewSets scolarité avec isolation multi-tenant, quotas SaaS, capacité d'unité et RBAC."""
+from django.db import transaction
+from django.db.models.deletion import ProtectedError
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from api.mixins import TenantScopedViewSetMixin
+from etablissements.models import Etablissement
 from scolarite.models import (
     Apprenant,
     AttributionBadge,
@@ -22,6 +27,32 @@ from scolarite.serializers import (
     SoutenanceMemoireSerializer,
     UniteAcademiqueSerializer,
 )
+from securite.services import enregistrer_audit
+
+QUOTAS_APPRENANTS_PAR_OFFRE: dict[str, int | None] = {
+    "Gratuit": 30,
+    "Essentiel": 300,
+    "Croissance": 2000,
+    "Institutionnel": None,
+}
+
+
+def _verifier_abonnement_et_quota_apprenants(etab: Etablissement, verifier_quota: bool = True) -> None:
+    if etab.statut == "SUSPENDU":
+        raise PermissionDenied("Cet établissement est actuellement suspendu.")
+    if etab.statut_abonnement_saas == "ESSAI_14J" and etab.date_fin_essai_saas:
+        if timezone.localdate() > etab.date_fin_essai_saas:
+            raise PermissionDenied(
+                "La période d'essai SaaS de 14 jours est expirée. Régularisez l'abonnement dans Paramètres."
+            )
+    if verifier_quota:
+        quota = QUOTAS_APPRENANTS_PAR_OFFRE.get(etab.offre_saas, 30)
+        if quota is not None and etab.apprenants.count() >= quota:
+            raise ValidationError(
+                {
+                    "quota": f"Quota du forfait {etab.offre_saas} atteint ({quota} apprenants maximum)."
+                }
+            )
 
 
 class UniteViewSet(TenantScopedViewSetMixin):
@@ -36,11 +67,89 @@ class ApprenantViewSet(TenantScopedViewSetMixin):
     serializer_class = ApprenantSerializer
     permission_lecture = "apprenants:voir"
     permission_ecriture = "apprenants:gerer"
+    cloisonner_par_apprenant = True
 
-    def get_serializer_context(self):
-        ctx = super().get_serializer_context()
-        ctx["etablissement_id"] = self.obtenir_id_etablissement_courant()
-        return ctx
+    @transaction.atomic
+    def perform_create(self, serializer):
+        etab = Etablissement.objects.select_for_update().get(id=self.obtenir_id_etablissement_courant())
+        _verifier_abonnement_et_quota_apprenants(etab, verifier_quota=True)
+        unite: UniteAcademique = serializer.validated_data["id_unite"]
+        bourse = float(serializer.validated_data.get("pourcentage_bourse", 0.0) or 0.0)
+        brut = float(unite.frais_scolarite_htg + unite.frais_inscription_htg)
+        total_du = round(brut * (1.0 - bourse / 100.0), 2)
+        apprenant = serializer.save(
+            id_etablissement_id=etab.id,
+            total_du_htg=serializer.validated_data.get("total_du_htg", total_du),
+            total_paye_htg=0.0,
+            statut_paiement="A_JOUR" if total_du <= 0 else "PARTIEL",
+            moyenne_generale=0.0,
+            taux_assiduite=100.0,
+        )
+        enregistrer_audit(
+            etablissement_id=etab.id,
+            utilisateur=self.request.user,
+            role="apprenants:gerer",
+            action="Création dossier apprenant",
+            cible=apprenant.matricule,
+            categorie="ADMISSION",
+        )
+
+    def obtenir_permission_requise(self, request) -> str:
+        if getattr(self, "action", None) == "anonymiser":
+            return "rgpd:gerer"
+        return super().obtenir_permission_requise(request)
+
+    @action(detail=True, methods=["post"], url_path="anonymiser")
+    @transaction.atomic
+    def anonymiser(self, request, **kwargs):
+        apprenant = self.get_object()
+        etab_id = self.obtenir_id_etablissement_courant()
+        etiquette = apprenant.id[-4:].upper()
+        apprenant.prenom = "Anonyme"
+        apprenant.nom = f"RGPD-{etiquette}"
+        apprenant.telephone = "0000-0000"
+        apprenant.courriel = ""
+        apprenant.adresse = "Données effacées (Art. 17 RGPD)"
+        apprenant.lieu_naissance = "Confidentiel"
+        apprenant.tuteurs = []
+        apprenant.statut = "SUSPENDU"
+        apprenant.save(
+            update_fields=[
+                "prenom",
+                "nom",
+                "telephone",
+                "courriel",
+                "adresse",
+                "lieu_naissance",
+                "tuteurs",
+                "statut",
+            ]
+        )
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="rgpd:gerer",
+            action="Anonymisation RGPD (Droit à l'oubli Art. 17)",
+            cible=apprenant.id,
+            categorie="RBAC",
+        )
+        return Response(ApprenantSerializer(apprenant).data)
+
+    def destroy(self, request, *args, **kwargs):
+        apprenant = self.get_object()
+        try:
+            apprenant.delete()
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de supprimer un dossier apprenant disposant d'inscriptions, "
+                        "de paiements, de notes ou de documents officiels. Utilisez l'anonymisation RGPD."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class InscriptionViewSet(TenantScopedViewSetMixin):
@@ -48,11 +157,65 @@ class InscriptionViewSet(TenantScopedViewSetMixin):
     serializer_class = InscriptionApprenantSerializer
     permission_lecture = "admissions:voir"
     permission_ecriture = "admissions:gerer"
+    cloisonner_par_apprenant = True
 
-    def get_serializer_context(self):
-        ctx = super().get_serializer_context()
-        ctx["etablissement_id"] = self.obtenir_id_etablissement_courant()
-        return ctx
+    @transaction.atomic
+    def perform_create(self, serializer):
+        etab = Etablissement.objects.select_for_update().get(id=self.obtenir_id_etablissement_courant())
+        type_ins = serializer.validated_data.get("type_inscription", "NOUVELLE")
+        _verifier_abonnement_et_quota_apprenants(etab, verifier_quota=(type_ins == "NOUVELLE"))
+
+        unite = UniteAcademique.objects.select_for_update().get(
+            id=serializer.validated_data["id_unite"].id,
+            id_etablissement_id=etab.id,
+        )
+        inscrits_actifs = Apprenant.objects.filter(
+            id_etablissement_id=etab.id,
+            id_unite=unite,
+            statut__in=["ACTIF", "EN_STAGE", "REDOUBLANT"],
+        ).count()
+        if type_ins == "NOUVELLE" and inscrits_actifs >= unite.capacite:
+            raise ValidationError(
+                {"id_unite": f"Capacité maximale atteinte pour {unite.nom} ({unite.capacite} places)."}
+            )
+
+        bourse = float(serializer.validated_data.get("pourcentage_bourse", 0.0) or 0.0)
+        montant_brut = round(float(unite.frais_scolarite_htg + unite.frais_inscription_htg), 2)
+        montant_net = round(montant_brut * (1.0 - bourse / 100.0), 2)
+
+        inscription = serializer.save(
+            id_etablissement_id=etab.id,
+            montant_brut_htg=montant_brut,
+            montant_net_htg=montant_net,
+        )
+
+        apprenant = inscription.id_apprenant
+        if inscription.statut_inscription == "VALIDEE":
+            apprenant.id_unite = unite
+            apprenant.libelle_niveau = inscription.libelle_niveau
+            apprenant.pourcentage_bourse = bourse
+            apprenant.total_du_htg = montant_net
+            apprenant.statut_paiement = (
+                "A_JOUR" if apprenant.total_paye_htg >= montant_net else "PARTIEL"
+            )
+            apprenant.save(
+                update_fields=[
+                    "id_unite",
+                    "libelle_niveau",
+                    "pourcentage_bourse",
+                    "total_du_htg",
+                    "statut_paiement",
+                ]
+            )
+
+        enregistrer_audit(
+            etablissement_id=etab.id,
+            utilisateur=self.request.user,
+            role="admissions:gerer",
+            action=f"Inscription {inscription.type_inscription} ({inscription.numero_inscription})",
+            cible=apprenant.matricule,
+            categorie="ADMISSION",
+        )
 
     @action(detail=True, methods=["post"])
     def annuler(self, request, **kwargs):
@@ -61,6 +224,14 @@ class InscriptionViewSet(TenantScopedViewSetMixin):
         inscription.statut_inscription = "ANNULEE"
         inscription.motif_statut = motif
         inscription.save(update_fields=["statut_inscription", "motif_statut", "modifie_le"])
+        enregistrer_audit(
+            etablissement_id=self.obtenir_id_etablissement_courant(),
+            utilisateur=request.user,
+            role="admissions:gerer",
+            action=f"Annulation inscription {inscription.numero_inscription}",
+            cible=inscription.id_apprenant.matricule,
+            categorie="ADMISSION",
+        )
         return Response(InscriptionApprenantSerializer(inscription).data)
 
     @action(detail=True, methods=["post"])
@@ -85,11 +256,6 @@ class PersonnelEnseignantViewSet(TenantScopedViewSetMixin):
     permission_lecture = "rh:voir"
     permission_ecriture = "rh:gerer"
 
-    def get_serializer_context(self):
-        ctx = super().get_serializer_context()
-        ctx["etablissement_id"] = self.obtenir_id_etablissement_courant()
-        return ctx
-
 
 class PartenaireStageViewSet(TenantScopedViewSetMixin):
     queryset = PartenaireStage.objects.all()
@@ -103,6 +269,7 @@ class SoutenanceMemoireViewSet(TenantScopedViewSetMixin):
     serializer_class = SoutenanceMemoireSerializer
     permission_lecture = "stages:voir"
     permission_ecriture = "stages:gerer"
+    cloisonner_par_apprenant = True
 
 
 class AttributionBadgeViewSet(TenantScopedViewSetMixin):
@@ -110,3 +277,4 @@ class AttributionBadgeViewSet(TenantScopedViewSetMixin):
     serializer_class = AttributionBadgeSerializer
     permission_lecture = "badges:voir"
     permission_ecriture = "badges:gerer"
+    cloisonner_par_apprenant = True

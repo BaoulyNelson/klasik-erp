@@ -1,6 +1,7 @@
-"""Sérialiseurs communication."""
+"""Sérialiseurs communication avec validation multi-tenant des relations."""
 from rest_framework import serializers
 
+from api.mixins import TenantSerializerValidationMixin
 from communication.models import (
     ArticleActualite,
     FilDiscussionDirecte,
@@ -10,28 +11,28 @@ from communication.models import (
 )
 
 
-class MessageCommunicationSerializer(serializers.ModelSerializer):
+class MessageCommunicationSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = MessageCommunication
         fields = "__all__"
-        read_only_fields = ["id_etablissement", "envoye_le"]
+        read_only_fields = ["id_etablissement", "envoye_le", "envoye_par"]
 
 
-class ArticleActualiteSerializer(serializers.ModelSerializer):
+class ArticleActualiteSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = ArticleActualite
         fields = "__all__"
-        read_only_fields = ["id_etablissement"]
+        read_only_fields = ["id_etablissement", "nom_auteur"]
 
 
 class MessageDirectSerializer(serializers.ModelSerializer):
     class Meta:
         model = MessageDirect
         fields = ["id", "nom_expediteur", "role_expediteur", "contenu", "envoye_le"]
-        read_only_fields = ["envoye_le"]
+        read_only_fields = ["nom_expediteur", "role_expediteur", "envoye_le"]
 
 
-class FilDiscussionDirecteSerializer(serializers.ModelSerializer):
+class FilDiscussionDirecteSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     messages = MessageDirectSerializer(many=True, read_only=True)
 
     class Meta:
@@ -50,7 +51,7 @@ class FilDiscussionDirecteSerializer(serializers.ModelSerializer):
         read_only_fields = ["id_etablissement", "mis_a_jour_le"]
 
 
-class NotificationSystemeSerializer(serializers.ModelSerializer):
+class NotificationSystemeSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = NotificationSysteme
         fields = "__all__"

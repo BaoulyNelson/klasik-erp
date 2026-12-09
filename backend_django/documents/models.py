@@ -19,3 +19,11 @@ class DocumentOfficielEmis(models.Model):
     emis_le = models.DateField()
     emis_par = models.CharField(max_length=160)
     empreinte_verification = models.CharField(max_length=120, unique=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["id_etablissement", "numero_document"],
+                name="unique_doc_numero_par_etablissement",
+            )
+        ]

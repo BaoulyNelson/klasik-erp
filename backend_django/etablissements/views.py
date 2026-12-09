@@ -1,24 +1,41 @@
 """Vues API pour la gestion multi-tenant des établissements et la console plateforme."""
+import secrets
 import time
+from datetime import timedelta
 
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import status, viewsets
-from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from api.permissions import EstSuperAdminPlateforme, utilisateur_a_permission_etablissement
 from api.validators import valider_courriel
 from comptes.models import AffiliationEtablissement, Utilisateur
-from etablissements.models import ConfigurationPlateforme, Etablissement
+from comptes.serializers import UtilisateurSerializer
+from comptes.views import _attacher_cookies_jwt
+from etablissements.models import CompteBancaire, ConfigurationPlateforme, Etablissement
 from etablissements.serializers import (
+    CompteBancaireSerializer,
     ConfigurationPlateformeSerializer,
+    EtablissementParametresTenantSerializer,
     EtablissementPlateformeSerializer,
     EtablissementSerializer,
 )
 from pedagogie.models import ElementPedagogique, EvenementCalendrierAcademique
 from scolarite.models import UniteAcademique
+from securite.services import enregistrer_audit
+
+
+class ThrottleCreationEtab(AnonRateThrottle):
+    scope = "tenant_create"
 
 
 @api_view(["GET", "PATCH"])
@@ -42,7 +59,7 @@ def configuration_plateforme_vue(request):
 class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
     """Expose uniquement les établissements réellement affiliés à l'utilisateur connecté."""
 
-    serializer_class = EtablissementSerializer
+    serializer_class = EtablissementParametresTenantSerializer
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "patch", "head", "options"]
 
@@ -51,11 +68,70 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             affiliations_utilisateurs__utilisateur=self.request.user
         ).distinct()
 
+    @transaction.atomic
     def partial_update(self, request, *args, **kwargs):
-        etab = self.get_object()
+        etab: Etablissement = self.get_object()
         if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
             raise PermissionDenied("Permission parametres:gerer requise.")
-        return super().partial_update(request, *args, **kwargs)
+        if etab.statut == "SUSPENDU" and not getattr(request.user, "est_super_admin_plateforme", False):
+            raise PermissionDenied("Cet établissement est actuellement suspendu.")
+
+        serializer = self.get_serializer(etab, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        extra_updates: dict = {}
+        nouvelle_offre = serializer.validated_data.get("offre_saas")
+        ref_paiement = serializer.validated_data.get("reference_paiement_saas")
+        if nouvelle_offre == "Gratuit":
+            extra_updates["statut_abonnement_saas"] = "GRATUIT"
+            extra_updates["date_fin_essai_saas"] = None
+        elif nouvelle_offre and nouvelle_offre != etab.offre_saas:
+            if etab.date_fin_essai_saas is None and etab.statut_abonnement_saas in {"GRATUIT", "ESSAI_14J"}:
+                extra_updates["statut_abonnement_saas"] = "ESSAI_14J"
+                extra_updates["date_fin_essai_saas"] = timezone.localdate() + timedelta(days=14)
+            else:
+                extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
+
+        if ref_paiement and str(ref_paiement).strip():
+            # La confirmation réelle PAYE reste exclusivement validée par la console Super-Admin Plateforme
+            extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
+
+        serializer.save(**extra_updates)
+
+        if "comptes_bancaires" in request.data:
+            comptes_entree = request.data.get("comptes_bancaires")
+            if not isinstance(comptes_entree, list):
+                raise ValidationError({"comptes_bancaires": "Liste de comptes bancaires invalide."})
+            ids_conserves: list[str] = []
+            for idx, item in enumerate(comptes_entree):
+                cb_ser = CompteBancaireSerializer(data=item)
+                cb_ser.is_valid(raise_exception=True)
+                d_cb = cb_ser.validated_data
+                cb_id = str(d_cb.get("id") or f"cb-{etab.id}-{idx}-{secrets.token_hex(2)}")
+                CompteBancaire.objects.update_or_create(
+                    id=cb_id,
+                    defaults={
+                        "id_etablissement": etab,
+                        "nom_banque": d_cb["nom_banque"],
+                        "numero_compte": d_cb["numero_compte"],
+                        "devise": d_cb["devise"],
+                        "titulaire": d_cb["titulaire"],
+                        "par_defaut": bool(d_cb.get("par_defaut", False)),
+                        "actif": bool(d_cb.get("actif", True)),
+                    },
+                )
+                ids_conserves.append(cb_id)
+            CompteBancaire.objects.filter(id_etablissement=etab).exclude(id__in=ids_conserves).delete()
+
+        enregistrer_audit(
+            etablissement_id=etab.id,
+            utilisateur=request.user,
+            role="parametres:gerer",
+            action="Mise à jour paramètres établissement",
+            cible=etab.nom_court,
+            categorie="CONFIG",
+        )
+        return Response(EtablissementSerializer(etab).data)
 
 
 class PlateformeEtablissementsViewSet(viewsets.ModelViewSet):
@@ -70,16 +146,25 @@ class PlateformeEtablissementsViewSet(viewsets.ModelViewSet):
         etab = self.get_object()
         etab.statut = "SUSPENDU" if etab.statut == "ACTIF" else "ACTIF"
         etab.save(update_fields=["statut", "modifie_le"])
+        enregistrer_audit(
+            etablissement_id=etab.id,
+            utilisateur=request.user,
+            role="SUPER_ADMIN",
+            action=f"Basculement statut établissement ({etab.statut})",
+            cible=etab.nom_court,
+            categorie="CONFIG",
+        )
         return Response(EtablissementPlateformeSerializer(etab).data)
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([ThrottleCreationEtab])
 @transaction.atomic
 def creer_etablissement_complet_vue(request):
     """
     Création atomique d'un nouvel établissement + unité/élément initiaux optionnels + compte fondateur.
-    Respecte la séparation Superuser (compte distinct client vs rattachement explicite au compte courant).
+    Impose la génération serveur de l'ID, le statut SaaS initial et la validation du mot de passe.
     """
     config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
     est_super = bool(
@@ -90,14 +175,26 @@ def creer_etablissement_complet_vue(request):
     if not config.autoriser_creation_autonome and not est_super:
         raise PermissionDenied("La création autonome d'établissements est désactivée.")
 
-    donnees_etab = request.data.get("etablissement") or {}
+    donnees_etab = dict(request.data.get("etablissement") or {})
     donnees_fondateur = request.data.get("fondateur") or {}
     unites_initiales = request.data.get("unites") or []
     elements_initiaux = request.data.get("elements") or []
     rattacher_compte_courant = bool(request.data.get("rattacher_compte_courant", False))
 
-    etab_id = str(donnees_etab.get("id") or f"etb-{int(time.time() * 1000)}")
-    donnees_etab_norm = {**donnees_etab, "id": etab_id}
+    etab_id = f"etb-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
+    offre = str(donnees_etab.get("offre_saas") or "Gratuit")
+    if offre not in {"Gratuit", "Essentiel", "Croissance", "Institutionnel"}:
+        offre = "Gratuit"
+
+    donnees_etab_norm = {
+        **donnees_etab,
+        "id": etab_id,
+        "statut": "ACTIF",
+        "offre_saas": offre,
+        "statut_abonnement_saas": "GRATUIT" if offre == "Gratuit" else "ESSAI_14J",
+        "date_fin_essai_saas": None if offre == "Gratuit" else (timezone.localdate() + timedelta(days=14)).isoformat(),
+        "reference_paiement_saas": "",
+    }
 
     serializer_etab = EtablissementSerializer(data=donnees_etab_norm)
     serializer_etab.is_valid(raise_exception=True)
@@ -133,6 +230,11 @@ def creer_etablissement_complet_vue(request):
                 {"detail": "Le mot de passe du compte administrateur doit contenir au moins 8 caractères."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            validate_password(mot_de_passe)
+        except DjangoValidationError as exc:
+            return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
         nom_fondateur = str(
             donnees_fondateur.get("nom_complet") or donnees_etab.get("nom_direction") or ""
         ).strip()
@@ -160,19 +262,16 @@ def creer_etablissement_complet_vue(request):
     )
 
     unites_creees: dict[str, UniteAcademique] = {}
-    for unite_data in unites_initiales:
+    for idx, unite_data in enumerate(unites_initiales):
         frais_sco = float(unite_data.get("frais_scolarite_htg", 0))
         frais_ins = float(unite_data.get("frais_inscription_htg", 0))
         capacite = int(unite_data.get("capacite", 35))
         if frais_sco < 0 or frais_ins < 0 or capacite < 1:
-            return Response(
-                {"detail": "Les frais doivent être positifs et la capacité >= 1."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            raise ValidationError({"detail": "Les frais doivent être positifs et la capacité >= 1."})
         unite = UniteAcademique.objects.create(
-            id=str(unite_data.get("id") or f"u-{int(time.time() * 1000)}"),
+            id=f"u-{etablissement.id}-{idx}-{secrets.token_hex(2)}",
             id_etablissement=etablissement,
-            code=str(unite_data.get("code") or "U-01"),
+            code=str(unite_data.get("code") or f"U-{idx + 1:02d}"),
             nom=str(unite_data.get("nom") or "Unité initiale"),
             categorie=str(unite_data.get("categorie") or etablissement.type),
             niveau_ou_duree=str(unite_data.get("niveau_ou_duree") or "Annuel"),
@@ -182,17 +281,17 @@ def creer_etablissement_complet_vue(request):
             repartition_facturation=str(unite_data.get("repartition_facturation") or "Par période"),
             responsable_nom=str(unite_data.get("responsable_nom") or proprietaire.nom_complet),
         )
-        unites_creees[unite.id] = unite
+        unites_creees[str(unite_data.get("id") or unite.id)] = unite
 
-    for elem_data in elements_initiaux:
+    for idx, elem_data in enumerate(elements_initiaux):
         unite_ref = unites_creees.get(str(elem_data.get("id_unite") or ""))
         if not unite_ref:
             continue
         ElementPedagogique.objects.create(
-            id=str(elem_data.get("id") or f"pi-{int(time.time() * 1000)}"),
+            id=f"pi-{etablissement.id}-{idx}-{secrets.token_hex(2)}",
             id_etablissement=etablissement,
             id_unite=unite_ref,
-            code=str(elem_data.get("code") or "MOD-01"),
+            code=str(elem_data.get("code") or f"MOD-{idx + 1:02d}"),
             nom=str(elem_data.get("nom") or "Module fondamental"),
             nature=str(elem_data.get("nature") or "MATIERE"),
             coefficient_ou_credits=float(elem_data.get("coefficient_ou_credits", 1)),
@@ -209,10 +308,29 @@ def creer_etablissement_complet_vue(request):
         concerne_unites="Tout l’établissement",
     )
 
-    return Response(
-        {
-            "etablissement": EtablissementSerializer(etablissement).data,
-            "id_proprietaire": proprietaire.id,
-        },
-        status=status.HTTP_201_CREATED,
+    enregistrer_audit(
+        etablissement_id=etablissement.id,
+        utilisateur=proprietaire,
+        role="DIRECTEUR",
+        action=f"Création initiale de l'établissement ({etablissement.offre_saas})",
+        cible=etablissement.nom,
+        categorie="CONFIG",
     )
+
+    etabs_affilies = Etablissement.objects.filter(
+        affiliations_utilisateurs__utilisateur=proprietaire
+    ).distinct()
+    payload = {
+        "etablissement": EtablissementSerializer(etablissement).data,
+        "id_proprietaire": proprietaire.id,
+        "utilisateur": UtilisateurSerializer(proprietaire).data,
+        "etablissements": EtablissementSerializer(etabs_affilies, many=True).data,
+    }
+    if not utilisateur_connecte:
+        refresh = RefreshToken.for_user(proprietaire)
+        payload["access"] = str(refresh.access_token)
+        reponse = Response(payload, status=status.HTTP_201_CREATED)
+        _attacher_cookies_jwt(reponse, refresh)
+        return reponse
+
+    return Response(payload, status=status.HTTP_201_CREATED)

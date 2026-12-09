@@ -7,7 +7,8 @@ export function telecharger_fichier_csv(
   lignes: (string | number | boolean | undefined)[][]
 ): void {
   const echapper_valeur = (valeur: string | number | boolean | undefined) => {
-    const chaine = valeur === undefined || valeur === null ? '' : String(valeur);
+    const brut = valeur === undefined || valeur === null ? '' : String(valeur);
+    const chaine = /^[\s\u0000-\u001F]*[=+\-@\t\r]/.test(brut) ? `'${brut}` : brut;
     if (chaine.includes(';') || chaine.includes('"') || chaine.includes('\n')) {
       return `"${chaine.replace(/"/g, '""')}"`;
     }

@@ -251,14 +251,14 @@ export const VueProfil: React.FC = () => {
     });
   };
 
-  const gerer_soumission_mot_de_passe = (e: React.FormEvent) => {
+  const gerer_soumission_mot_de_passe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (nouveau_mot_de_passe !== confirmation_mot_de_passe) {
       definir_erreur_mot_de_passe('Les deux nouveaux mots de passe ne correspondent pas.');
       return;
     }
     definir_erreur_mot_de_passe(null);
-    const succes = modifier_mon_mot_de_passe(mot_de_passe_actuel, nouveau_mot_de_passe);
+    const succes = await modifier_mon_mot_de_passe(mot_de_passe_actuel, nouveau_mot_de_passe);
     if (succes) {
       definir_mot_de_passe_actuel('');
       definir_nouveau_mot_de_passe('');

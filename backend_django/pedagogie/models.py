@@ -56,12 +56,12 @@ class NoteEvaluation(models.Model):
     )
     id_apprenant = models.ForeignKey(
         "scolarite.Apprenant",
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="notes",
     )
     id_element = models.ForeignKey(
         ElementPedagogique,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="notes",
     )
     libelle_periode = models.CharField(max_length=80)

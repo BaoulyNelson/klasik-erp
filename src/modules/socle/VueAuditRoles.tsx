@@ -12,13 +12,14 @@ import {
 } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { IdentifiantRole } from '../../modeles/erp';
-import { service_donnees } from '../../services/service_donnees';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 
 export const VueAuditRoles: React.FC = () => {
   const { langue } = utiliserTraduction();
   const {
     etablissement_actif,
+    utilisateur_actif,
+    utilisateurs,
     id_role_actif,
     obtenir_permissions_role,
     basculer_permission_role,
@@ -57,8 +58,14 @@ export const VueAuditRoles: React.FC = () => {
     etablissement_actif.id,
     role_selectionne
   );
-  const utilisateurs_etablissement = service_donnees.obtenir_utilisateurs_par_etablissement(
-    etablissement_actif.id
+  const utilisateurs_etablissement = useMemo(
+    () =>
+      utilisateurs.filter(
+        (u) =>
+          !u.est_super_admin_plateforme &&
+          u.affiliations.some((a) => a.id_etablissement === etablissement_actif.id)
+      ),
+    [utilisateurs, etablissement_actif.id]
   );
 
   const journaux_filtres = useMemo(() => {
@@ -175,20 +182,22 @@ export const VueAuditRoles: React.FC = () => {
                   {obtenir_role_localise(role_selectionne, langue).description}
                 </p>
               </div>
-              <Bouton
-                variante="principal"
-                taille="sm"
-                classe_accent={theme.bouton_principal}
-                disabled={id_role_actif === role_selectionne}
-                onClick={() => simuler_role_etablissement(role_selectionne)}
-              >
-                <UserCheck className="w-4 h-4" />
-                <span>
-                  {id_role_actif === role_selectionne
-                    ? t_ui("Rôle actuellement simulé")
-                    : t_ui("Simuler ce rôle")}
-                </span>
-              </Bouton>
+              {utilisateur_actif.est_super_admin_plateforme && (
+                <Bouton
+                  variante="principal"
+                  taille="sm"
+                  classe_accent={theme.bouton_principal}
+                  disabled={id_role_actif === role_selectionne}
+                  onClick={() => simuler_role_etablissement(role_selectionne)}
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>
+                    {id_role_actif === role_selectionne
+                      ? t_ui("Rôle actuellement simulé")
+                      : t_ui("Simuler ce rôle")}
+                  </span>
+                </Bouton>
+              )}
             </div>
 
             {role_selectionne === 'SUPER_ADMIN' && (

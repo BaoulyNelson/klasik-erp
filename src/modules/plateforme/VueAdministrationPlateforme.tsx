@@ -34,6 +34,10 @@ import { obtenir_nom_pays_localise } from '../../configuration/regions_devises';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { ConfigurationEtablissement, ConfigurationPlateforme } from '../../modeles/erp';
 import { formater_date_fr, formater_montant } from '../../services/service_donnees';
+import {
+  est_mode_backend_actif,
+  verifier_document_public_api,
+} from '../../services/client_api_django';
 import { traiter_image_logo } from '../../utilitaires/image_logo';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 
@@ -72,6 +76,13 @@ export const VueAdministrationPlateforme: React.FC = () => {
 
   const [onglet_actif, definir_onglet_actif] = useState<'reseau' | 'marque'>('reseau');
   const [recherche_verification, definir_recherche_verification] = useState('');
+  const [verification_serveur_plateforme, definir_verification_serveur_plateforme] = useState<{
+    numero_document: string;
+    type_document: string;
+    emis_le: string;
+    etablissement: string;
+    autorite_tutelle: string;
+  } | null>(null);
   const [cible_suppression, definir_cible_suppression] =
     useState<ConfigurationEtablissement | null>(null);
   const [cible_suspension, definir_cible_suspension] =
@@ -171,6 +182,35 @@ export const VueAdministrationPlateforme: React.FC = () => {
       ) ?? null
     );
   }, [recherche_verification, tous_les_documents]);
+
+  useEffect(() => {
+    const requete = recherche_verification.trim();
+    if (!est_mode_backend_actif() || !requete || document_correspondant || requete.length < 6) {
+      definir_verification_serveur_plateforme(null);
+      return;
+    }
+    let annule = false;
+    const minuteur = setTimeout(() => {
+      verifier_document_public_api(requete)
+        .then((res) => {
+          if (annule || !res.valide) return;
+          definir_verification_serveur_plateforme({
+            numero_document: res.numero_document,
+            type_document: res.type_document,
+            emis_le: res.emis_le,
+            etablissement: res.etablissement,
+            autorite_tutelle: res.autorite_tutelle,
+          });
+        })
+        .catch(() => {
+          if (!annule) definir_verification_serveur_plateforme(null);
+        });
+    }, 300);
+    return () => {
+      annule = true;
+      clearTimeout(minuteur);
+    };
+  }, [recherche_verification, document_correspondant]);
 
   const gerer_fichier_logo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fichier = e.target.files?.[0];
@@ -493,7 +533,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
               </div>
             </div>
 
-            {document_correspondant && (
+            {document_correspondant ? (
               <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 text-xs flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
@@ -520,6 +560,24 @@ export const VueAdministrationPlateforme: React.FC = () => {
                   </div>
                 </div>
               </div>
+            ) : (
+              verification_serveur_plateforme && (
+                <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 text-xs flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                      {t_ui("Document authentique certifié ·")}{' '}
+                      {verification_serveur_plateforme.type_document} (
+                      {verification_serveur_plateforme.numero_document})
+                    </div>
+                    <div className="text-emerald-800 dark:text-emerald-300 mt-0.5">
+                      {t_ui("Émis par")} {verification_serveur_plateforme.etablissement}{' '}
+                      {t_ui("le")} {formater_date_fr(verification_serveur_plateforme.emis_le)} ·{' '}
+                      {verification_serveur_plateforme.autorite_tutelle}
+                    </div>
+                  </div>
+                </div>
+              )
             )}
           </Carte>
         </>

@@ -1,6 +1,7 @@
-"""Sérialiseurs sécurité, audit et RGPD."""
+"""Sérialiseurs sécurité, audit et RGPD avec validation cross-tenant automatique."""
 from rest_framework import serializers
 
+from api.mixins import TenantSerializerValidationMixin
 from securite.models import ConsentementRgpd, DemandeRgpd, EntreeJournalAudit, LotImportation
 
 
@@ -11,14 +12,14 @@ class EntreeJournalAuditSerializer(serializers.ModelSerializer):
         read_only_fields = ["id_etablissement", "horodatage"]
 
 
-class ConsentementRgpdSerializer(serializers.ModelSerializer):
+class ConsentementRgpdSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = ConsentementRgpd
         fields = "__all__"
         read_only_fields = ["id_etablissement", "mis_a_jour_le"]
 
 
-class DemandeRgpdSerializer(serializers.ModelSerializer):
+class DemandeRgpdSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = DemandeRgpd
         fields = "__all__"

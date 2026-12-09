@@ -1,0 +1,539 @@
+import {
+  AbonnementService,
+  Apprenant,
+  ArticleActualite,
+  ArticleInventaire,
+  AttributionBadge,
+  BulletinPaie,
+  CompteUtilisateur,
+  ConfigurationEtablissement,
+  ConfigurationPlateforme,
+  ConsentementRgpd,
+  CreneauEmploiDuTemps,
+  DemandeConge,
+  DemandeRgpd,
+  DepenseEnregistree,
+  DevoirLms,
+  DocumentOfficielEmis,
+  ElementPedagogique,
+  EmpruntBibliotheque,
+  EntreeCahierTextes,
+  EntreeJournalAudit,
+  EvenementCalendrierAcademique,
+  FicheAncienEtudiant,
+  FilDiscussionDirecte,
+  IdentifiantPermission,
+  IncidentDiscipline,
+  InscriptionApprenant,
+  InvitationUtilisateur,
+  LivreBibliotheque,
+  LotImportation,
+  MessageCommunication,
+  NoteEvaluation,
+  NotificationSysteme,
+  PaiementEnregistre,
+  PartenaireStage,
+  PersonnelEnseignant,
+  PresenceEnregistree,
+  PretMateriel,
+  RemiseDevoirLms,
+  RessourcePedagogiqueLms,
+  SoutenanceMemoire,
+  UniteAcademique,
+  VisiteInfirmerie,
+} from '../modeles/erp';
+
+const URL_BASE_API_RAW = (import.meta.env.VITE_API_URL as string | undefined)?.trim() ?? '';
+const URL_BASE_API = URL_BASE_API_RAW.replace(/\/+$/, '');
+
+export function est_mode_backend_actif(): boolean {
+  return URL_BASE_API.length > 0;
+}
+
+export function obtenir_url_base_api(): string {
+  return URL_BASE_API;
+}
+
+// Jeton JWT conservé uniquement en mémoire JavaScript (jamais dans localStorage)
+let jeton_acces_memoire: string | null = null;
+let promesse_rafraichissement: Promise<boolean> | null = null;
+
+export function definir_jeton_acces_memoire(jeton: string | null): void {
+  jeton_acces_memoire = jeton && jeton.trim() ? jeton.trim() : null;
+}
+
+export function obtenir_jeton_acces_memoire(): string | null {
+  return jeton_acces_memoire;
+}
+
+function lire_cookie(nom: string): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const prefixe = `${nom}=`;
+  const morceaux = document.cookie.split(';');
+  for (const m of morceaux) {
+    const propre = m.trim();
+    if (propre.startsWith(prefixe)) {
+      return decodeURIComponent(propre.slice(prefixe.length));
+    }
+  }
+  return null;
+}
+
+function construire_url_api(chemin: string): string {
+  if (/^https?:\/\//i.test(chemin)) return chemin;
+  const chemin_propre = chemin.startsWith('/') ? chemin : `/${chemin}`;
+  if (URL_BASE_API.endsWith('/api') && chemin_propre.startsWith('/api/')) {
+    return `${URL_BASE_API}${chemin_propre.slice(4)}`;
+  }
+  if (!URL_BASE_API.endsWith('/api') && !chemin_propre.startsWith('/api/')) {
+    return `${URL_BASE_API}/api${chemin_propre}`;
+  }
+  return `${URL_BASE_API}${chemin_propre}`;
+}
+
+export class ErreurApiDjango extends Error {
+  statut: number;
+  donnees: unknown;
+
+  constructor(message: string, statut: number, donnees?: unknown) {
+    super(message);
+    this.name = 'ErreurApiDjango';
+    this.statut = statut;
+    this.donnees = donnees;
+  }
+}
+
+export function extraire_message_erreur_drf(donnees: unknown, statut: number): string {
+  if (!donnees) return `Erreur serveur (${statut}).`;
+  if (typeof donnees === 'string') return donnees;
+  if (typeof donnees === 'object') {
+    const obj = donnees as Record<string, unknown>;
+    if (typeof obj.detail === 'string' && obj.detail.trim()) return obj.detail;
+    for (const valeur of Object.values(obj)) {
+      if (typeof valeur === 'string' && valeur.trim()) return valeur;
+      if (Array.isArray(valeur) && typeof valeur[0] === 'string' && valeur[0].trim()) {
+        return valeur[0];
+      }
+    }
+  }
+  return `Erreur serveur (${statut}).`;
+}
+
+async function rafraichir_jeton_api(): Promise<boolean> {
+  if (!est_mode_backend_actif()) return false;
+  if (promesse_rafraichissement) return promesse_rafraichissement;
+
+  promesse_rafraichissement = (async () => {
+    try {
+      const csrf = lire_cookie('csrftoken');
+      const reponse = await fetch(construire_url_api('/api/auth/refresh/'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(csrf ? { 'X-CSRFToken': csrf } : {}),
+        },
+        body: JSON.stringify({}),
+      });
+      if (!reponse.ok) {
+        definir_jeton_acces_memoire(null);
+        return false;
+      }
+      const donnees = (await reponse.json().catch(() => null)) as { access?: string } | null;
+      if (donnees?.access) {
+        definir_jeton_acces_memoire(donnees.access);
+      }
+      return true;
+    } catch {
+      definir_jeton_acces_memoire(null);
+      return false;
+    } finally {
+      promesse_rafraichissement = null;
+    }
+  })();
+
+  return promesse_rafraichissement;
+}
+
+export interface OptionsRequeteApi {
+  methode?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  corps?: unknown;
+  id_etablissement?: string;
+  sans_reessai_auth?: boolean;
+}
+
+export async function requete_api<T>(
+  chemin: string,
+  options: OptionsRequeteApi = {}
+): Promise<T> {
+  if (!est_mode_backend_actif()) {
+    throw new ErreurApiDjango('Backend API non configuré.', 0);
+  }
+
+  const methode = options.methode ?? 'GET';
+  const entetes: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (options.corps !== undefined) {
+    entetes['Content-Type'] = 'application/json';
+  }
+  if (jeton_acces_memoire) {
+    entetes.Authorization = `Bearer ${jeton_acces_memoire}`;
+  }
+  if (options.id_etablissement) {
+    entetes['X-Etablissement-Id'] = options.id_etablissement;
+  }
+  if (methode !== 'GET') {
+    const csrf = lire_cookie('csrftoken');
+    if (csrf) entetes['X-CSRFToken'] = csrf;
+  }
+
+  const executer = () =>
+    fetch(construire_url_api(chemin), {
+      method: methode,
+      credentials: 'include',
+      headers: entetes,
+      body: options.corps !== undefined ? JSON.stringify(options.corps) : undefined,
+    });
+
+  let reponse = await executer();
+
+  if (reponse.status === 401 && !options.sans_reessai_auth && !chemin.includes('/auth/token')) {
+    const rafraichi = await rafraichir_jeton_api();
+    if (rafraichi) {
+      if (jeton_acces_memoire) entetes.Authorization = `Bearer ${jeton_acces_memoire}`;
+      reponse = await executer();
+    }
+  }
+
+  if (reponse.status === 204) {
+    return undefined as T;
+  }
+
+  const texte = await reponse.text();
+  let donnees: unknown = null;
+  if (texte) {
+    try {
+      donnees = JSON.parse(texte);
+    } catch {
+      donnees = texte;
+    }
+  }
+
+  if (!reponse.ok) {
+    throw new ErreurApiDjango(extraire_message_erreur_drf(donnees, reponse.status), reponse.status, donnees);
+  }
+
+  return donnees as T;
+}
+
+export async function lister_tout_api<T>(
+  chemin: string,
+  id_etablissement?: string
+): Promise<T[]> {
+  const resultats: T[] = [];
+  let url_courante: string | null = chemin;
+  let garde = 0;
+
+  while (url_courante && garde < 25) {
+    garde += 1;
+    const page: T[] | { results?: T[]; next?: string | null } = await requete_api<
+      T[] | { results?: T[]; next?: string | null }
+    >(url_courante, { id_etablissement });
+
+    if (Array.isArray(page)) {
+      resultats.push(...page);
+      break;
+    }
+    if (page && Array.isArray(page.results)) {
+      resultats.push(...page.results);
+      url_courante = page.next ?? null;
+    } else {
+      break;
+    }
+  }
+  return resultats;
+}
+
+export interface ReponseSessionApi {
+  utilisateur: CompteUtilisateur;
+  etablissements: ConfigurationEtablissement[];
+  besoin_etablissement: boolean;
+  access?: string;
+}
+
+export function normaliser_utilisateur_api(brut: CompteUtilisateur): CompteUtilisateur {
+  return {
+    ...brut,
+    mot_de_passe_demo: '',
+    affiliations: Array.isArray(brut.affiliations) ? brut.affiliations : [],
+    ids_apprenants_lies: Array.isArray(brut.ids_apprenants_lies) ? brut.ids_apprenants_lies : [],
+  };
+}
+
+export async function connexion_api(
+  courriel: string,
+  mot_de_passe: string
+): Promise<ReponseSessionApi> {
+  const res = await requete_api<ReponseSessionApi>('/api/auth/token/', {
+    methode: 'POST',
+    corps: { courriel, mot_de_passe },
+    sans_reessai_auth: true,
+  });
+  if (res.access) definir_jeton_acces_memoire(res.access);
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function connexion_google_api(id_token: string): Promise<ReponseSessionApi> {
+  const res = await requete_api<ReponseSessionApi>('/api/auth/google/', {
+    methode: 'POST',
+    corps: { id_token },
+    sans_reessai_auth: true,
+  });
+  if (res.access) definir_jeton_acces_memoire(res.access);
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function charger_profil_api(): Promise<ReponseSessionApi> {
+  const res = await requete_api<ReponseSessionApi>('/api/auth/me/');
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function deconnexion_api(): Promise<void> {
+  try {
+    await requete_api('/api/auth/logout/', {
+      methode: 'POST',
+      corps: {},
+      sans_reessai_auth: true,
+    });
+  } catch {
+    // Nettoyage local assuré même si le serveur est injoignable
+  } finally {
+    definir_jeton_acces_memoire(null);
+  }
+}
+
+export async function changer_mot_de_passe_api(
+  nouveau_mot_de_passe: string,
+  ancien_mot_de_passe?: string
+): Promise<CompteUtilisateur> {
+  const res = await requete_api<{ utilisateur: CompteUtilisateur }>('/api/auth/password/change/', {
+    methode: 'POST',
+    corps: {
+      nouveau_mot_de_passe,
+      ...(ancien_mot_de_passe ? { ancien_mot_de_passe } : {}),
+    },
+  });
+  return normaliser_utilisateur_api(res.utilisateur);
+}
+
+export interface ReponseVerificationInvitationApi {
+  invitation: InvitationUtilisateur;
+  etablissement: Pick<ConfigurationEtablissement, 'id' | 'nom' | 'nom_court' | 'type'>;
+  utilisateur_existant: boolean;
+}
+
+export async function verifier_invitation_api(
+  jeton: string
+): Promise<ReponseVerificationInvitationApi> {
+  return requete_api<ReponseVerificationInvitationApi>(
+    `/api/auth/invitations/${encodeURIComponent(jeton.trim())}/`,
+    { sans_reessai_auth: true }
+  );
+}
+
+export async function activer_invitation_api(
+  jeton: string,
+  payload: { mot_de_passe?: string; mot_de_passe_actuel?: string }
+): Promise<ReponseSessionApi> {
+  const res = await requete_api<ReponseSessionApi>(
+    `/api/auth/invitations/${encodeURIComponent(jeton.trim())}/activer/`,
+    {
+      methode: 'POST',
+      corps: payload,
+      sans_reessai_auth: true,
+    }
+  );
+  if (res.access) definir_jeton_acces_memoire(res.access);
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function verifier_document_public_api(empreinte: string) {
+  return requete_api<{
+    valide: boolean;
+    numero_document: string;
+    type_document: string;
+    emis_le: string;
+    etablissement: string;
+    autorite_tutelle: string;
+  }>(`/api/documents/verifier/?empreinte=${encodeURIComponent(empreinte.trim())}`, {
+    sans_reessai_auth: true,
+  });
+}
+
+export interface DonneesHydratationEtablissement {
+  unites?: UniteAcademique[];
+  elements?: ElementPedagogique[];
+  enseignants?: PersonnelEnseignant[];
+  apprenants?: Apprenant[];
+  inscriptions?: InscriptionApprenant[];
+  paiements?: PaiementEnregistre[];
+  notes?: NoteEvaluation[];
+  presences?: PresenceEnregistree[];
+  emplois_du_temps?: CreneauEmploiDuTemps[];
+  evenements_calendrier?: EvenementCalendrierAcademique[];
+  documents?: DocumentOfficielEmis[];
+  partenaires?: PartenaireStage[];
+  soutenances?: SoutenanceMemoire[];
+  badges_attribues?: AttributionBadge[];
+  depenses?: DepenseEnregistree[];
+  paie?: BulletinPaie[];
+  communications?: MessageCommunication[];
+  articles_actualites?: ArticleActualite[];
+  fils_discussion?: FilDiscussionDirecte[];
+  notifications?: NotificationSysteme[];
+  cahiers_textes?: EntreeCahierTextes[];
+  ressources_lms?: RessourcePedagogiqueLms[];
+  devoirs_lms?: DevoirLms[];
+  remises_devoirs_lms?: RemiseDevoirLms[];
+  livres_bibliotheque?: LivreBibliotheque[];
+  emprunts_bibliotheque?: EmpruntBibliotheque[];
+  visites_infirmerie?: VisiteInfirmerie[];
+  incidents_discipline?: IncidentDiscipline[];
+  abonnements?: AbonnementService[];
+  inventaire?: ArticleInventaire[];
+  prets_materiels?: PretMateriel[];
+  anciens?: FicheAncienEtudiant[];
+  demandes_conge?: DemandeConge[];
+  journaux_audit?: EntreeJournalAudit[];
+  consentements_rgpd?: ConsentementRgpd[];
+  demandes_rgpd?: DemandeRgpd[];
+  journaux_importations?: LotImportation[];
+  utilisateurs?: CompteUtilisateur[];
+  invitations_utilisateurs?: InvitationUtilisateur[];
+}
+
+export async function hydrater_donnees_etablissement_api(
+  id_etablissement: string,
+  a_permission: (permission: IdentifiantPermission) => boolean
+): Promise<DonneesHydratationEtablissement> {
+  const base = `/api/etablissements/${encodeURIComponent(id_etablissement)}`;
+  const taches: Array<{
+    cle: keyof DonneesHydratationEtablissement;
+    promesse: Promise<unknown[]>;
+  }> = [];
+
+  const charger = (
+    cle: keyof DonneesHydratationEtablissement,
+    permission: IdentifiantPermission,
+    segment: string
+  ) => {
+    if (!a_permission(permission)) return;
+    taches.push({
+      cle,
+      promesse: lister_tout_api(`${base}/${segment}/`, id_etablissement),
+    });
+  };
+
+  charger('unites', 'pedagogie:voir', 'unites');
+  charger('elements', 'pedagogie:voir', 'elements');
+  charger('enseignants', 'rh:voir', 'enseignants');
+  charger('apprenants', 'apprenants:voir', 'apprenants');
+  charger('inscriptions', 'admissions:voir', 'inscriptions');
+  charger('paiements', 'finances:voir', 'paiements');
+  charger('notes', 'pedagogie:voir', 'notes');
+  charger('presences', 'pedagogie:voir', 'presences');
+  charger('emplois_du_temps', 'emplois_du_temps:voir', 'emplois-du-temps');
+  charger('evenements_calendrier', 'pedagogie:voir', 'calendrier');
+  charger('documents', 'documents:voir', 'documents');
+  charger('partenaires', 'stages:voir', 'partenaires');
+  charger('soutenances', 'stages:voir', 'soutenances');
+  charger('badges_attribues', 'badges:voir', 'badges');
+  charger('depenses', 'finances:voir', 'depenses');
+  charger('paie', 'rh:voir', 'paies');
+  charger('communications', 'communication:voir', 'communications');
+  charger('articles_actualites', 'actualites:voir', 'actualites');
+  charger('fils_discussion', 'messagerie:utiliser', 'messagerie');
+  charger('notifications', 'tableau_de_bord:voir', 'notifications');
+  charger('cahiers_textes', 'pedagogie:voir', 'cahiers-textes');
+  charger('ressources_lms', 'campus_numerique:voir', 'lms-ressources');
+  charger('devoirs_lms', 'campus_numerique:voir', 'lms-devoirs');
+  charger('remises_devoirs_lms', 'campus_numerique:voir', 'lms-remises');
+  charger('livres_bibliotheque', 'bibliotheque_materiels:voir', 'livres');
+  charger('emprunts_bibliotheque', 'bibliotheque_materiels:voir', 'emprunts');
+  charger('visites_infirmerie', 'services:voir', 'infirmerie');
+  charger('incidents_discipline', 'services:voir', 'discipline');
+  charger('abonnements', 'services:voir', 'abonnements-services');
+  charger('inventaire', 'bibliotheque_materiels:voir', 'inventaire');
+  charger('prets_materiels', 'bibliotheque_materiels:voir', 'prets-materiels');
+  charger('anciens', 'services:voir', 'anciens');
+  charger('demandes_conge', 'rh:voir', 'conges');
+  charger('journaux_audit', 'audit:voir', 'audit');
+  charger('consentements_rgpd', 'rgpd:gerer', 'rgpd-consentements');
+  charger('demandes_rgpd', 'rgpd:gerer', 'rgpd-demandes');
+  charger('journaux_importations', 'importations:gerer', 'importations');
+  charger('utilisateurs', 'comptes:gerer', 'utilisateurs');
+  charger('invitations_utilisateurs', 'comptes:gerer', 'invitations');
+
+  const resultats = await Promise.allSettled(taches.map((t) => t.promesse));
+  const sortie: DonneesHydratationEtablissement = {};
+
+  resultats.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      const cle = taches[idx].cle;
+      if (cle === 'utilisateurs') {
+        sortie.utilisateurs = (res.value as CompteUtilisateur[]).map(normaliser_utilisateur_api);
+      } else if (cle === 'invitations_utilisateurs') {
+        sortie.invitations_utilisateurs = (res.value as InvitationUtilisateur[]).map((inv) => ({
+          ...inv,
+          jeton: inv.jeton ?? '',
+          invite_par_id: inv.invite_par_id ?? '',
+          sujet_courriel: inv.sujet_courriel ?? '',
+          apercu_texte_courriel: inv.apercu_texte_courriel ?? '',
+        }));
+      } else {
+        (sortie as Record<string, unknown>)[cle] = res.value;
+      }
+    }
+  });
+
+  if (Array.isArray(sortie.devoirs_lms)) {
+    const remises = sortie.remises_devoirs_lms ?? [];
+    const apprenants = sortie.apprenants ?? [];
+    sortie.devoirs_lms = sortie.devoirs_lms.map((d) => {
+      const rendus_devoir = remises.filter(
+        (r) => r.id_devoir === d.id && r.statut !== 'ASSIGNE'
+      ).length;
+      const attendus_unite = apprenants.filter((a) => a.id_unite === d.id_unite).length;
+      return {
+        ...d,
+        publie_le: d.publie_le ?? d.date_limite,
+        cree_par: d.cree_par ?? '',
+        nombre_rendus: typeof d.nombre_rendus === 'number' ? d.nombre_rendus : rendus_devoir,
+        total_attendu:
+          typeof d.total_attendu === 'number' && d.total_attendu > 0
+            ? d.total_attendu
+            : attendus_unite > 0
+              ? attendus_unite
+              : 15,
+        pieces_jointes: Array.isArray(d.pieces_jointes) ? d.pieces_jointes : [],
+        criteres_grille: Array.isArray(d.criteres_grille) ? d.criteres_grille : [],
+        commentaires_classe: Array.isArray(d.commentaires_classe) ? d.commentaires_classe : [],
+      };
+    });
+  }
+
+  return sortie;
+}

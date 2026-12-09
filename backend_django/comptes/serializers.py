@@ -1,4 +1,4 @@
-"""Sérialiseurs utilisateurs et affiliations RBAC."""
+"""Sérialiseurs utilisateurs, affiliations RBAC et invitations."""
 from rest_framework import serializers
 
 from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
@@ -42,6 +42,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "courriel",
             "est_super_admin_plateforme",
             "affiliations",
         ]
@@ -61,6 +62,26 @@ class CreationUtilisateurTenantSerializer(serializers.Serializer):
     )
 
 
+class ModificationUtilisateurTenantSerializer(serializers.Serializer):
+    """Sérialiseur scopé pour la mise à jour d'un collaborateur par un administrateur d'établissement."""
+
+    id_role = serializers.ChoiceField(choices=AffiliationEtablissement.ROLES, required=False)
+    fonction_locale = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    est_actif = serializers.BooleanField(required=False)
+    double_facteur_actif = serializers.BooleanField(required=False)
+    nom_complet = serializers.CharField(max_length=160, required=False)
+    telephone = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    ids_apprenants_lies = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+    )
+
+
+class ChangementMotDePasseSerializer(serializers.Serializer):
+    ancien_mot_de_passe = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    nouveau_mot_de_passe = serializers.CharField(min_length=8, write_only=True)
+
+
 class InvitationUtilisateurSerializer(serializers.ModelSerializer):
     id_etablissement = serializers.CharField(source="etablissement_id", read_only=True)
     nom_etablissement = serializers.CharField(source="etablissement.nom", read_only=True)
@@ -70,7 +91,6 @@ class InvitationUtilisateurSerializer(serializers.ModelSerializer):
         model = InvitationUtilisateur
         fields = [
             "id",
-            "jeton",
             "id_etablissement",
             "nom_etablissement",
             "nom_complet",
@@ -115,5 +135,5 @@ class CreationInvitationsGroupeSerializer(serializers.Serializer):
 
 
 class ActivationInvitationSerializer(serializers.Serializer):
-    mot_de_passe = serializers.CharField(min_length=8, write_only=True)
-
+    mot_de_passe = serializers.CharField(min_length=8, write_only=True, required=False, allow_blank=True)
+    mot_de_passe_actuel = serializers.CharField(write_only=True, required=False, allow_blank=True)

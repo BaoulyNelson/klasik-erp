@@ -92,10 +92,13 @@ export interface IdentiteAuthentificationGoogle {
   courriel: string;
   nom_affiche: string;
   url_photo?: string;
+  id_token_google?: string;
 }
 
 export async function connecter_avec_popup_google(): Promise<IdentiteAuthentificationGoogle> {
   const resultat = await signInWithPopup(auth_firebase, fournisseur_google);
+  const identifiant_google = GoogleAuthProvider.credentialFromResult(resultat);
+  const id_token_google = identifiant_google?.idToken ?? undefined;
   const utilisateur_fb = resultat.user;
   if (!utilisateur_fb.email) {
     const { traduire_ui } = await import('../configuration/internationalisation');
@@ -148,6 +151,7 @@ export async function connecter_avec_popup_google(): Promise<IdentiteAuthentific
     courriel: utilisateur_fb.email,
     nom_affiche,
     url_photo,
+    id_token_google,
   };
 }
 

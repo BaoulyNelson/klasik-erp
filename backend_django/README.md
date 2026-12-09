@@ -26,14 +26,41 @@ python -m venv .venv
 # Linux/macOS : source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
+python manage.py makemigrations
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver 8000
 ```
 
-Vérification de la suite de tests :
+## Branchement avec le frontend React / Vite
+
+À la racine du projet (`.env` ou `.env.local`), deux modes de connexion au backend Django sont disponibles :
+
+1. **Via le proxy Vite (recommandé en développement local, cookies `HttpOnly` et CSRF sur la même origine `http://localhost:3000`)** :
+   ```env
+   VITE_API_URL="/api"
+   VITE_API_PROXY="http://127.0.0.1:8000"
+   ```
+2. **En direct vers le domaine API (production ou CORS)** :
+   ```env
+   VITE_API_URL="http://127.0.0.1:8000"
+   ```
+   En production HTTPS, configurez `DJANGO_CORS_ALLOWED_ORIGINS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `DJANGO_ALLOWED_HOSTS` et `DJANGO_SECURE_COOKIES=true` dans `backend_django/.env`.
+
+3. **Mode aperçu autonome (sans backend)** :
+   Laissez `VITE_API_URL=""` (valeur par défaut). Le frontend utilise alors le stockage local du navigateur avec les données de démonstration.
+
+Puis démarrez le frontend :
+
+```bash
+npm install
+npm run dev
+```
+
+## Vérification de la suite de tests backend
 
 ```bash
 python manage.py check
 python manage.py test api
 ```
+

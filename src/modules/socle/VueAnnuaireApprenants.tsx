@@ -104,7 +104,7 @@ export const VueAnnuaireApprenants: React.FC = () => {
     return <VueDossier360 id_apprenant={id_apprenant_selectionne} />;
   }
 
-  const gerer_ajout_direct = (e: React.FormEvent) => {
+  const gerer_ajout_direct = async (e: React.FormEvent) => {
     e.preventDefault();
     const unite = unites_etablissement.find((u) => u.id === aj_id_unite) ?? unites_etablissement[0];
     if (!aj_prenom.trim() || !aj_nom.trim() || !unite) return;
@@ -152,7 +152,7 @@ export const VueAnnuaireApprenants: React.FC = () => {
       pieces_manquantes: terminologie.pieces_admission_requises,
     };
 
-    const ok = inscrire_apprenant(nouveau, undefined, {
+    const ok = await inscrire_apprenant(nouveau, undefined, {
       type_inscription: 'NOUVELLE',
       montant_brut_htg: brut,
       pieces_fournies: [],

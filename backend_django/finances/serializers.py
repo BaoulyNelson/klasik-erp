@@ -1,23 +1,28 @@
-"""Sérialiseurs finances : mode de paiement par pays et calcul brut/net paie côté serveur."""
+"""Sérialiseurs finances : mode de paiement par pays, validation cross-tenant et calcul brut/net paie serveur."""
 from rest_framework import serializers
 
+from api.mixins import TenantSerializerValidationMixin
 from api.validators import calculer_bulletin_paie, obtenir_modes_paiement_pays
 from etablissements.models import Etablissement
 from finances.models import BulletinPaie, DepenseEnregistree, PaiementEnregistre
 
 
-class PaiementEnregistreSerializer(serializers.ModelSerializer):
+class PaiementEnregistreSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = PaiementEnregistre
         fields = "__all__"
-        read_only_fields = ["id_etablissement", "paye_le"]
+        read_only_fields = [
+            "id_etablissement",
+            "numero_recu",
+            "encaisse_par",
+            "statut",
+            "paye_le",
+        ]
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)
         etab_id = self.context.get("etablissement_id")
         etab = Etablissement.objects.filter(id=etab_id).first()
-        apprenant = attrs.get("id_apprenant")
-        if apprenant and str(apprenant.id_etablissement_id) != str(etab_id):
-            raise serializers.ValidationError({"id_apprenant": "Apprenant hors de l'établissement actif."})
         if float(attrs.get("montant_htg", 0)) <= 0:
             raise serializers.ValidationError({"montant_htg": "Le montant doit être strictement positif."})
         mode = attrs.get("mode_paiement")
@@ -28,7 +33,7 @@ class PaiementEnregistreSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class DepenseEnregistreeSerializer(serializers.ModelSerializer):
+class DepenseEnregistreeSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = DepenseEnregistree
         fields = "__all__"
@@ -40,7 +45,7 @@ class DepenseEnregistreeSerializer(serializers.ModelSerializer):
         return valeur
 
 
-class BulletinPaieSerializer(serializers.ModelSerializer):
+class BulletinPaieSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = BulletinPaie
         fields = "__all__"
@@ -52,11 +57,7 @@ class BulletinPaieSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
-        etab_id = self.context.get("etablissement_id") or getattr(self.instance, "id_etablissement_id", None)
-        personnel = attrs.get("id_personnel")
-        if personnel and str(personnel.id_etablissement_id) != str(etab_id):
-            raise serializers.ValidationError({"id_personnel": "Employé hors de l'établissement actif."})
-
+        attrs = super().validate(attrs)
         base = attrs.get("salaire_base_htg", getattr(self.instance, "salaire_base_htg", 0.0))
         primes = attrs.get("primes_htg", getattr(self.instance, "primes_htg", 0.0))
         retenues = attrs.get("retenues_htg", getattr(self.instance, "retenues_htg", 0.0))

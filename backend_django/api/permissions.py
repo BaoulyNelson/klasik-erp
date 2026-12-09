@@ -328,7 +328,15 @@ class PermissionTenantRBAC(BasePermission):
 
     def has_object_permission(self, request, view, obj) -> bool:
         etablissement_id = view.obtenir_id_etablissement_courant()
-        obj_etab_id = getattr(obj, "id_etablissement_id", None) or getattr(obj, "id_etablissement", None)
+        obj_etab_id = (
+            getattr(obj, "id_etablissement_id", None)
+            or getattr(obj, "etablissement_id", None)
+            or getattr(obj, "id_etablissement", None)
+        )
+        if not obj_etab_id:
+            affiliations = getattr(obj, "affiliations", None)
+            if affiliations is not None and affiliations.filter(etablissement_id=etablissement_id).exists():
+                obj_etab_id = etablissement_id
         if not obj_etab_id or str(obj_etab_id) != str(etablissement_id):
             return False
         permission_requise = view.obtenir_permission_requise(request)

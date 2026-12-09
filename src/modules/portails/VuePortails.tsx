@@ -81,7 +81,7 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
     documents_etablissement,
     devoirs_lms_etablissement,
     remises_devoirs_etablissement,
-    encaisser_paiement,
+    declarer_paiement_portail,
     definir_route_active,
     ajouter_toast,
   } = utiliserErp();
@@ -113,9 +113,8 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
         (a) => (a.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase()
       );
       if (par_courriel) return [par_courriel];
-      return apprenants_etablissement.slice(0, 1);
     }
-    return apprenants_etablissement.slice(0, 2);
+    return [];
   }, [
     type_portail,
     peut_simuler_profil_apprenant,
@@ -125,7 +124,7 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
   ]);
 
   const [id_apprenant_selectionne, definir_id_apprenant_selectionne] = useState(
-    apprenants_lies[0]?.id ?? apprenants_etablissement[0]?.id ?? ''
+    apprenants_lies[0]?.id ?? ''
   );
 
   useEffect(() => {
@@ -159,9 +158,8 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
   }, [devise_active, etablissement_actif.taux_change_usd]);
 
   const apprenant_suivi =
-    apprenants_etablissement.find((apprenant) => apprenant.id === id_apprenant_selectionne) ??
-    apprenants_lies[0] ??
-    apprenants_etablissement[0];
+    apprenants_lies.find((apprenant) => apprenant.id === id_apprenant_selectionne) ??
+    apprenants_lies[0];
 
   const unite = unites_etablissement.find((u) => u.id === apprenant_suivi?.id_unite);
   const solde = apprenant_suivi
@@ -361,6 +359,23 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
             </div>
           </Carte>
         </div>
+      </div>
+    );
+  }
+
+  if (!apprenant_suivi) {
+    return (
+      <div className="max-w-2xl">
+        <Carte rembourrage="grand" className="space-y-2">
+          <h2 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
+            {t_ui("Aucun dossier apprenant rattaché à votre compte")}
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            {t_ui("Par mesure de confidentialité, seuls les dossiers explicitement associés à votre compte ou à votre adresse courriel sont consultables ici. Contactez la scolarité de {p0} pour finaliser le rattachement.", {
+              p0: etablissement_actif.nom_court,
+            })}
+          </p>
+        </Carte>
       </div>
     );
   }
@@ -912,7 +927,7 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
                 disabled={!reference_paiement.trim() || !apprenant_suivi || montant_declare <= 0}
                 onClick={() => {
                   if (!apprenant_suivi) return;
-                  encaisser_paiement(
+                  declarer_paiement_portail(
                     apprenant_suivi.id,
                     convertir_devise_vers_pivot(
                       montant_declare,
@@ -920,13 +935,12 @@ export const VuePortails: React.FC<ProprietesVuePortails> = ({ type_portail }) =
                       etablissement_actif.taux_change_usd
                     ),
                     canal_paiement,
-                    'Paiement déclaré depuis portail',
                     reference_paiement
                   );
                   definir_reference_paiement('');
                 }}
               >
-                {t_ui("Envoyer la référence de paiement")}
+                {t_ui("Soumettre la référence à l’Économat")}
               </Bouton>
             </div>
           )}

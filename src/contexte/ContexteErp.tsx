@@ -13,6 +13,8 @@ import {
   traduire_ui,
 } from '../configuration/internationalisation';
 import { traduire_mode_paiement } from '../configuration/regions_devises';
+import { obtenir_definition_forfait } from '../configuration/forfaits_saas';
+import { EST_MODE_DEMO } from '../configuration/mode_demo';
 import { DictionnaireTerminologie, obtenir_terminologie } from '../configuration/terminologie';
 import {
   generer_code_otp,
@@ -33,6 +35,21 @@ import {
   recalculer_repartition_echeancier,
 } from '../utilitaires/echeancier';
 import { connecter_avec_popup_google, deconnecter_firebase } from '../services/service_firebase';
+import {
+  activer_invitation_api,
+  changer_mot_de_passe_api,
+  charger_profil_api,
+  connexion_api,
+  connexion_google_api,
+  deconnexion_api,
+  ErreurApiDjango,
+  est_mode_backend_actif,
+  hydrater_donnees_etablissement_api,
+  lister_tout_api,
+  normaliser_utilisateur_api,
+  requete_api,
+  verifier_invitation_api,
+} from '../services/client_api_django';
 import {
   APPRENANTS_INITIAUX,
   DOCUMENTS_INITIAUX,
@@ -119,6 +136,7 @@ import {
   LivreBibliotheque,
   LotImportation,
   MessageCommunication,
+  MessageDirect,
   MessageToast,
   NoteEvaluation,
   NotificationSysteme,
@@ -143,6 +161,42 @@ import {
 
 const CLE_STOCKAGE_ETAT = 'klasik_etat_erp_v4';
 const CLE_STOCKAGE_SESSION = 'klasik_session_v4';
+const EST_MODE_BACKEND = est_mode_backend_actif();
+const EST_MODE_DEMO_ACTIF = EST_MODE_DEMO && !EST_MODE_BACKEND;
+const CONVERSION_LANGUE_PREFEREE: Record<string, LangueSupportee> = {
+  Français: 'fr',
+  'Créole haïtien': 'ht',
+  English: 'en',
+  Español: 'es',
+  fr: 'fr',
+  ht: 'ht',
+  en: 'en',
+  es: 'es',
+};
+
+const UTILISATEUR_INVITE_VIDE: CompteUtilisateur = {
+  id: '__invite__',
+  nom_complet: '',
+  courriel: '',
+  telephone: '',
+  mot_de_passe_demo: '',
+  initiales_avatar: '?',
+  affiliations: [],
+  est_super_admin_plateforme: false,
+  est_actif: true,
+};
+
+const ETABLISSEMENT_NEUTRE_VIDE: ConfigurationEtablissement = {
+  ...ETABLISSEMENTS_INITIAUX[0],
+  id: '__aucun__',
+  code: 'ERP',
+  nom: 'Plateforme SaaS',
+  nom_court: 'Klasik',
+  nom_direction: '',
+  courriel: '',
+  telephone: '',
+  comptes_bancaires: [],
+};
 
 export interface SaisieFondateurEtablissement {
   nom_complet: string;
@@ -274,7 +328,57 @@ function obtenir_etat_persiste_defaut(): EtatPersiste {
   };
 }
 
+function obtenir_etat_backend_vide(): EtatPersiste {
+  return {
+    configuration_plateforme: CONFIGURATION_PLATEFORME_DEFAUT,
+    etablissements: [],
+    utilisateurs: [],
+    invitations_utilisateurs: [],
+    unites: [],
+    elements: [],
+    enseignants: [],
+    apprenants: [],
+    inscriptions: [],
+    paiements: [],
+    notes: [],
+    presences: [],
+    emplois_du_temps: [],
+    evenements_calendrier: [],
+    documents: [],
+    partenaires: [],
+    depenses: [],
+    paie: [],
+    communications: [],
+    cahiers_textes: [],
+    soutenances: [],
+    livres_bibliotheque: [],
+    emprunts_bibliotheque: [],
+    visites_infirmerie: [],
+    incidents_discipline: [],
+    abonnements: [],
+    inventaire: [],
+    prets_materiels: [],
+    anciens: [],
+    ressources_lms: [],
+    devoirs_lms: [],
+    remises_devoirs_lms: [],
+    articles_actualites: [],
+    consentements_rgpd: [],
+    demandes_rgpd: [],
+    fils_discussion: [],
+    badges_attribues: [],
+    journaux_importations: [],
+    demandes_conge: [],
+    journaux_audit: [],
+    file_hors_ligne: [],
+    surcharges_permissions: {},
+  };
+}
+
 function charger_etat_initial(): EtatPersiste {
+  if (EST_MODE_BACKEND) {
+    return obtenir_etat_backend_vide();
+  }
   const defaut = obtenir_etat_persiste_defaut();
   try {
     const brut = localStorage.getItem(CLE_STOCKAGE_ETAT);
@@ -436,22 +540,30 @@ function charger_session_initiale(): SessionPersistee {
       return {
         mode_affichage: 'accueil',
         est_authentifie: false,
-        id_utilisateur_actif: UTILISATEURS_INITIAUX[1].id,
-        id_etablissement_actif: ETABLISSEMENTS_INITIAUX[0].id,
+        id_utilisateur_actif: EST_MODE_BACKEND ? '' : UTILISATEURS_INITIAUX[1].id,
+        id_etablissement_actif: EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id,
         route_active: 'tableau_de_bord',
         langue_active: langue_navigateur,
       };
     }
     const analyse = JSON.parse(brut) as Partial<SessionPersistee>;
-    const mode_resolu = analyse.mode_affichage === 'espace_travail' ? 'espace_travail' : 'accueil';
+    const mode_resolu = EST_MODE_BACKEND
+      ? 'accueil'
+      : analyse.mode_affichage === 'espace_travail'
+        ? 'espace_travail'
+        : 'accueil';
     return {
       mode_affichage: mode_resolu,
-      est_authentifie:
-        typeof analyse.est_authentifie === 'boolean'
+      est_authentifie: EST_MODE_BACKEND
+        ? false
+        : typeof analyse.est_authentifie === 'boolean'
           ? analyse.est_authentifie
           : mode_resolu === 'espace_travail',
-      id_utilisateur_actif: analyse.id_utilisateur_actif || UTILISATEURS_INITIAUX[1].id,
-      id_etablissement_actif: analyse.id_etablissement_actif || ETABLISSEMENTS_INITIAUX[0].id,
+      id_utilisateur_actif: EST_MODE_BACKEND
+        ? ''
+        : analyse.id_utilisateur_actif || UTILISATEURS_INITIAUX[1].id,
+      id_etablissement_actif:
+        analyse.id_etablissement_actif || (EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id),
       route_active: analyse.route_active || 'tableau_de_bord',
       langue_active:
         analyse.langue_active && ['fr', 'en', 'ht', 'es'].includes(analyse.langue_active)
@@ -462,8 +574,8 @@ function charger_session_initiale(): SessionPersistee {
     return {
       mode_affichage: 'accueil',
       est_authentifie: false,
-      id_utilisateur_actif: UTILISATEURS_INITIAUX[1].id,
-      id_etablissement_actif: ETABLISSEMENTS_INITIAUX[0].id,
+      id_utilisateur_actif: EST_MODE_BACKEND ? '' : UTILISATEURS_INITIAUX[1].id,
+      id_etablissement_actif: EST_MODE_BACKEND ? '' : ETABLISSEMENTS_INITIAUX[0].id,
       route_active: 'tableau_de_bord',
       langue_active: langue_navigateur,
     };
@@ -559,14 +671,14 @@ interface ValeurContexteErp {
     nouvelles_unites: UniteAcademique[],
     nouveaux_elements: ElementPedagogique[],
     compte_fondateur?: SaisieFondateurEtablissement
-  ) => boolean;
+  ) => Promise<boolean>;
   supprimer_etablissement: (id_etablissement: string) => boolean;
   connecter_utilisateur: (id_utilisateur: string, id_etablissement_prefere?: string) => void;
   connecter_avec_google: () => Promise<{ ok: boolean; besoin_etablissement?: boolean; erreur?: string }>;
   authentifier_par_identifiants: (
     identifiant: string,
     mot_de_passe: string
-  ) => { ok: boolean; erreur?: string };
+  ) => Promise<{ ok: boolean; erreur?: string }>;
   demander_reinitialisation_mot_de_passe: (identifiant: string) => {
     ok: boolean;
     erreur?: string;
@@ -615,7 +727,7 @@ interface ValeurContexteErp {
   // Actions métier
   ajouter_unite_academique: (
     unite: Omit<UniteAcademique, 'id' | 'id_etablissement'>
-  ) => UniteAcademique;
+  ) => UniteAcademique | null;
   modifier_unite_academique: (
     id_unite: string,
     modifications: Partial<UniteAcademique>
@@ -630,7 +742,7 @@ interface ValeurContexteErp {
   ) => number;
   ajouter_element_pedagogique: (
     element: Omit<ElementPedagogique, 'id' | 'id_etablissement'>
-  ) => ElementPedagogique;
+  ) => ElementPedagogique | null;
   modifier_element_pedagogique: (
     id_element: string,
     modifications: Partial<ElementPedagogique>
@@ -638,7 +750,7 @@ interface ValeurContexteErp {
   supprimer_element_pedagogique: (id_element: string) => boolean;
   ajouter_personnel_enseignant: (
     enseignant: Omit<PersonnelEnseignant, 'id' | 'id_etablissement'>
-  ) => PersonnelEnseignant;
+  ) => PersonnelEnseignant | null;
   modifier_personnel_enseignant: (
     id_enseignant: string,
     modifications: Partial<PersonnelEnseignant>
@@ -662,7 +774,7 @@ interface ValeurContexteErp {
       option_transport?: boolean;
       observations?: string;
     }
-  ) => boolean;
+  ) => Promise<boolean>;
   reinscrire_apprenant: (saisie: {
     id_apprenant: string;
     id_unite: string;
@@ -675,7 +787,7 @@ interface ValeurContexteErp {
     pieces_fournies: string[];
     observations?: string;
     paiement_initial?: Omit<PaiementEnregistre, 'id' | 'id_etablissement'>;
-  }) => InscriptionApprenant | null;
+  }) => Promise<InscriptionApprenant | null>;
   modifier_inscription: (
     id_inscription: string,
     modifications_inscription: Partial<InscriptionApprenant>,
@@ -693,7 +805,13 @@ interface ValeurContexteErp {
     libelle: string,
     code_reference?: string,
     libelle_compte_bancaire?: string
-  ) => PaiementEnregistre;
+  ) => Promise<PaiementEnregistre | null>;
+  declarer_paiement_portail: (
+    id_apprenant: string,
+    montant_htg: number,
+    mode_paiement: PaiementEnregistre['mode_paiement'],
+    code_reference: string
+  ) => boolean;
   annuler_paiement: (id_paiement: string, motif: string) => void;
   enregistrer_note: (entree: Omit<NoteEvaluation, 'id' | 'id_etablissement'>) => void;
   modifier_note: (id_note: string, modifications: Partial<NoteEvaluation>) => boolean;
@@ -717,7 +835,7 @@ interface ValeurContexteErp {
   supprimer_creneau_emploi_du_temps: (id_creneau: string) => void;
   ajouter_evenement_calendrier: (
     evenement: Omit<EvenementCalendrierAcademique, 'id' | 'id_etablissement'>
-  ) => EvenementCalendrierAcademique;
+  ) => EvenementCalendrierAcademique | null;
   modifier_evenement_calendrier: (
     id_evenement: string,
     modifications: Partial<EvenementCalendrierAcademique>
@@ -734,7 +852,7 @@ interface ValeurContexteErp {
   attribuer_stage: (id_apprenant: string, nom_entreprise: string) => void;
   ajouter_partenaire_stage: (
     partenaire: Omit<PartenaireStage, 'id' | 'id_etablissement'>
-  ) => PartenaireStage;
+  ) => PartenaireStage | null;
   modifier_partenaire_stage: (
     id_partenaire: string,
     modifications: Partial<PartenaireStage>
@@ -793,7 +911,7 @@ interface ValeurContexteErp {
   emettre_document_officiel: (
     id_apprenant: string,
     type_document: string
-  ) => DocumentOfficielEmis | null;
+  ) => Promise<DocumentOfficielEmis | null>;
   envoyer_communication: (
     message: Omit<MessageCommunication, 'id' | 'id_etablissement' | 'envoye_le' | 'envoye_par'>
   ) => void;
@@ -827,7 +945,7 @@ interface ValeurContexteErp {
   supprimer_article_inventaire: (id_article: string) => boolean;
   preter_materiel: (
     pret: Omit<PretMateriel, 'id' | 'id_etablissement' | 'retourne_le' | 'etat_retour'>
-  ) => boolean;
+  ) => Promise<boolean>;
   retourner_materiel: (
     id_pret: string,
     etat_retour?: EtatMateriel,
@@ -843,7 +961,7 @@ interface ValeurContexteErp {
   supprimer_incident_discipline: (id_incident: string) => void;
   ajouter_ancien_etudiant: (
     ancien: Omit<FicheAncienEtudiant, 'id' | 'id_etablissement'>
-  ) => FicheAncienEtudiant;
+  ) => FicheAncienEtudiant | null;
   modifier_ancien_etudiant: (
     id_ancien: string,
     modifications: Partial<FicheAncienEtudiant>
@@ -951,7 +1069,7 @@ interface ValeurContexteErp {
     id_utilisateur: string,
     nouveau_mot_de_passe: string,
     options?: { doit_changer_mot_de_passe?: boolean }
-  ) => boolean;
+  ) => Promise<boolean>;
   deverrouiller_compte_utilisateur: (id_utilisateur: string) => void;
   creer_invitation_individuelle: (saisie: {
     id_etablissement?: string;
@@ -961,7 +1079,7 @@ interface ValeurContexteErp {
     id_role: IdentifiantRole;
     fonction_locale: string;
     double_facteur_actif?: boolean;
-  }) => { ok: boolean; invitation?: InvitationUtilisateur; erreur?: string };
+  }) => Promise<{ ok: boolean; invitation?: InvitationUtilisateur; erreur?: string }>;
   creer_invitations_groupe: (saisie: {
     id_etablissement?: string;
     origine: Extract<OrigineInvitation, 'GROUPE_TEXTE' | 'GROUPE_EXCEL'>;
@@ -973,15 +1091,15 @@ interface ValeurContexteErp {
       id_role: IdentifiantRole;
       fonction_locale: string;
     }[];
-  }) => {
+  }) => Promise<{
     ok: boolean;
     creees: number;
     ignorees: number;
     invitations: InvitationUtilisateur[];
     erreur?: string;
-  };
-  renvoyer_invitation: (id_invitation: string) => InvitationUtilisateur | null;
-  revoquer_invitation: (id_invitation: string) => boolean;
+  }>;
+  renvoyer_invitation: (id_invitation: string) => Promise<InvitationUtilisateur | null>;
+  revoquer_invitation: (id_invitation: string) => Promise<boolean>;
   supprimer_invitation: (id_invitation: string) => void;
   resoudre_invitation_par_jeton: (jeton: string) => {
     trouve: boolean;
@@ -992,8 +1110,9 @@ interface ValeurContexteErp {
   };
   activer_invitation_avec_mot_de_passe: (
     jeton: string,
-    mot_de_passe: string
-  ) => { ok: boolean; erreur?: string };
+    mot_de_passe: string,
+    mot_de_passe_actuel?: string
+  ) => Promise<{ ok: boolean; erreur?: string }>;
   importer_donnees_lot: (saisie: {
     cible: LotImportation['cible'];
     nom_fichier: string;
@@ -1020,7 +1139,7 @@ interface ValeurContexteErp {
     role_interlocuteur: string;
     categorie: FilDiscussionDirecte['categorie'];
     message_initial: string;
-  }) => string;
+  }) => Promise<string>;
   envoyer_message_direct: (id_fil: string, contenu: string) => void;
   marquer_fil_lu: (id_fil: string) => void;
   mettre_a_jour_profil_utilisateur: (
@@ -1047,11 +1166,11 @@ interface ValeurContexteErp {
   modifier_mon_mot_de_passe: (
     mot_de_passe_actuel: string,
     nouveau_mot_de_passe: string
-  ) => boolean;
-  finaliser_changement_mot_de_passe_obligatoire: (nouveau_mot_de_passe: string) => {
+  ) => Promise<boolean>;
+  finaliser_changement_mot_de_passe_obligatoire: (nouveau_mot_de_passe: string) => Promise<{
     ok: boolean;
     erreur?: string;
-  };
+  }>;
   mettre_a_jour_configuration_plateforme: (
     modifications: Partial<ConfigurationPlateforme>
   ) => void;
@@ -1135,8 +1254,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [notifications_toast, definir_notifications_toast] = useState<MessageToast[]>([]);
-  const [notifications, definir_notifications] =
-    useState<NotificationSysteme[]>(NOTIFICATIONS_INITIALES);
+  const [notifications, definir_notifications] = useState<NotificationSysteme[]>(() =>
+    EST_MODE_BACKEND ? [] : NOTIFICATIONS_INITIALES
+  );
   const [jeton_invitation_actif, definir_jeton_invitation_actif] = useState<string | null>(() =>
     lire_jeton_invitation_url()
   );
@@ -1168,8 +1288,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     Record<string, { code: string; expire_le: number }>
   >({});
 
-  // Persistance automatique dans localStorage
+  // Persistance automatique dans localStorage (mode aperçu autonome uniquement)
   useEffect(() => {
+    if (EST_MODE_BACKEND) return;
     try {
       localStorage.setItem(CLE_STOCKAGE_ETAT, JSON.stringify(etat));
     } catch {
@@ -1179,14 +1300,23 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     try {
-      const session: SessionPersistee = {
-        mode_affichage,
-        est_authentifie,
-        id_utilisateur_actif,
-        id_etablissement_actif,
-        route_active,
-        langue_active,
-      };
+      const session: SessionPersistee = EST_MODE_BACKEND
+        ? {
+            mode_affichage: 'accueil',
+            est_authentifie: false,
+            id_utilisateur_actif: '',
+            id_etablissement_actif,
+            route_active,
+            langue_active,
+          }
+        : {
+            mode_affichage,
+            est_authentifie,
+            id_utilisateur_actif,
+            id_etablissement_actif,
+            route_active,
+            langue_active,
+          };
       localStorage.setItem(CLE_STOCKAGE_SESSION, JSON.stringify(session));
     } catch {
       // Ignorer les erreurs de stockage
@@ -1240,7 +1370,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     () =>
       etat.utilisateurs.find((u) => u.id === id_utilisateur_actif) ??
       etat.utilisateurs[0] ??
-      UTILISATEURS_INITIAUX[0],
+      (EST_MODE_BACKEND ? UTILISATEUR_INVITE_VIDE : UTILISATEURS_INITIAUX[0]),
     [etat.utilisateurs, id_utilisateur_actif]
   );
 
@@ -1262,7 +1392,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     return (
       etat.etablissements.find((e) => e.id === id_etablissement_actif) ??
       etat.etablissements[0] ??
-      ETABLISSEMENTS_INITIAUX[0]
+      (EST_MODE_BACKEND ? ETABLISSEMENT_NEUTRE_VIDE : ETABLISSEMENTS_INITIAUX[0])
     );
   }, [etablissements_accessibles, etat.etablissements, id_etablissement_actif]);
 
@@ -1288,7 +1418,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const id_role_actif: IdentifiantRole = useMemo(() => {
-    if (surcharge_role && ROLES[surcharge_role]) return surcharge_role;
+    if (
+      surcharge_role &&
+      utilisateur_actif.est_super_admin_plateforme &&
+      ROLES[surcharge_role]
+    ) {
+      return surcharge_role;
+    }
     if (utilisateur_actif.est_super_admin_plateforme) return 'SUPER_ADMIN';
     const affiliation = utilisateur_actif.affiliations.find(
       (a) => a.id_etablissement === etablissement_actif.id
@@ -1358,12 +1494,274 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [obtenir_permissions_role, etablissement_actif.id, id_role_actif]
   );
 
+  const ref_utilisateur_actif = React.useRef(utilisateur_actif);
+  ref_utilisateur_actif.current = utilisateur_actif;
+  const ref_surcharges_permissions = React.useRef(etat.surcharges_permissions);
+  ref_surcharges_permissions.current = etat.surcharges_permissions;
+  const ref_surcharge_role = React.useRef(surcharge_role);
+  ref_surcharge_role.current = surcharge_role;
+
+  const rafraichir_donnees_etablissement_courant = useCallback(
+    async (
+      id_etab: string,
+      role_cible?: IdentifiantRole,
+      utilisateur_cible?: CompteUtilisateur
+    ) => {
+      if (!EST_MODE_BACKEND) return;
+      const user = utilisateur_cible ?? ref_utilisateur_actif.current;
+      if (!user || user.id === '__invite__') return;
+
+      const role_effectif: IdentifiantRole = user.est_super_admin_plateforme
+        ? role_cible ?? ref_surcharge_role.current ?? 'SUPER_ADMIN'
+        : role_cible ??
+          user.affiliations.find((a) => a.id_etablissement === id_etab)?.id_role ??
+          user.affiliations[0]?.id_role ??
+          'AUDITEUR';
+
+      const perm_fn = (perm: IdentifiantPermission) => {
+        const cle = `${id_etab}:${role_effectif}`;
+        const base =
+          ref_surcharges_permissions.current[cle] ?? ROLES[role_effectif].permissions_defaut;
+        if (role_effectif === 'SUPER_ADMIN') {
+          return (
+            !PERMISSIONS_METIER_QUOTIDIEN_EXCLUES_SUPER_ADMIN.includes(perm) &&
+            base.includes(perm)
+          );
+        }
+        return base.includes(perm);
+      };
+
+      try {
+        const [etabs_plateforme, donnees] = await Promise.all([
+          user.est_super_admin_plateforme
+            ? lister_tout_api<ConfigurationEtablissement>('/api/plateforme/etablissements/').catch(
+                () => null
+              )
+            : Promise.resolve(null),
+          id_etab && id_etab !== '__aucun__'
+            ? hydrater_donnees_etablissement_api(id_etab, perm_fn)
+            : Promise.resolve(null),
+        ]);
+
+        if (donnees?.notifications) {
+          const notifs_etab = donnees.notifications;
+          definir_notifications((precedent) => [
+            ...notifs_etab,
+            ...precedent.filter((n) => n.id_etablissement !== id_etab),
+          ]);
+        }
+
+        definir_etat((precedent) => {
+          const prochain: EtatPersiste = { ...precedent };
+          if (Array.isArray(etabs_plateforme)) {
+            prochain.etablissements = etabs_plateforme;
+          }
+          if (!donnees) return prochain;
+
+          const fusionner_etab = <T extends { id_etablissement: string }>(
+            cle: keyof EtatPersiste,
+            nouveaux?: T[]
+          ) => {
+            if (!Array.isArray(nouveaux)) return;
+            const actuels = (precedent[cle] as unknown as T[]) ?? [];
+            (prochain as unknown as Record<string, unknown>)[cle] = [
+              ...nouveaux,
+              ...actuels.filter((item) => item.id_etablissement !== id_etab),
+            ];
+          };
+
+          fusionner_etab('unites', donnees.unites);
+          fusionner_etab('elements', donnees.elements);
+          fusionner_etab('enseignants', donnees.enseignants);
+          fusionner_etab('apprenants', donnees.apprenants);
+          fusionner_etab('inscriptions', donnees.inscriptions);
+          fusionner_etab('paiements', donnees.paiements);
+          fusionner_etab('notes', donnees.notes);
+          fusionner_etab('presences', donnees.presences);
+          fusionner_etab('emplois_du_temps', donnees.emplois_du_temps);
+          fusionner_etab('evenements_calendrier', donnees.evenements_calendrier);
+          fusionner_etab('documents', donnees.documents);
+          fusionner_etab('partenaires', donnees.partenaires);
+          fusionner_etab('soutenances', donnees.soutenances);
+          fusionner_etab('badges_attribues', donnees.badges_attribues);
+          fusionner_etab('depenses', donnees.depenses);
+          fusionner_etab('paie', donnees.paie);
+          fusionner_etab('communications', donnees.communications);
+          fusionner_etab('articles_actualites', donnees.articles_actualites);
+          fusionner_etab('fils_discussion', donnees.fils_discussion);
+          fusionner_etab('cahiers_textes', donnees.cahiers_textes);
+          fusionner_etab('ressources_lms', donnees.ressources_lms);
+          fusionner_etab('devoirs_lms', donnees.devoirs_lms);
+          fusionner_etab('remises_devoirs_lms', donnees.remises_devoirs_lms);
+          fusionner_etab('livres_bibliotheque', donnees.livres_bibliotheque);
+          fusionner_etab('emprunts_bibliotheque', donnees.emprunts_bibliotheque);
+          fusionner_etab('visites_infirmerie', donnees.visites_infirmerie);
+          fusionner_etab('incidents_discipline', donnees.incidents_discipline);
+          fusionner_etab('abonnements', donnees.abonnements);
+          fusionner_etab('inventaire', donnees.inventaire);
+          fusionner_etab('prets_materiels', donnees.prets_materiels);
+          fusionner_etab('anciens', donnees.anciens);
+          fusionner_etab('demandes_conge', donnees.demandes_conge);
+          fusionner_etab('journaux_audit', donnees.journaux_audit);
+          fusionner_etab('consentements_rgpd', donnees.consentements_rgpd);
+          fusionner_etab('demandes_rgpd', donnees.demandes_rgpd);
+          fusionner_etab('journaux_importations', donnees.journaux_importations);
+          fusionner_etab('invitations_utilisateurs', donnees.invitations_utilisateurs);
+
+          if (Array.isArray(donnees.utilisateurs)) {
+            const carte = new Map<string, CompteUtilisateur>();
+            carte.set(user.id, user);
+            for (const u of donnees.utilisateurs) {
+              carte.set(u.id, normaliser_utilisateur_api(u));
+            }
+            prochain.utilisateurs = Array.from(carte.values());
+          }
+          return prochain;
+        });
+      } catch {
+        // Hydratation silencieuse en cas d'indisponibilité réseau passagère
+      }
+    },
+    []
+  );
+
+  const executer_mutation_api = useCallback(
+    async <T,>(
+      tache: () => Promise<T>,
+      options?: {
+        onSuccess?: (res: T) => void;
+        id_etablissement_repli?: string;
+        message_erreur?: string;
+      }
+    ): Promise<T | null> => {
+      if (!EST_MODE_BACKEND) return null;
+      try {
+        const res = await tache();
+        options?.onSuccess?.(res);
+        return res;
+      } catch (err) {
+        const msg =
+          err instanceof ErreurApiDjango
+            ? err.message
+            : options?.message_erreur ?? t_ui("Erreur de synchronisation avec le serveur.");
+        ajouter_toast({
+          titre: t_ui("Synchronisation serveur impossible"),
+          description: msg,
+          variante: 'error',
+        });
+        if (options?.id_etablissement_repli) {
+          void rafraichir_donnees_etablissement_courant(options.id_etablissement_repli);
+        }
+        return null;
+      }
+    },
+    [ajouter_toast, rafraichir_donnees_etablissement_courant]
+  );
+
+  // Amorçage initial en mode backend Django (configuration publique + session cookie JWT)
+  useEffect(() => {
+    if (!EST_MODE_BACKEND) return;
+    let annule = false;
+
+    const amorcer = async () => {
+      try {
+        const cfg = await requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
+          sans_reessai_auth: true,
+        });
+        if (!annule && cfg) {
+          definir_etat((precedent) => ({
+            ...precedent,
+            configuration_plateforme: { ...CONFIGURATION_PLATEFORME_DEFAUT, ...cfg },
+          }));
+        }
+      } catch {
+        // Garde la configuration par défaut si le backend est hors-ligne au premier affichage
+      }
+
+      try {
+        const session_api = await charger_profil_api();
+        if (annule) return;
+        const utilisateur = session_api.utilisateur;
+        const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
+        const prefere = session_initiale.id_etablissement_actif;
+        const etab_cible =
+          etabs.find((e) => e.id === prefere) ??
+          etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ??
+          etabs[0];
+
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: [utilisateur],
+          etablissements: etabs,
+        }));
+        definir_id_utilisateur_actif(utilisateur.id);
+        if (etab_cible) {
+          definir_id_etablissement_actif(etab_cible.id);
+          definir_devise_active(etab_cible.devise_defaut);
+        } else {
+          definir_id_etablissement_actif('__aucun__');
+        }
+        const code_langue_profil = utilisateur.langue_preferee
+          ? CONVERSION_LANGUE_PREFEREE[utilisateur.langue_preferee]
+          : undefined;
+        if (code_langue_profil) {
+          definir_langue_active(code_langue_profil);
+        }
+        definir_est_authentifie(true);
+        if (session_api.besoin_etablissement) {
+          definir_mode_affichage('accueil');
+          definir_modale_nouvel_etablissement_ouverte(true);
+        } else {
+          definir_mode_affichage('espace_travail');
+          if (utilisateur.est_super_admin_plateforme && !prefere) {
+            definir_route_active_interne('plateforme');
+          }
+        }
+      } catch {
+        // Aucune session serveur active (visiteur non authentifié)
+      }
+    };
+
+    void amorcer();
+    return () => {
+      annule = true;
+    };
+  }, [definir_langue_active, definir_modale_nouvel_etablissement_ouverte, session_initiale.id_etablissement_actif]);
+
+  // Hydratation automatique lors du changement d'établissement, de rôle simulé ou de connexion
+  useEffect(() => {
+    if (!EST_MODE_BACKEND) return;
+    if (!est_authentifie || utilisateur_actif.id === '__invite__') return;
+    void rafraichir_donnees_etablissement_courant(
+      id_etablissement_actif,
+      id_role_actif,
+      ref_utilisateur_actif.current
+    );
+  }, [
+    est_authentifie,
+    id_etablissement_actif,
+    id_role_actif,
+    utilisateur_actif.id,
+    rafraichir_donnees_etablissement_courant,
+  ]);
+
   const basculer_permission_role = useCallback(
     (
       id_etablissement: string,
       id_role: IdentifiantRole,
       id_permission: IdentifiantPermission
     ) => {
+      if (!a_permission('roles:gerer') && !utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Action refusée"),
+          description: t_ui("Permission RBAC requise pour modifier les rôles."),
+          variante: 'error',
+        });
+        return;
+      }
+      if (!utilisateur_actif.est_super_admin_plateforme && id_etablissement !== etablissement_actif.id) {
+        return;
+      }
       if (id_role === 'SUPER_ADMIN') {
         ajouter_toast({
           titre: t_ui("Principe de séparation des privilèges"),
@@ -1394,7 +1792,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         categorie: 'RBAC',
       });
     },
-    [ajouter_entree_audit, ajouter_toast, utilisateur_actif.nom_complet, id_role_actif]
+    [
+      a_permission,
+      utilisateur_actif.est_super_admin_plateforme,
+      etablissement_actif.id,
+      ajouter_entree_audit,
+      ajouter_toast,
+      utilisateur_actif.nom_complet,
+      id_role_actif,
+    ]
   );
 
   const changer_etablissement = useCallback(
@@ -1440,8 +1846,40 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const mettre_a_jour_etablissement = useCallback(
     (id_etablissement: string, modifications: Partial<ConfigurationEtablissement>): boolean => {
+      const est_super = Boolean(utilisateur_actif.est_super_admin_plateforme);
+      if (!est_super && (!a_permission('parametres:gerer') || id_etablissement !== etablissement_actif.id)) {
+        ajouter_toast({
+          titre: t_ui("Action refusée"),
+          description: t_ui("Vous n’avez pas les droits pour modifier cet établissement."),
+          variante: 'error',
+        });
+        return false;
+      }
       const etab_actuel = etat.etablissements.find((e) => e.id === id_etablissement);
-      if (modifications.courriel !== undefined && !valider_courriel(modifications.courriel)) {
+      if (!etab_actuel) return false;
+      if (!est_super && etab_actuel.statut === 'SUSPENDU') {
+        ajouter_toast({
+          titre: t_ui("Établissement suspendu"),
+          description: t_ui("Contactez l’opérateur plateforme pour réactiver l’accès."),
+          variante: 'error',
+        });
+        return false;
+      }
+
+      let modifications_nettoyees: Partial<ConfigurationEtablissement> = { ...modifications };
+      if (!est_super) {
+        delete modifications_nettoyees.id;
+        delete modifications_nettoyees.statut;
+        delete modifications_nettoyees.date_fin_essai_saas;
+        if (modifications_nettoyees.statut_abonnement_saas === 'PAYE') {
+          modifications_nettoyees.statut_abonnement_saas = 'EN_ATTENTE_PAIEMENT';
+        }
+      }
+
+      if (
+        modifications_nettoyees.courriel !== undefined &&
+        !valider_courriel(modifications_nettoyees.courriel)
+      ) {
         ajouter_toast({
           titre: t_ui("Courriel établissement invalide"),
           description: t_ui("Veuillez saisir une adresse courriel valide."),
@@ -1450,8 +1888,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         return false;
       }
       if (
-        modifications.taux_change_usd !== undefined &&
-        (!Number.isFinite(modifications.taux_change_usd) || modifications.taux_change_usd <= 0)
+        modifications_nettoyees.taux_change_usd !== undefined &&
+        (!Number.isFinite(modifications_nettoyees.taux_change_usd) ||
+          modifications_nettoyees.taux_change_usd <= 0)
       ) {
         ajouter_toast({
           titre: t_ui("Taux de change invalide"),
@@ -1460,9 +1899,12 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return false;
       }
-      if (etab_actuel && (modifications.telephone !== undefined || modifications.code_pays !== undefined)) {
-        const pays_cible = modifications.code_pays ?? etab_actuel.code_pays;
-        const tel_cible = modifications.telephone ?? etab_actuel.telephone;
+      if (
+        modifications_nettoyees.telephone !== undefined ||
+        modifications_nettoyees.code_pays !== undefined
+      ) {
+        const pays_cible = modifications_nettoyees.code_pays ?? etab_actuel.code_pays;
+        const tel_cible = modifications_nettoyees.telephone ?? etab_actuel.telephone;
         const indicatif_hint = tel_cible.trim().startsWith('+')
           ? tel_cible.trim().split(/\s+/)[0]
           : undefined;
@@ -1475,35 +1917,73 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           });
           return false;
         }
-        modifications = { ...modifications, telephone: check_tel.numero_normalise };
+        modifications_nettoyees = {
+          ...modifications_nettoyees,
+          telephone: check_tel.numero_normalise,
+        };
       }
 
       definir_etat((precedent) => ({
         ...precedent,
         etablissements: precedent.etablissements.map((e) =>
-          e.id === id_etablissement ? { ...e, ...modifications } : e
+          e.id === id_etablissement ? { ...e, ...modifications_nettoyees } : e
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Mise à jour de la configuration établissement',
-        cible:
-          etat.etablissements.find((e) => e.id === id_etablissement)?.nom ?? id_etablissement,
-        categorie: 'CONFIG',
-      });
+
+      if (EST_MODE_BACKEND) {
+        const chemin = est_super
+          ? `/api/plateforme/etablissements/${encodeURIComponent(id_etablissement)}/`
+          : `/api/etablissements/${encodeURIComponent(id_etablissement)}/`;
+        void executer_mutation_api(
+          () =>
+            requete_api<ConfigurationEtablissement>(chemin, {
+              methode: 'PATCH',
+              corps: modifications_nettoyees,
+              id_etablissement,
+            }),
+          {
+            id_etablissement_repli: id_etablissement,
+            onSuccess: (maj) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                etablissements: precedent.etablissements.map((e) =>
+                  e.id === id_etablissement ? { ...e, ...maj } : e
+                ),
+              }));
+            },
+          }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Mise à jour de la configuration établissement',
+          cible: etab_actuel.nom,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
-        titre: t_ui("Configuration enregistrée"),
-        description: t_ui("Les paramètres de l’établissement ont été mis à jour."),
+        titre:
+          !est_super && modifications_nettoyees.statut_abonnement_saas === 'EN_ATTENTE_PAIEMENT'
+            ? t_ui("Règlement transmis pour validation")
+            : t_ui("Configuration enregistrée"),
+        description:
+          !est_super && modifications_nettoyees.statut_abonnement_saas === 'EN_ATTENTE_PAIEMENT'
+            ? t_ui("La référence de paiement est en attente de vérification par l’opérateur SaaS.")
+            : t_ui("Les paramètres de l’établissement ont été mis à jour."),
         variante: 'success',
       });
       return true;
     },
     [
-      etat.etablissements,
-      ajouter_entree_audit,
+      utilisateur_actif.est_super_admin_plateforme,
       utilisateur_actif.nom_complet,
+      a_permission,
+      etablissement_actif.id,
+      etat.etablissements,
+      executer_mutation_api,
+      ajouter_entree_audit,
       id_role_actif,
       ajouter_toast,
     ]
@@ -1511,6 +1991,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const basculer_statut_etablissement = useCallback(
     (id_etablissement: string) => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Action réservée à l’opérateur SaaS"),
+          variante: 'error',
+        });
+        return;
+      }
       const cible = etat.etablissements.find((e) => e.id === id_etablissement);
       if (!cible) return;
       const statut_suivant: ConfigurationEtablissement['statut'] =
@@ -1523,17 +2010,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ),
       }));
 
-      ajouter_entree_audit({
-        id_etablissement,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action:
-          statut_suivant === 'SUSPENDU'
-            ? `Suspension SaaS de l’établissement [${cible.code}]`
-            : `Réactivation SaaS de l’établissement [${cible.code}]`,
-        cible: cible.nom,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api<ConfigurationEtablissement>(
+              `/api/plateforme/etablissements/${encodeURIComponent(id_etablissement)}/basculer_statut/`,
+              { methode: 'POST', corps: {} }
+            ),
+          {
+            id_etablissement_repli: id_etablissement,
+            onSuccess: (maj) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                etablissements: precedent.etablissements.map((e) =>
+                  e.id === id_etablissement ? { ...e, ...maj } : e
+                ),
+              }));
+            },
+          }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action:
+            statut_suivant === 'SUSPENDU'
+              ? `Suspension SaaS de l’établissement [${cible.code}]`
+              : `Réactivation SaaS de l’établissement [${cible.code}]`,
+          cible: cible.nom,
+          categorie: 'CONFIG',
+        });
+      }
 
       ajouter_toast({
         titre:
@@ -1548,21 +2056,23 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
-      etat.etablissements,
-      ajouter_entree_audit,
+      utilisateur_actif.est_super_admin_plateforme,
       utilisateur_actif.nom_complet,
+      etat.etablissements,
+      executer_mutation_api,
+      ajouter_entree_audit,
       id_role_actif,
       ajouter_toast,
     ]
   );
 
   const creer_etablissement_complet = useCallback(
-    (
+    async (
       etablissement: ConfigurationEtablissement,
       nouvelles_unites: UniteAcademique[],
       nouveaux_elements: ElementPedagogique[],
       compte_fondateur?: SaisieFondateurEtablissement
-    ): boolean => {
+    ): Promise<boolean> => {
       if (!etablissement.nom.trim() || etablissement.nom.trim().length < 2) {
         ajouter_toast({
           titre: t_ui("Nom d’établissement requis"),
@@ -1689,14 +2199,6 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         return false;
       }
 
-      const initiales =
-        nom_direction
-          .split(/\s+/)
-          .filter(Boolean)
-          .slice(0, 2)
-          .map((m) => m[0]?.toUpperCase() ?? '')
-          .join('') || 'DG';
-
       const est_fondateur_google =
         utilisateur_actif.id.startsWith('usr-google-') &&
         courriel_normalise === utilisateur_actif.courriel.toLowerCase();
@@ -1707,7 +2209,114 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           mode_affichage === 'espace_travail' &&
           !ecran_connexion_ouvert &&
           !utilisateur_actif.est_super_admin_plateforme &&
+          courriel_normalise === utilisateur_actif.courriel.toLowerCase()) ||
+        (EST_MODE_BACKEND &&
+          est_authentifie &&
+          !utilisateur_actif.est_super_admin_plateforme &&
           courriel_normalise === utilisateur_actif.courriel.toLowerCase());
+
+      if (EST_MODE_BACKEND) {
+        const mot_de_passe_saisi = (compte_fondateur?.mot_de_passe ?? '').trim();
+        if (!est_fondateur_personnalise && mot_de_passe_saisi.length < 8) {
+          ajouter_toast({
+            titre: t_ui("Mot de passe trop court"),
+            description: t_ui("Le mot de passe du compte administrateur doit contenir au moins 8 caractères."),
+            variante: 'error',
+          });
+          return false;
+        }
+        try {
+          const {
+            id: _ignorer_id,
+            comptes_bancaires: _ignorer_cb,
+            ...donnees_etab_api
+          } = etablissement_normalise;
+          const res = await requete_api<{
+            etablissement: ConfigurationEtablissement;
+            utilisateur: CompteUtilisateur;
+            etablissements: ConfigurationEtablissement[];
+            access?: string;
+          }>('/api/etablissements/creer-complet/', {
+            methode: 'POST',
+            corps: {
+              etablissement: donnees_etab_api,
+              unites: unites_normalisees,
+              elements: nouveaux_elements,
+              fondateur: {
+                nom_complet: nom_direction,
+                courriel: courriel_saisi,
+                telephone: compte_fondateur?.telephone.trim() || etablissement_normalise.telephone,
+                mot_de_passe: mot_de_passe_saisi,
+              },
+              rattacher_compte_courant: est_fondateur_personnalise,
+            },
+            sans_reessai_auth: !est_authentifie,
+          });
+          if (res.access) {
+            const { definir_jeton_acces_memoire } = await import('../services/client_api_django');
+            definir_jeton_acces_memoire(res.access);
+          }
+          const etab_serveur = res.etablissement;
+          const user_serveur = normaliser_utilisateur_api(res.utilisateur);
+          const etabs_serveur = Array.isArray(res.etablissements)
+            ? res.etablissements
+            : [etab_serveur];
+
+          definir_etat((precedent) => ({
+            ...precedent,
+            etablissements: utilisateur_actif.est_super_admin_plateforme
+              ? [...precedent.etablissements, etab_serveur]
+              : etabs_serveur,
+            utilisateurs: utilisateur_actif.est_super_admin_plateforme
+              ? precedent.utilisateurs
+              : [user_serveur],
+          }));
+
+          if (!utilisateur_actif.est_super_admin_plateforme) {
+            definir_id_utilisateur_actif(user_serveur.id);
+            definir_surcharge_role(null);
+          } else {
+            definir_surcharge_role(null);
+          }
+          definir_id_etablissement_actif(etab_serveur.id);
+          definir_devise_active(etab_serveur.devise_defaut);
+          definir_id_apprenant_selectionne(null);
+          definir_route_active_interne('tableau_de_bord');
+          definir_est_authentifie(true);
+          definir_mode_affichage('espace_travail');
+          definir_ecran_connexion_ouvert(false);
+
+          ajouter_toast({
+            titre: t_ui("{p0} initialisé", { p0: etab_serveur.nom }),
+            description:
+              unites_normalisees.length === 0
+                ? t_ui("Espace 100% vierge et isolé prêt à être configuré.")
+                : t_ui("{p0} unité(s), terminologie et espace administrateur isolé prêts.", {
+                    p0: unites_normalisees.length,
+                  }),
+            variante: 'success',
+          });
+          return true;
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Création établissement refusée"),
+            description:
+              err instanceof Error
+                ? err.message
+                : t_ui("Impossible de créer l’établissement sur le serveur."),
+            variante: 'error',
+          });
+          return false;
+        }
+      }
+
+      const initiales =
+        nom_direction
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((m) => m[0]?.toUpperCase() ?? '')
+          .join('') || 'DG';
 
       if (
         !est_fondateur_personnalise &&
@@ -1912,6 +2521,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const supprimer_etablissement = useCallback(
     (id_etablissement: string): boolean => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Action réservée à l’opérateur SaaS"),
+          variante: 'error',
+        });
+        return false;
+      }
       if (etat.etablissements.length <= 1) {
         ajouter_toast({
           titre: t_ui("Suppression impossible"),
@@ -2060,7 +2676,18 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      if (etablissement_repli) {
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/plateforme/etablissements/${encodeURIComponent(id_etablissement)}/`,
+              { methode: 'DELETE' }
+            ),
+          {
+            id_etablissement_repli: etablissement_repli?.id,
+          }
+        );
+      } else if (etablissement_repli) {
         ajouter_entree_audit({
           id_etablissement: etablissement_repli.id,
           nom_acteur: utilisateur_actif.nom_complet,
@@ -2084,12 +2711,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       id_etablissement_actif,
       utilisateur_actif,
       id_role_actif,
+      executer_mutation_api,
       ajouter_entree_audit,
       ajouter_toast,
     ]
   );
 
-  const connecter_utilisateur = useCallback(
+  const _etablir_session_utilisateur = useCallback(
     (id_utilisateur: string, id_etablissement_prefere?: string) => {
       const utilisateur =
         etat.utilisateurs.find((u) => u.id === id_utilisateur) ??
@@ -2161,6 +2789,26 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [id_etablissement_actif, ajouter_entree_audit, etat.etablissements, etat.utilisateurs, ajouter_toast]
   );
 
+  const connecter_utilisateur = useCallback(
+    (id_utilisateur: string, id_etablissement_prefere?: string) => {
+      if (EST_MODE_BACKEND && !(est_authentifie && utilisateur_actif.est_super_admin_plateforme)) {
+        definir_ecran_connexion_ouvert(true);
+        return;
+      }
+      if (!EST_MODE_DEMO_ACTIF && !(est_authentifie && utilisateur_actif.est_super_admin_plateforme)) {
+        definir_ecran_connexion_ouvert(true);
+        ajouter_toast({
+          titre: t_ui("Authentification requise"),
+          description: t_ui("Veuillez saisir vos identifiants pour ouvrir une session."),
+          variante: 'warning',
+        });
+        return;
+      }
+      _etablir_session_utilisateur(id_utilisateur, id_etablissement_prefere);
+    },
+    [est_authentifie, utilisateur_actif.est_super_admin_plateforme, _etablir_session_utilisateur, ajouter_toast]
+  );
+
   const connecter_avec_google = useCallback(async (): Promise<{
     ok: boolean;
     besoin_etablissement?: boolean;
@@ -2168,6 +2816,73 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   }> => {
     try {
       const utilisateur_google = await connecter_avec_popup_google();
+
+      if (EST_MODE_BACKEND) {
+        if (!utilisateur_google.id_token_google) {
+          return {
+            ok: false,
+            erreur: t_ui("Jeton Google introuvable après validation."),
+          };
+        }
+        const session_api = await connexion_google_api(utilisateur_google.id_token_google);
+        const utilisateur = session_api.utilisateur;
+        const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
+
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: [utilisateur],
+          etablissements: etabs,
+        }));
+        definir_id_utilisateur_actif(utilisateur.id);
+        definir_surcharge_role(null);
+        definir_id_apprenant_selectionne(null);
+        definir_ecran_connexion_ouvert(false);
+        definir_est_authentifie(true);
+
+        if (session_api.besoin_etablissement) {
+          definir_id_etablissement_actif('__aucun__');
+          definir_mode_affichage('accueil');
+          definir_modale_nouvel_etablissement_ouverte(true);
+          ajouter_toast({
+            titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur.courriel }),
+            description:
+              t_ui("Aucun établissement rattaché pour le moment : créez votre propre école isolée."),
+            variante: 'info',
+          });
+          return { ok: true, besoin_etablissement: true };
+        }
+
+        const etab_cible =
+          etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ?? etabs[0];
+        if (etab_cible) {
+          definir_id_etablissement_actif(etab_cible.id);
+          definir_devise_active(etab_cible.devise_defaut);
+        }
+        definir_mode_affichage('espace_travail');
+        const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
+          ? 'SUPER_ADMIN'
+          : utilisateur.affiliations[0]?.id_role ?? 'AUDITEUR';
+        if (utilisateur.est_super_admin_plateforme) {
+          definir_route_active_interne('plateforme');
+        } else if (id_role === 'PARENT') {
+          definir_route_active_interne('portail_parent');
+        } else if (id_role === 'APPRENANT') {
+          definir_route_active_interne('portail_apprenant');
+        } else if (id_role === 'ENSEIGNANT') {
+          definir_route_active_interne('portail_enseignant');
+        } else {
+          definir_route_active_interne('tableau_de_bord');
+        }
+        ajouter_toast({
+          titre: t_ui('Connecté : {p0}', { p0: utilisateur.nom_complet }),
+          description: t_ui('Rôle actif : {p0}', {
+            p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle,
+          }),
+          variante: 'success',
+        });
+        return { ok: true };
+      }
+
       const courriel_normalise = utilisateur_google.courriel.trim().toLowerCase();
       const existant = etat.utilisateurs.find(
         (u) => u.courriel.trim().toLowerCase() === courriel_normalise
@@ -2209,7 +2924,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           return { ok: true, besoin_etablissement: true };
         }
 
-        connecter_utilisateur(existant.id);
+        _etablir_session_utilisateur(existant.id);
         return { ok: true };
       }
 
@@ -2273,7 +2988,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : t_ui("Impossible de finaliser la connexion avec Google."),
       };
     }
-  }, [etat.utilisateurs, connecter_utilisateur, ajouter_toast]);
+  }, [etat.utilisateurs, _etablir_session_utilisateur, definir_modale_nouvel_etablissement_ouverte, ajouter_toast]);
 
   const trouver_utilisateur_par_identifiant = useCallback(
     (identifiant: string): CompteUtilisateur | undefined => {
@@ -2292,7 +3007,83 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const authentifier_par_identifiants = useCallback(
-    (identifiant: string, mot_de_passe: string): { ok: boolean; erreur?: string } => {
+    async (
+      identifiant: string,
+      mot_de_passe: string
+    ): Promise<{ ok: boolean; erreur?: string }> => {
+      if (EST_MODE_BACKEND) {
+        try {
+          const session_api = await connexion_api(identifiant.trim(), mot_de_passe);
+          const utilisateur = session_api.utilisateur;
+          const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
+
+          definir_etat((precedent) => ({
+            ...precedent,
+            utilisateurs: [utilisateur],
+            etablissements: etabs,
+          }));
+          definir_id_utilisateur_actif(utilisateur.id);
+          definir_surcharge_role(null);
+          definir_id_apprenant_selectionne(null);
+          definir_ecran_connexion_ouvert(false);
+          definir_est_authentifie(true);
+
+          const code_langue_profil = utilisateur.langue_preferee
+            ? CONVERSION_LANGUE_PREFEREE[utilisateur.langue_preferee]
+            : undefined;
+          if (code_langue_profil) {
+            definir_langue_active(code_langue_profil);
+          }
+
+          if (session_api.besoin_etablissement) {
+            definir_id_etablissement_actif('__aucun__');
+            definir_mode_affichage('accueil');
+            definir_modale_nouvel_etablissement_ouverte(true);
+            return { ok: true };
+          }
+
+          const etab_cible =
+            etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ?? etabs[0];
+          if (etab_cible) {
+            definir_id_etablissement_actif(etab_cible.id);
+            definir_devise_active(etab_cible.devise_defaut);
+          }
+          const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
+            ? 'SUPER_ADMIN'
+            : utilisateur.affiliations[0]?.id_role ?? 'AUDITEUR';
+
+          if (utilisateur.est_super_admin_plateforme) {
+            definir_route_active_interne('plateforme');
+          } else if (id_role === 'PARENT') {
+            definir_route_active_interne('portail_parent');
+          } else if (id_role === 'APPRENANT') {
+            definir_route_active_interne('portail_apprenant');
+          } else if (id_role === 'ENSEIGNANT') {
+            definir_route_active_interne('portail_enseignant');
+          } else {
+            definir_route_active_interne('tableau_de_bord');
+          }
+
+          definir_mode_affichage('espace_travail');
+          ajouter_toast({
+            titre: t_ui('Connecté : {p0}', { p0: utilisateur.nom_complet }),
+            description: t_ui('Rôle actif : {p0}', {
+              p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle,
+            }),
+            variante: 'success',
+          });
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            erreur:
+              err instanceof Error
+                ? err.message
+                : t_ui("Identifiants incorrects ou serveur indisponible."),
+          };
+        }
+      }
+
       const trouve = trouver_utilisateur_par_identifiant(identifiant);
       if (!trouve) {
         return {
@@ -2386,16 +3177,32 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         }));
       }
 
-      connecter_utilisateur(trouve.id);
+      _etablir_session_utilisateur(trouve.id);
       return { ok: true };
     },
-    [trouver_utilisateur_par_identifiant, id_etablissement_actif, ajouter_entree_audit, connecter_utilisateur]
+    [
+      trouver_utilisateur_par_identifiant,
+      id_etablissement_actif,
+      definir_langue_active,
+      definir_modale_nouvel_etablissement_ouverte,
+      ajouter_entree_audit,
+      ajouter_toast,
+      _etablir_session_utilisateur,
+    ]
   );
 
   const demander_reinitialisation_mot_de_passe = useCallback(
     (
       identifiant: string
     ): { ok: boolean; erreur?: string; cible_masquee?: string; otp_demo?: string } => {
+      if (EST_MODE_BACKEND) {
+        return {
+          ok: false,
+          erreur: t_ui(
+            "Contactez l’administrateur de votre établissement pour obtenir un mot de passe temporaire ou un lien d’activation."
+          ),
+        };
+      }
       const trouve = trouver_utilisateur_par_identifiant(identifiant);
       if (!trouve) {
         return {
@@ -2437,7 +3244,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return {
         ok: true,
         cible_masquee: masquer_courriel_ou_telephone(trouve.courriel),
-        otp_demo: code,
+        ...(EST_MODE_DEMO ? { otp_demo: code } : {}),
       };
     },
     [trouver_utilisateur_par_identifiant, id_etablissement_actif, ajouter_entree_audit, ajouter_toast]
@@ -2529,6 +3336,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deconnecter = useCallback(() => {
     void deconnecter_firebase();
+    if (EST_MODE_BACKEND) {
+      void deconnexion_api();
+      definir_etat((precedent) => ({
+        ...obtenir_etat_backend_vide(),
+        configuration_plateforme: precedent.configuration_plateforme,
+      }));
+      definir_notifications([]);
+      definir_id_utilisateur_actif('');
+      definir_id_etablissement_actif('');
+    }
     definir_surcharge_role(null);
     definir_id_apprenant_selectionne(null);
     definir_ecran_connexion_ouvert(false);
@@ -2543,10 +3360,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const simuler_role_etablissement = useCallback(
     (id_role: IdentifiantRole, options?: { rester_sur_vue?: boolean }) => {
-      if (id_role === 'SUPER_ADMIN' && !utilisateur_actif.est_super_admin_plateforme) {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
         ajouter_toast({
           titre: t_ui("Action non autorisée"),
-          description: t_ui("Le rôle Super-Administrateur Plateforme est réservé à l’opérateur SaaS."),
+          description: t_ui("La simulation multi-rôles est strictement réservée au Super-Administrateur Plateforme."),
           variante: 'error',
         });
         return;
@@ -2614,11 +3431,19 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         n.id_etablissement === etablissement_actif.id ? { ...n, lue: true } : n
       )
     );
-  }, [etablissement_actif.id]);
+    if (EST_MODE_BACKEND && etablissement_actif.id && etablissement_actif.id !== '__aucun__') {
+      void executer_mutation_api(() =>
+        requete_api(
+          `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notifications/marquer-toutes-lues/`,
+          { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
+        )
+      );
+    }
+  }, [etablissement_actif.id, executer_mutation_api]);
 
   // Actions CRUD Métier
   const inscrire_apprenant = useCallback(
-    (
+    async (
       apprenant: Apprenant,
       paiement_initial?: Omit<PaiementEnregistre, 'id' | 'id_etablissement'>,
       options_inscription?: {
@@ -2631,10 +3456,50 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         option_transport?: boolean;
         observations?: string;
       }
-    ): boolean => {
-      const unite_cible = etat.unites.find((u) => u.id === apprenant.id_unite);
+    ): Promise<boolean> => {
+      if (!a_permission('admissions:gerer')) {
+        ajouter_toast({
+          titre: t_ui("Permission requise"),
+          description: t_ui("Vous n’avez pas les droits d’admission dans cet établissement."),
+          variante: 'error',
+        });
+        return false;
+      }
+      if (etablissement_actif.statut === 'SUSPENDU') {
+        ajouter_toast({
+          titre: t_ui("Établissement suspendu"),
+          variante: 'error',
+        });
+        return false;
+      }
+      const def_forfait = obtenir_definition_forfait(etablissement_actif.offre_saas);
+      const nb_apprenants_etab = etat.apprenants.filter(
+        (a) => a.id_etablissement === etablissement_actif.id
+      ).length;
+      if (def_forfait.quota_apprenants !== null && nb_apprenants_etab >= def_forfait.quota_apprenants) {
+        ajouter_toast({
+          titre: t_ui("Quota SaaS atteint"),
+          description: t_ui("Le forfait {p0} est limité à {p1} apprenants.", {
+            p0: etablissement_actif.offre_saas,
+            p1: def_forfait.quota_apprenants,
+          }),
+          variante: 'warning',
+        });
+        return false;
+      }
+      const unite_cible = etat.unites.find(
+        (u) => u.id === apprenant.id_unite && u.id_etablissement === etablissement_actif.id
+      );
+      if (!unite_cible) {
+        ajouter_toast({
+          titre: t_ui("Unité académique invalide"),
+          variante: 'error',
+        });
+        return false;
+      }
       const apprenant_enrichi: Apprenant = {
         ...apprenant,
+        id_etablissement: etablissement_actif.id,
         echeancier:
           apprenant.echeancier && apprenant.echeancier.length > 0
             ? apprenant.echeancier
@@ -2642,12 +3507,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 apprenant.total_du_htg,
                 apprenant.total_paye_htg,
                 apprenant.date_inscription,
-                unite_cible?.frais_inscription_htg
+                unite_cible.frais_inscription_htg
               ),
       };
 
       const enregistrement_paiement: PaiementEnregistre | null =
-        paiement_initial && paiement_initial.montant_htg > 0
+        paiement_initial &&
+        Number.isFinite(paiement_initial.montant_htg) &&
+        paiement_initial.montant_htg > 0
           ? {
               ...paiement_initial,
               id: `pay-${Date.now()}`,
@@ -2685,6 +3552,103 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         cree_le: new Date().toISOString().slice(0, 10),
       };
 
+      if (EST_MODE_BACKEND) {
+        try {
+          const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+          let apprenant_serveur = await requete_api<Apprenant>(`${base}/apprenants/`, {
+            methode: 'POST',
+            corps: {
+              ...apprenant_enrichi,
+              courriel: apprenant_enrichi.courriel ?? '',
+              adresse: apprenant_enrichi.adresse ?? '',
+              lieu_naissance: apprenant_enrichi.lieu_naissance ?? '',
+              nationalite: apprenant_enrichi.nationalite ?? '',
+              reference_visa_passeport: apprenant_enrichi.reference_visa_passeport ?? '',
+              entreprise_stage: apprenant_enrichi.entreprise_stage ?? '',
+              url_photo: apprenant_enrichi.url_photo ?? '',
+            },
+            id_etablissement: etablissement_actif.id,
+          });
+          const fiche_serveur = await requete_api<InscriptionApprenant>(`${base}/inscriptions/`, {
+            methode: 'POST',
+            corps: {
+              id: fiche_inscription.id,
+              id_apprenant: apprenant_serveur.id,
+              numero_inscription: fiche_inscription.numero_inscription,
+              annee_academique: fiche_inscription.annee_academique,
+              libelle_periode: fiche_inscription.libelle_periode,
+              id_unite: fiche_inscription.id_unite,
+              libelle_niveau: fiche_inscription.libelle_niveau,
+              type_inscription: fiche_inscription.type_inscription,
+              date_inscription: fiche_inscription.date_inscription,
+              statut_inscription: fiche_inscription.statut_inscription,
+              pourcentage_bourse: fiche_inscription.pourcentage_bourse,
+              pieces_fournies: fiche_inscription.pieces_fournies,
+              option_cantine: Boolean(fiche_inscription.option_cantine),
+              option_transport: Boolean(fiche_inscription.option_transport),
+              observations: fiche_inscription.observations ?? '',
+            },
+            id_etablissement: etablissement_actif.id,
+          });
+          let paiement_serveur: PaiementEnregistre | null = null;
+          if (enregistrement_paiement) {
+            paiement_serveur = await requete_api<PaiementEnregistre>(`${base}/paiements/`, {
+              methode: 'POST',
+              corps: {
+                id: enregistrement_paiement.id,
+                id_apprenant: apprenant_serveur.id,
+                montant_htg: enregistrement_paiement.montant_htg,
+                mode_paiement: enregistrement_paiement.mode_paiement,
+                code_reference: enregistrement_paiement.code_reference ?? '',
+                libelle_compte_bancaire: enregistrement_paiement.libelle_compte_bancaire ?? '',
+                libelle: enregistrement_paiement.libelle,
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            const nouveau_paye = paiement_serveur.montant_htg;
+            apprenant_serveur = {
+              ...apprenant_serveur,
+              total_paye_htg: nouveau_paye,
+              statut_paiement:
+                nouveau_paye >= apprenant_serveur.total_du_htg
+                  ? 'A_JOUR'
+                  : nouveau_paye > 0
+                    ? 'PARTIEL'
+                    : 'EN_RETARD',
+              echeancier: recalculer_repartition_echeancier(
+                apprenant_enrichi.echeancier ?? [],
+                nouveau_paye
+              ),
+            };
+          }
+          definir_etat((precedent) => ({
+            ...precedent,
+            apprenants: [apprenant_serveur, ...precedent.apprenants],
+            inscriptions: [fiche_serveur, ...precedent.inscriptions],
+            paiements: paiement_serveur
+              ? [paiement_serveur, ...precedent.paiements]
+              : precedent.paiements,
+          }));
+          ajouter_toast({
+            titre: t_ui("Inscription validée : {p0}", { p0: apprenant_serveur.matricule }),
+            description: t_ui("{p0} {p1} ajouté(e) à {p2}.", {
+              p0: apprenant_serveur.prenom,
+              p1: apprenant_serveur.nom,
+              p2: etablissement_actif.nom_court,
+            }),
+            variante: 'success',
+          });
+          return true;
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Inscription refusée par le serveur"),
+            description: err instanceof Error ? err.message : t_ui("Veuillez vérifier les champs saisis."),
+            variante: 'error',
+          });
+          return false;
+        }
+      }
+
       definir_etat((precedent) => ({
         ...precedent,
         apprenants: [apprenant_enrichi, ...precedent.apprenants],
@@ -2709,8 +3673,12 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return true;
     },
     [
+      a_permission,
+      etat.apprenants,
       etat.unites,
       etablissement_actif.id,
+      etablissement_actif.statut,
+      etablissement_actif.offre_saas,
       etablissement_actif.code,
       etablissement_actif.annee_academique,
       etablissement_actif.libelle_periode_courante,
@@ -2723,7 +3691,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const reinscrire_apprenant = useCallback(
-    (saisie: {
+    async (saisie: {
       id_apprenant: string;
       id_unite: string;
       libelle_niveau: string;
@@ -2735,7 +3703,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       pieces_fournies: string[];
       observations?: string;
       paiement_initial?: Omit<PaiementEnregistre, 'id' | 'id_etablissement'>;
-    }): InscriptionApprenant | null => {
+    }): Promise<InscriptionApprenant | null> => {
       if (!a_permission('admissions:gerer')) {
         ajouter_toast({
           titre: t_ui("Permission requise"),
@@ -2781,6 +3749,108 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
               id_etablissement: etablissement_actif.id,
             }
           : null;
+
+      if (EST_MODE_BACKEND) {
+        try {
+          const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+          const fiche_serveur = await requete_api<InscriptionApprenant>(`${base}/inscriptions/`, {
+            methode: 'POST',
+            corps: {
+              id: fiche.id,
+              id_apprenant: apprenant_cible.id,
+              numero_inscription: fiche.numero_inscription,
+              annee_academique: fiche.annee_academique,
+              libelle_periode: fiche.libelle_periode,
+              id_unite: fiche.id_unite,
+              libelle_niveau: fiche.libelle_niveau,
+              type_inscription: fiche.type_inscription,
+              date_inscription: fiche.date_inscription,
+              statut_inscription: fiche.statut_inscription,
+              pourcentage_bourse: fiche.pourcentage_bourse,
+              pieces_fournies: fiche.pieces_fournies,
+              observations: fiche.observations ?? '',
+            },
+            id_etablissement: etablissement_actif.id,
+          });
+          let paiement_serveur: PaiementEnregistre | null = null;
+          if (paiement_cree) {
+            paiement_serveur = await requete_api<PaiementEnregistre>(`${base}/paiements/`, {
+              methode: 'POST',
+              corps: {
+                id: paiement_cree.id,
+                id_apprenant: apprenant_cible.id,
+                montant_htg: paiement_cree.montant_htg,
+                mode_paiement: paiement_cree.mode_paiement,
+                code_reference: paiement_cree.code_reference ?? '',
+                libelle_compte_bancaire: paiement_cree.libelle_compte_bancaire ?? '',
+                libelle: paiement_cree.libelle,
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+          }
+          const nouveau_du = fiche_serveur.montant_net_htg;
+          const nouveau_paye = apprenant_cible.total_paye_htg + (paiement_serveur?.montant_htg ?? 0);
+          const echeancier_maj = construire_echeancier_defaut(
+            nouveau_du,
+            nouveau_paye,
+            aujourdhui,
+            unite_cible?.frais_inscription_htg
+          );
+          await requete_api(`${base}/apprenants/${encodeURIComponent(apprenant_cible.id)}/`, {
+            methode: 'PATCH',
+            corps: {
+              statut: apprenant_cible.statut === 'DIPLOME' ? 'ACTIF' : apprenant_cible.statut,
+              echeancier: echeancier_maj,
+            },
+            id_etablissement: etablissement_actif.id,
+          }).catch(() => null);
+
+          definir_etat((precedent) => ({
+            ...precedent,
+            inscriptions: [fiche_serveur, ...precedent.inscriptions],
+            paiements: paiement_serveur
+              ? [paiement_serveur, ...precedent.paiements]
+              : precedent.paiements,
+            apprenants: precedent.apprenants.map((a) =>
+              a.id === apprenant_cible.id
+                ? {
+                    ...a,
+                    id_unite: fiche_serveur.id_unite,
+                    libelle_niveau: fiche_serveur.libelle_niveau,
+                    pourcentage_bourse: fiche_serveur.pourcentage_bourse,
+                    statut: a.statut === 'DIPLOME' ? 'ACTIF' : a.statut,
+                    total_du_htg: nouveau_du,
+                    total_paye_htg: nouveau_paye,
+                    statut_paiement:
+                      nouveau_paye >= nouveau_du
+                        ? 'A_JOUR'
+                        : nouveau_paye >= nouveau_du * 0.4
+                          ? 'PARTIEL'
+                          : 'EN_RETARD',
+                    echeancier: echeancier_maj,
+                  }
+                : a
+            ),
+          }));
+          ajouter_toast({
+            titre: t_ui("Réinscription enregistrée : {p0}", { p0: fiche_serveur.numero_inscription }),
+            description: t_ui("{p0} {p1} inscrit(e) en {p2}.", {
+              p0: apprenant_cible.prenom,
+              p1: apprenant_cible.nom,
+              p2: saisie.libelle_niveau,
+            }),
+            variante: 'success',
+          });
+          return fiche_serveur;
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Réinscription refusée"),
+            description: err instanceof Error ? err.message : t_ui("Impossible d’enregistrer la réinscription."),
+            variante: 'error',
+          });
+          return null;
+        }
+      }
 
       definir_etat((precedent) => ({
         ...precedent,
@@ -2891,14 +3961,51 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             })
           : precedent.apprenants,
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Modification inscription ${cible.numero_inscription}`,
-        cible: cible.id_apprenant,
-        categorie: 'ADMISSION',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        const {
+          id_etablissement: _ig1,
+          montant_brut_htg: _ig2,
+          montant_net_htg: _ig3,
+          cree_le: _ig4,
+          modifie_le: _ig5,
+          ...corps_ins
+        } = modifications_inscription;
+        void executer_mutation_api(
+          async () => {
+            await requete_api(`${base}/inscriptions/${encodeURIComponent(id_inscription)}/`, {
+              methode: 'PATCH',
+              corps: corps_ins,
+              id_etablissement: etablissement_actif.id,
+            });
+            if (modifications_apprenant && Object.keys(modifications_apprenant).length > 0) {
+              const {
+                id_etablissement: _a1,
+                total_paye_htg: _a2,
+                statut_paiement: _a3,
+                moyenne_generale: _a4,
+                taux_assiduite: _a5,
+                ...corps_app
+              } = modifications_apprenant;
+              await requete_api(`${base}/apprenants/${encodeURIComponent(cible.id_apprenant)}/`, {
+                methode: 'PATCH',
+                corps: corps_app,
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Modification inscription ${cible.numero_inscription}`,
+          cible: cible.id_apprenant,
+          categorie: 'ADMISSION',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Inscription {p0} mise à jour", { p0: cible.numero_inscription }),
         description: t_ui("Les données administratives et du dossier ont été synchronisées."),
@@ -2910,6 +4017,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       etat.inscriptions,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -2928,6 +4036,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       if (!cible) return false;
       const aujourdhui = new Date().toISOString().slice(0, 10);
+      const motif_final = motif.trim() || 'Annulation administrative';
       definir_etat((precedent) => ({
         ...precedent,
         inscriptions: precedent.inscriptions.map((ins) =>
@@ -2935,20 +4044,35 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             ? {
                 ...ins,
                 statut_inscription: 'ANNULEE' as StatutInscription,
-                motif_statut: motif.trim() || 'Annulation administrative',
+                motif_statut: motif_final,
                 modifie_le: aujourdhui,
               }
             : ins
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Annulation inscription ${cible.numero_inscription}`,
-        cible: motif || cible.id_apprenant,
-        categorie: 'ADMISSION',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inscriptions/${encodeURIComponent(id_inscription)}/annuler/`,
+              {
+                methode: 'POST',
+                corps: { motif_statut: motif_final },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Annulation inscription ${cible.numero_inscription}`,
+          cible: motif || cible.id_apprenant,
+          categorie: 'ADMISSION',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Inscription {p0} annulée", { p0: cible.numero_inscription }),
         description: t_ui("Le dossier apprenant et l’historique financier restent conservés."),
@@ -2960,6 +4084,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       etat.inscriptions,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -2978,6 +4103,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       if (!cible) return false;
       const aujourdhui = new Date().toISOString().slice(0, 10);
+      const motif_final = motif?.trim() || 'Archivée';
       definir_etat((precedent) => ({
         ...precedent,
         inscriptions: precedent.inscriptions.map((ins) =>
@@ -2985,20 +4111,35 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             ? {
                 ...ins,
                 statut_inscription: 'ARCHIVEE' as StatutInscription,
-                motif_statut: motif?.trim() || 'Archivée',
+                motif_statut: motif_final,
                 modifie_le: aujourdhui,
               }
             : ins
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Archivage inscription ${cible.numero_inscription}`,
-        cible: cible.id_apprenant,
-        categorie: 'ADMISSION',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inscriptions/${encodeURIComponent(id_inscription)}/archiver/`,
+              {
+                methode: 'POST',
+                corps: { motif_statut: motif_final },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Archivage inscription ${cible.numero_inscription}`,
+          cible: cible.id_apprenant,
+          categorie: 'ADMISSION',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Inscription {p0} archivée", { p0: cible.numero_inscription }),
         variante: 'info',
@@ -3009,6 +4150,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       etat.inscriptions,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3037,14 +4179,25 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         inscriptions: precedent.inscriptions.filter((ins) => ins.id !== id_inscription),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Suppression définitive inscription ${cible.numero_inscription} (dossier & paiements préservés)`,
-        cible: cible.id_apprenant,
-        categorie: 'ADMISSION',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inscriptions/${encodeURIComponent(id_inscription)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Suppression définitive inscription ${cible.numero_inscription} (dossier & paiements préservés)`,
+          cible: cible.id_apprenant,
+          categorie: 'ADMISSION',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Inscription {p0} supprimée", { p0: cible.numero_inscription }),
         description: t_ui("Le dossier apprenant et l’historique financier/académique ont été préservés."),
@@ -3056,6 +4209,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       etat.inscriptions,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3065,8 +4219,34 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const inscrire_apprenants_lot = useCallback(
     (nouveaux_apprenants: Apprenant[]) => {
+      if (!a_permission('admissions:gerer')) {
+        ajouter_toast({
+          titre: t_ui("Permission requise"),
+          variante: 'error',
+        });
+        return;
+      }
+      const def_forfait = obtenir_definition_forfait(etablissement_actif.offre_saas);
+      const nb_actuels = etat.apprenants.filter(
+        (a) => a.id_etablissement === etablissement_actif.id
+      ).length;
+      if (
+        def_forfait.quota_apprenants !== null &&
+        nb_actuels + nouveaux_apprenants.length > def_forfait.quota_apprenants
+      ) {
+        ajouter_toast({
+          titre: t_ui("Quota SaaS dépassé"),
+          description: t_ui("Le forfait {p0} est limité à {p1} apprenants.", {
+            p0: etablissement_actif.offre_saas,
+            p1: def_forfait.quota_apprenants,
+          }),
+          variante: 'warning',
+        });
+        return;
+      }
       const enrichis = nouveaux_apprenants.map((a) => ({
         ...a,
+        id_etablissement: etablissement_actif.id,
         echeancier:
           a.echeancier && a.echeancier.length > 0
             ? a.echeancier
@@ -3086,14 +4266,51 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         apprenants: [...enrichis, ...precedent.apprenants],
         inscriptions: [...inscriptions_lot, ...precedent.inscriptions],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Import par lot (${nouveaux_apprenants.length} dossiers)`,
-        cible: etablissement_actif.nom_court,
-        categorie: 'ADMISSION',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            for (const a of enrichis) {
+              await requete_api(`${base}/apprenants/`, {
+                methode: 'POST',
+                corps: {
+                  ...a,
+                  courriel: a.courriel ?? '',
+                  adresse: a.adresse ?? '',
+                  lieu_naissance: a.lieu_naissance ?? '',
+                  nationalite: a.nationalite ?? '',
+                  reference_visa_passeport: a.reference_visa_passeport ?? '',
+                  entreprise_stage: a.entreprise_stage ?? '',
+                  url_photo: a.url_photo ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+              const ins = inscriptions_lot.find((i) => i.id_apprenant === a.id);
+              if (ins) {
+                await requete_api(`${base}/inscriptions/`, {
+                  methode: 'POST',
+                  corps: {
+                    ...ins,
+                    observations: ins.observations ?? '',
+                    motif_statut: ins.motif_statut ?? '',
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+              }
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Import par lot (${nouveaux_apprenants.length} dossiers)`,
+          cible: etablissement_actif.nom_court,
+          categorie: 'ADMISSION',
+        });
+      }
       ajouter_toast({
         titre: t_ui("{p0} dossiers importés", { p0: nouveaux_apprenants.length }),
         description: t_ui("La liste des apprenants a été mise à jour."),
@@ -3101,10 +4318,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
+      etat.apprenants,
       etat.unites,
       etat.etablissements,
       etablissement_actif.id,
+      etablissement_actif.offre_saas,
       etablissement_actif.nom_court,
+      executer_mutation_api,
       ajouter_entree_audit,
       utilisateur_actif.nom_complet,
       id_role_actif,
@@ -3114,29 +4335,95 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const mettre_a_jour_apprenant = useCallback(
     (id_apprenant: string, modifications: Partial<Apprenant>) => {
+      if (!a_permission('apprenants:gerer') && !a_permission('admissions:gerer')) {
+        ajouter_toast({
+          titre: t_ui("Permission requise"),
+          variante: 'error',
+        });
+        return;
+      }
+      const {
+        id_etablissement: _ignorer,
+        total_paye_htg: _tp,
+        statut_paiement: _sp,
+        moyenne_generale: _mg,
+        taux_assiduite: _ta,
+        ...modifs_sures
+      } = modifications;
       definir_etat((precedent) => ({
         ...precedent,
         apprenants: precedent.apprenants.map((a) =>
-          a.id === id_apprenant ? { ...a, ...modifications } : a
+          a.id === id_apprenant && a.id_etablissement === etablissement_actif.id
+            ? { ...a, ...modifications, id_etablissement: a.id_etablissement }
+            : a
         ),
       }));
+      if (EST_MODE_BACKEND && Object.keys(modifs_sures).length > 0) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/apprenants/${encodeURIComponent(id_apprenant)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifs_sures,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui("Fiche mise à jour"),
         variante: 'success',
       });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const encaisser_paiement = useCallback(
-    (
+    async (
       id_apprenant: string,
       montant_htg: number,
       mode_paiement: PaiementEnregistre['mode_paiement'],
       libelle: string,
       code_reference?: string,
       libelle_compte_bancaire?: string
-    ): PaiementEnregistre => {
+    ): Promise<PaiementEnregistre | null> => {
+      if (!a_permission('finances:encaisser')) {
+        ajouter_toast({
+          titre: t_ui("Permission requise"),
+          description: t_ui("Seuls les profils autorisés en caisse/économat peuvent encaisser."),
+          variante: 'error',
+        });
+        return null;
+      }
+      if (!Number.isFinite(montant_htg) || montant_htg <= 0) {
+        ajouter_toast({
+          titre: t_ui("Montant invalide"),
+          description: t_ui("Le montant encaissé doit être strictement positif."),
+          variante: 'warning',
+        });
+        return null;
+      }
+      const apprenant_cible = etat.apprenants.find(
+        (a) => a.id === id_apprenant && a.id_etablissement === etablissement_actif.id
+      );
+      if (!apprenant_cible) {
+        ajouter_toast({
+          titre: t_ui("Dossier introuvable dans cet établissement"),
+          variante: 'error',
+        });
+        return null;
+      }
+      const solde_restant = Math.max(0, apprenant_cible.total_du_htg - apprenant_cible.total_paye_htg);
+      if (apprenant_cible.total_du_htg > 0 && montant_htg > solde_restant + 0.01) {
+        ajouter_toast({
+          titre: t_ui("Montant supérieur au solde dû"),
+          variante: 'warning',
+        });
+        return null;
+      }
+
       const numero_recu = `REC-${etablissement_actif.code}-${new Date().getFullYear()}-${String(
         Math.floor(1000 + Math.random() * 8999)
       )}`;
@@ -3156,10 +4443,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         statut: 'VALIDE',
       };
 
+      let paiement_final = enregistrement;
+
+      if (EST_MODE_BACKEND) {
+        try {
+          const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+          paiement_final = await requete_api<PaiementEnregistre>(`${base}/paiements/`, {
+            methode: 'POST',
+            corps: {
+              id: enregistrement.id,
+              id_apprenant,
+              montant_htg,
+              mode_paiement,
+              code_reference: enregistrement.code_reference ?? '',
+              libelle_compte_bancaire: enregistrement.libelle_compte_bancaire ?? '',
+              libelle,
+            },
+            id_etablissement: etablissement_actif.id,
+          });
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Encaissement refusé"),
+            description: err instanceof Error ? err.message : t_ui("Erreur serveur lors de l’encaissement."),
+            variante: 'error',
+          });
+          return null;
+        }
+      }
+
       definir_etat((precedent) => {
         const apprenants_mis_a_jour = precedent.apprenants.map((a) => {
-          if (a.id !== id_apprenant) return a;
-          const nouveau_paye = a.total_paye_htg + montant_htg;
+          if (a.id !== id_apprenant || a.id_etablissement !== etablissement_actif.id) return a;
+          const nouveau_paye = a.total_paye_htg + paiement_final.montant_htg;
           const statut_paiement: Apprenant['statut_paiement'] =
             nouveau_paye >= a.total_du_htg
               ? 'A_JOUR'
@@ -3180,6 +4495,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             tranches_base,
             nouveau_paye
           );
+          if (EST_MODE_BACKEND) {
+            void requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/apprenants/${encodeURIComponent(a.id)}/`,
+              {
+                methode: 'PATCH',
+                corps: { echeancier: echeancier_mis_a_jour },
+                id_etablissement: etablissement_actif.id,
+              }
+            ).catch(() => null);
+          }
           return {
             ...a,
             total_paye_htg: nouveau_paye,
@@ -3189,38 +4514,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return {
           ...precedent,
-          paiements: [enregistrement, ...precedent.paiements],
+          paiements: [paiement_final, ...precedent.paiements],
           apprenants: apprenants_mis_a_jour,
         };
       });
 
-      const apprenant_cible = etat.apprenants.find((a) => a.id === id_apprenant);
       const montant_formate = formater_montant(
-        montant_htg,
+        paiement_final.montant_htg,
         etablissement_actif.devise_defaut,
         etablissement_actif.taux_change_usd
       );
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Encaissement ${mode_paiement} (${montant_formate})`,
-        cible: apprenant_cible
-          ? `${apprenant_cible.matricule} · ${apprenant_cible.prenom} ${apprenant_cible.nom}`
-          : id_apprenant,
-        categorie: 'FINANCE',
-      });
+      if (!EST_MODE_BACKEND) {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Encaissement ${mode_paiement} (${montant_formate})`,
+          cible: `${apprenant_cible.matricule} · ${apprenant_cible.prenom} ${apprenant_cible.nom}`,
+          categorie: 'FINANCE',
+        });
+      }
       ajouter_toast({
-        titre: t_ui('Reçu {p0} émis', { p0: numero_recu }),
+        titre: t_ui('Reçu {p0} émis', { p0: paiement_final.numero_recu }),
         description: t_ui('{p0} encaissés ({p1}).', {
           p0: montant_formate,
           p1: traduire_mode_paiement(mode_paiement, obtenir_langue_globale()),
         }),
         variante: 'success',
       });
-      return enregistrement;
+      return paiement_final;
     },
     [
+      a_permission,
       etablissement_actif.id,
       etablissement_actif.code,
       etablissement_actif.devise_defaut,
@@ -3233,9 +4558,125 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     ]
   );
 
+  const declarer_paiement_portail = useCallback(
+    (
+      id_apprenant: string,
+      montant_htg: number,
+      mode_paiement: PaiementEnregistre['mode_paiement'],
+      code_reference: string
+    ): boolean => {
+      if (!Number.isFinite(montant_htg) || montant_htg <= 0 || !code_reference.trim()) {
+        ajouter_toast({
+          titre: t_ui("Déclaration incomplète"),
+          description: t_ui("Indiquez un montant positif et une référence de transaction valide."),
+          variante: 'warning',
+        });
+        return false;
+      }
+      const apprenant_cible = etat.apprenants.find(
+        (a) => a.id === id_apprenant && a.id_etablissement === etablissement_actif.id
+      );
+      if (!apprenant_cible) return false;
+
+      if (id_role_actif === 'APPRENANT' || id_role_actif === 'PARENT') {
+        const autorise =
+          Boolean(utilisateur_actif.ids_apprenants_lies?.includes(apprenant_cible.id)) ||
+          (apprenant_cible.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase();
+        if (!autorise) {
+          ajouter_toast({ titre: t_ui("Accès non autorisé"), variante: 'error' });
+          return false;
+        }
+      }
+
+      const montant_formate = formater_montant(
+        montant_htg,
+        etablissement_actif.devise_defaut,
+        etablissement_actif.taux_change_usd
+      );
+      const maintenant_iso = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const notif_locale: NotificationSysteme = {
+        id: `notif-${Date.now()}`,
+        id_etablissement: etablissement_actif.id,
+        titre: `Référence paiement portail : ${apprenant_cible.matricule}`,
+        description: `${montant_formate} · ${mode_paiement} · Réf. ${code_reference.trim()} (à rapprocher par l’Économat)`,
+        severite: 'info',
+        cree_le: maintenant_iso,
+        lue: false,
+        route_cible: 'finances',
+      };
+      definir_notifications((precedent) => [notif_locale, ...precedent]);
+
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api<{ notification: NotificationSysteme }>(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paiements/declarer-portail/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id_apprenant,
+                  montant_htg,
+                  mode_paiement,
+                  code_reference: code_reference.trim(),
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          {
+            onSuccess: (res) => {
+              if (res?.notification) {
+                definir_notifications((precedent) => [
+                  res.notification,
+                  ...precedent.filter((n) => n.id !== notif_locale.id),
+                ]);
+              }
+            },
+          }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Déclaration portail en attente (${montant_formate})`,
+          cible: `${apprenant_cible.matricule} · Réf ${code_reference.trim()}`,
+          categorie: 'FINANCE',
+        });
+      }
+      ajouter_toast({
+        titre: t_ui("Référence transmise à l’Économat"),
+        description: t_ui("Votre justificatif sera crédité sur le dossier après rapprochement comptable."),
+        variante: 'success',
+      });
+      return true;
+    },
+    [
+      etat.apprenants,
+      etablissement_actif.id,
+      etablissement_actif.devise_defaut,
+      etablissement_actif.taux_change_usd,
+      id_role_actif,
+      utilisateur_actif.ids_apprenants_lies,
+      utilisateur_actif.courriel,
+      utilisateur_actif.nom_complet,
+      executer_mutation_api,
+      ajouter_entree_audit,
+      ajouter_toast,
+    ]
+  );
+
   const annuler_paiement = useCallback(
     (id_paiement: string, motif: string) => {
-      const paiement_cible = etat.paiements.find((p) => p.id === id_paiement);
+      if (!a_permission('finances:gerer')) {
+        ajouter_toast({
+          titre: t_ui("Permission requise"),
+          variante: 'error',
+        });
+        return;
+      }
+      const paiement_cible = etat.paiements.find(
+        (p) => p.id === id_paiement && p.id_etablissement === etablissement_actif.id
+      );
       if (!paiement_cible || paiement_cible.statut === 'ANNULE') return;
 
       definir_etat((precedent) => ({
@@ -3246,7 +4687,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : p
         ),
         apprenants: precedent.apprenants.map((a) => {
-          if (a.id !== paiement_cible.id_apprenant) return a;
+          if (a.id !== paiement_cible.id_apprenant || a.id_etablissement !== etablissement_actif.id) {
+            return a;
+          }
           const nouveau_paye = Math.max(0, a.total_paye_htg - paiement_cible.montant_htg);
           const statut_paiement: Apprenant['statut_paiement'] =
             nouveau_paye >= a.total_du_htg
@@ -3277,14 +4720,25 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         }),
       }));
 
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Annulation reçu ${paiement_cible.numero_recu}`,
-        cible: motif,
-        categorie: 'FINANCE',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paiements/${encodeURIComponent(id_paiement)}/annuler/`,
+              { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Annulation reçu ${paiement_cible.numero_recu}`,
+          cible: motif,
+          categorie: 'FINANCE',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Reçu {p0} annulé", { p0: paiement_cible.numero_recu }),
         description: t_ui("Le solde apprenant et le journal d’audit ont été ajustés."),
@@ -3292,8 +4746,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etat.paiements,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3359,6 +4815,29 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
 
+      if (est_en_ligne && EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api<NoteEvaluation>(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: nouvelle_note.id,
+                  id_apprenant: nouvelle_note.id_apprenant,
+                  id_element: nouvelle_note.id_element,
+                  libelle_periode: nouvelle_note.libelle_periode,
+                  type_evaluation: nouvelle_note.type_evaluation,
+                  note: nouvelle_note.note,
+                  note_maximale: nouvelle_note.note_maximale,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
+
       ajouter_toast({
         titre: est_en_ligne ? t_ui("Note enregistrée") : t_ui("Note mise en file hors-ligne"),
         description: est_en_ligne
@@ -3374,6 +4853,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etablissement_actif.echelle_notation,
       navigateur_en_ligne,
       hors_ligne_simule,
+      executer_mutation_api,
       ajouter_toast,
     ]
   );
@@ -3421,6 +4901,26 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           ),
         };
       });
+      if (EST_MODE_BACKEND) {
+        const {
+          id_etablissement: _ig1,
+          verrouillee: _ig2,
+          enregistree_le: _ig3,
+          ...corps_note
+        } = modifications;
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/${encodeURIComponent(id_note)}/`,
+              {
+                methode: 'PATCH',
+                corps: corps_note,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Note modifiée"), variante: 'success' });
       return true;
     },
@@ -3430,6 +4930,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etat.notes,
       etablissement_actif.id,
       etablissement_actif.echelle_notation,
+      executer_mutation_api,
       ajouter_toast,
     ]
   );
@@ -3473,6 +4974,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           ),
         };
       });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/${encodeURIComponent(id_note)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Note supprimée"), variante: 'info' });
       return true;
     },
@@ -3482,6 +4993,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etat.notes,
       etablissement_actif.id,
       etablissement_actif.echelle_notation,
+      executer_mutation_api,
       ajouter_toast,
     ]
   );
@@ -3497,6 +5009,21 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return;
       }
+      if (EST_MODE_BACKEND && !verrouillee) {
+        ajouter_toast({
+          titre: t_ui("Verrouillage définitif sur le serveur"),
+          description: t_ui("Pour des raisons de sécurité académique, les notes verrouillées sur le serveur ne peuvent pas être déverrouillées."),
+          variante: 'warning',
+        });
+        return;
+      }
+      const notes_cibles = etat.notes.filter(
+        (n) =>
+          n.id_etablissement === etablissement_actif.id &&
+          n.id_element === id_element &&
+          n.libelle_periode === libelle_periode &&
+          !n.verrouillee
+      );
       definir_etat((precedent) => ({
         ...precedent,
         notes: precedent.notes.map((n) =>
@@ -3507,14 +5034,30 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : n
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `${verrouillee ? 'Verrouillage' : 'Déverrouillage'} des notes`,
-        cible: `${id_element} · ${libelle_periode}`,
-        categorie: 'PEDAGOGIE',
-      });
+      if (EST_MODE_BACKEND) {
+        if (notes_cibles.length > 0) {
+          void executer_mutation_api(
+            async () => {
+              for (const n of notes_cibles) {
+                await requete_api(
+                  `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/${encodeURIComponent(n.id)}/verrouiller/`,
+                  { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
+                );
+              }
+            },
+            { id_etablissement_repli: etablissement_actif.id }
+          );
+        }
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `${verrouillee ? 'Verrouillage' : 'Déverrouillage'} des notes`,
+          cible: `${id_element} · ${libelle_periode}`,
+          categorie: 'PEDAGOGIE',
+        });
+      }
       ajouter_toast({
         titre: verrouillee ? t_ui("Notes verrouillées") : t_ui("Notes déverrouillées"),
         variante: 'info',
@@ -3522,7 +5065,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     },
     [
       a_permission,
+      etat.notes,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3569,6 +5114,29 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             ],
       }));
 
+      if (est_en_ligne && EST_MODE_BACKEND && horodatees.length > 0) {
+        void executer_mutation_api(
+          async () => {
+            const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+            for (const p of horodatees) {
+              await requete_api(`${base}/presences/`, {
+                methode: 'POST',
+                corps: {
+                  id: p.id,
+                  id_apprenant: p.id_apprenant,
+                  id_unite: p.id_unite,
+                  date: p.date,
+                  statut: p.statut,
+                  observation: p.observation ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
+
       ajouter_toast({
         titre: est_en_ligne
           ? t_ui("Appel enregistré ({p0})", { p0: horodatees.length })
@@ -3585,15 +5153,79 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etablissement_actif.id,
       navigateur_en_ligne,
       hors_ligne_simule,
+      executer_mutation_api,
       ajouter_toast,
     ]
   );
 
   const synchroniser_file_hors_ligne = useCallback(() => {
-    const nombre = etat.file_hors_ligne.filter(
+    const items_etab = etat.file_hors_ligne.filter(
       (q) => q.id_etablissement === etablissement_actif.id
-    ).length;
+    );
+    const nombre = items_etab.length;
     if (nombre === 0) return;
+
+    if (EST_MODE_BACKEND) {
+      definir_hors_ligne_simule(false);
+      void executer_mutation_api(
+        async () => {
+          const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+          const ids_synchronises = new Set<string>();
+          for (const item of items_etab) {
+            if (item.type_action === 'NOTE' && item.charge_utile && typeof item.charge_utile === 'object') {
+              const n = item.charge_utile as NoteEvaluation;
+              await requete_api(`${base}/notes/`, {
+                methode: 'POST',
+                corps: {
+                  id: n.id,
+                  id_apprenant: n.id_apprenant,
+                  id_element: n.id_element,
+                  libelle_periode: n.libelle_periode,
+                  type_evaluation: n.type_evaluation,
+                  note: n.note,
+                  note_maximale: n.note_maximale,
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+              ids_synchronises.add(item.id);
+            } else if (item.type_action === 'PRESENCE' && Array.isArray(item.charge_utile)) {
+              for (const p of item.charge_utile as PresenceEnregistree[]) {
+                await requete_api(`${base}/presences/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: p.id,
+                    id_apprenant: p.id_apprenant,
+                    id_unite: p.id_unite,
+                    date: p.date,
+                    statut: p.statut,
+                    observation: p.observation ?? '',
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+              }
+              ids_synchronises.add(item.id);
+            }
+          }
+          definir_etat((precedent) => ({
+            ...precedent,
+            file_hors_ligne: precedent.file_hors_ligne.filter(
+              (q) => !ids_synchronises.has(q.id)
+            ),
+          }));
+          await rafraichir_donnees_etablissement_courant(etablissement_actif.id);
+          ajouter_toast({
+            titre: t_ui("Synchronisation terminée"),
+            description: t_ui("{p0} opération(s) locale(s) envoyée(s) avec succès.", {
+              p0: ids_synchronises.size,
+            }),
+            variante: 'success',
+          });
+        },
+        { id_etablissement_repli: etablissement_actif.id }
+      );
+      return;
+    }
+
     definir_hors_ligne_simule(false);
     definir_etat((precedent) => ({
       ...precedent,
@@ -3618,6 +5250,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     etat.file_hors_ligne,
     etablissement_actif.id,
     etablissement_actif.nom_court,
+    executer_mutation_api,
+    rafraichir_donnees_etablissement_courant,
     utilisateur_actif.nom_complet,
     id_role_actif,
     ajouter_entree_audit,
@@ -3626,6 +5260,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const ajouter_creneau_emploi_du_temps = useCallback(
     (creneau: Omit<CreneauEmploiDuTemps, 'id' | 'id_etablissement'>) => {
+      if (!a_permission('emplois_du_temps:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission emplois du temps requise"), variante: 'error' });
+        return;
+      }
       const nouveau_creneau: CreneauEmploiDuTemps = {
         ...creneau,
         id: `sch-${Date.now()}`,
@@ -3635,39 +5273,105 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         emplois_du_temps: [...precedent.emplois_du_temps, nouveau_creneau],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emplois-du-temps/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: nouveau_creneau.id,
+                  id_unite: nouveau_creneau.id_unite,
+                  id_element: nouveau_creneau.id_element,
+                  id_enseignant: nouveau_creneau.id_enseignant,
+                  salle: nouveau_creneau.salle,
+                  jour_semaine: nouveau_creneau.jour_semaine,
+                  heure_debut: nouveau_creneau.heure_debut,
+                  heure_fin: nouveau_creneau.heure_fin,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Créneau ajouté à l’emploi du temps"), variante: 'success' });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const modifier_creneau_emploi_du_temps = useCallback(
     (id_creneau: string, modifications: Partial<CreneauEmploiDuTemps>) => {
+      if (!a_permission('emplois_du_temps:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission emplois du temps requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         emplois_du_temps: precedent.emplois_du_temps.map((c) =>
-          c.id === id_creneau ? { ...c, ...modifications } : c
+          c.id === id_creneau && c.id_etablissement === etablissement_actif.id
+            ? { ...c, ...modifications }
+            : c
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emplois-du-temps/${encodeURIComponent(id_creneau)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Créneau horaire mis à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_creneau_emploi_du_temps = useCallback(
     (id_creneau: string) => {
+      if (!a_permission('emplois_du_temps:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission emplois du temps requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        emplois_du_temps: precedent.emplois_du_temps.filter((s) => s.id !== id_creneau),
+        emplois_du_temps: precedent.emplois_du_temps.filter(
+          (s) => !(s.id === id_creneau && s.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emplois-du-temps/${encodeURIComponent(id_creneau)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Créneau supprimé"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_evenement_calendrier = useCallback(
     (
       evenement: Omit<EvenementCalendrierAcademique, 'id' | 'id_etablissement'>
-    ): EvenementCalendrierAcademique => {
+    ): EvenementCalendrierAcademique | null => {
+      if (
+        (!a_permission('emplois_du_temps:gerer') && !a_permission('parametres:gerer')) ||
+        id_role_actif === 'SUPER_ADMIN'
+      ) {
+        ajouter_toast({ titre: t_ui("Permission calendrier requise"), variante: 'error' });
+        return null;
+      }
       const cree: EvenementCalendrierAcademique = {
         ...evenement,
         id: `cal-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -3677,19 +5381,44 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         evenements_calendrier: [...precedent.evenements_calendrier, cree],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Ajout calendrier académique (${cree.type})`,
-        cible: cree.titre,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/calendrier/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  type: cree.type,
+                  titre: cree.titre,
+                  date_debut: cree.date_debut,
+                  date_fin: cree.date_fin || null,
+                  concerne_unites: cree.concerne_unites ?? '',
+                  description: cree.description ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Ajout calendrier académique (${cree.type})`,
+          cible: cree.titre,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({ titre: t_ui("Événement ajouté au calendrier académique"), variante: 'success' });
       return cree;
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3699,26 +5428,73 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const modifier_evenement_calendrier = useCallback(
     (id_evenement: string, modifications: Partial<EvenementCalendrierAcademique>) => {
+      if (
+        (!a_permission('emplois_du_temps:gerer') && !a_permission('parametres:gerer')) ||
+        id_role_actif === 'SUPER_ADMIN'
+      ) {
+        ajouter_toast({ titre: t_ui("Permission calendrier requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         evenements_calendrier: precedent.evenements_calendrier.map((ev) =>
-          ev.id === id_evenement ? { ...ev, ...modifications } : ev
+          ev.id === id_evenement && ev.id_etablissement === etablissement_actif.id
+            ? { ...ev, ...modifications }
+            : ev
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/calendrier/${encodeURIComponent(id_evenement)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  ...modifications,
+                  ...(modifications.date_fin !== undefined
+                    ? { date_fin: modifications.date_fin || null }
+                    : {}),
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Événement du calendrier mis à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_evenement_calendrier = useCallback(
     (id_evenement: string) => {
+      if (
+        (!a_permission('emplois_du_temps:gerer') && !a_permission('parametres:gerer')) ||
+        id_role_actif === 'SUPER_ADMIN'
+      ) {
+        ajouter_toast({ titre: t_ui("Permission calendrier requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        evenements_calendrier: precedent.evenements_calendrier.filter((ev) => ev.id !== id_evenement),
+        evenements_calendrier: precedent.evenements_calendrier.filter(
+          (ev) => !(ev.id === id_evenement && ev.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/calendrier/${encodeURIComponent(id_evenement)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Événement supprimé du calendrier"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_entree_cahier_textes = useCallback(
@@ -3743,41 +5519,127 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         cahiers_textes: [cahier, ...precedent.cahiers_textes],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/cahiers-textes/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cahier.id,
+                  id_unite: cahier.id_unite,
+                  id_element: cahier.id_element,
+                  nom_enseignant: cahier.nom_enseignant,
+                  date: cahier.date,
+                  sujet: cahier.sujet,
+                  devoir_donne: cahier.devoir_donne ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Séance ajoutée au cahier de textes"), variante: 'success' });
     },
-    [a_permission, id_role_actif, etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const modifier_entree_cahier_textes = useCallback(
     (id_entree: string, modifications: Partial<EntreeCahierTextes>) => {
+      if (
+        (!a_permission('pedagogie:noter') && !a_permission('pedagogie:appel')) ||
+        id_role_actif === 'SUPER_ADMIN'
+      ) {
+        ajouter_toast({ titre: t_ui("Action pédagogique réservée"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         cahiers_textes: precedent.cahiers_textes.map((tb) =>
-          tb.id === id_entree ? { ...tb, ...modifications } : tb
+          tb.id === id_entree && tb.id_etablissement === etablissement_actif.id
+            ? { ...tb, ...modifications }
+            : tb
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/cahiers-textes/${encodeURIComponent(id_entree)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Séance mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_entree_cahier_textes = useCallback(
     (id_entree: string) => {
+      if (
+        (!a_permission('pedagogie:noter') && !a_permission('pedagogie:appel')) ||
+        id_role_actif === 'SUPER_ADMIN'
+      ) {
+        ajouter_toast({ titre: t_ui("Action pédagogique réservée"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        cahiers_textes: precedent.cahiers_textes.filter((tb) => tb.id !== id_entree),
+        cahiers_textes: precedent.cahiers_textes.filter(
+          (tb) => !(tb.id === id_entree && tb.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/cahiers-textes/${encodeURIComponent(id_entree)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Séance supprimée du cahier de textes"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const attribuer_stage = useCallback(
     (id_apprenant: string, nom_entreprise: string) => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return;
+      }
+      const cible_app = etat.apprenants.find(
+        (a) => a.id === id_apprenant && a.id_etablissement === etablissement_actif.id
+      );
+      const nouvel_indice = cible_app
+        ? nom_entreprise
+          ? cible_app.indice_etape < 3
+            ? 3
+            : cible_app.indice_etape
+          : cible_app.indice_etape
+        : undefined;
+      const nouveau_statut = cible_app
+        ? nom_entreprise && etablissement_actif.type === 'PRO'
+          ? 'EN_STAGE'
+          : !nom_entreprise && cible_app.statut === 'EN_STAGE'
+            ? 'ACTIF'
+            : cible_app.statut
+        : undefined;
+
       definir_etat((precedent) => ({
         ...precedent,
         apprenants: precedent.apprenants.map((a) =>
-          a.id === id_apprenant
+          a.id === id_apprenant && a.id_etablissement === etablissement_actif.id
             ? {
                 ...a,
                 entreprise_stage: nom_entreprise || undefined,
@@ -3792,14 +5654,33 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : a
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: nom_entreprise ? `Attribution de stage (${nom_entreprise})` : 'Retrait affectation stage',
-        cible: id_apprenant,
-        categorie: 'PEDAGOGIE',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/apprenants/${encodeURIComponent(id_apprenant)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  entreprise_stage: nom_entreprise || '',
+                  ...(nouvel_indice !== undefined ? { indice_etape: nouvel_indice } : {}),
+                  ...(nouveau_statut !== undefined ? { statut: nouveau_statut } : {}),
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: nom_entreprise ? `Attribution de stage (${nom_entreprise})` : 'Retrait affectation stage',
+          cible: id_apprenant,
+          categorie: 'PEDAGOGIE',
+        });
+      }
       ajouter_toast({
         titre: nom_entreprise ? t_ui("Stage attribué") : t_ui("Affectation stage retirée"),
         description: nom_entreprise || undefined,
@@ -3807,8 +5688,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
+      etat.apprenants,
       etablissement_actif.id,
       etablissement_actif.type,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3817,7 +5701,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const ajouter_partenaire_stage = useCallback(
-    (partenaire: Omit<PartenaireStage, 'id' | 'id_etablissement'>): PartenaireStage => {
+    (partenaire: Omit<PartenaireStage, 'id' | 'id_etablissement'>): PartenaireStage | null => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return null;
+      }
       const cree: PartenaireStage = {
         ...partenaire,
         id: `ent-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`,
@@ -3827,38 +5715,101 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         partenaires: [cree, ...precedent.partenaires],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/partenaires/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  nom_entreprise: cree.nom_entreprise,
+                  secteur: cree.secteur,
+                  ville: cree.ville,
+                  nom_tuteur: cree.nom_tuteur,
+                  telephone: cree.telephone,
+                  places_disponibles: cree.places_disponibles,
+                  stagiaires_actifs: cree.stagiaires_actifs,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Partenaire ajouté : {p0}", { p0: cree.nom_entreprise }), variante: 'success' });
       return cree;
     },
-    [etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const modifier_partenaire_stage = useCallback(
     (id_partenaire: string, modifications: Partial<PartenaireStage>) => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         partenaires: precedent.partenaires.map((p) =>
-          p.id === id_partenaire ? { ...p, ...modifications } : p
+          p.id === id_partenaire && p.id_etablissement === etablissement_actif.id
+            ? { ...p, ...modifications }
+            : p
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/partenaires/${encodeURIComponent(id_partenaire)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Partenaire mis à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_partenaire_stage = useCallback(
     (id_partenaire: string) => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        partenaires: precedent.partenaires.filter((p) => p.id !== id_partenaire),
+        partenaires: precedent.partenaires.filter(
+          (p) => !(p.id === id_partenaire && p.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/partenaires/${encodeURIComponent(id_partenaire)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Partenaire supprimé"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_soutenance = useCallback(
     (soutenance: Omit<SoutenanceMemoire, 'id' | 'id_etablissement'>) => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return;
+      }
       const element: SoutenanceMemoire = {
         ...soutenance,
         id: `def-${Date.now()}`,
@@ -3868,37 +5819,103 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         soutenances: [element, ...precedent.soutenances],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/soutenances/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: element.id,
+                  id_apprenant: element.id_apprenant,
+                  titre: element.titre,
+                  nom_directeur_memoire: element.nom_directeur_memoire,
+                  membres_jury: element.membres_jury,
+                  date_soutenance: element.date_soutenance,
+                  note: element.note ?? null,
+                  statut: element.statut,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Soutenance planifiée"), variante: 'success' });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const mettre_a_jour_soutenance = useCallback(
     (id_soutenance: string, modifications: Partial<SoutenanceMemoire>) => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         soutenances: precedent.soutenances.map((d) =>
-          d.id === id_soutenance ? { ...d, ...modifications } : d
+          d.id === id_soutenance && d.id_etablissement === etablissement_actif.id
+            ? { ...d, ...modifications }
+            : d
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/soutenances/${encodeURIComponent(id_soutenance)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  ...modifications,
+                  ...(modifications.note !== undefined ? { note: modifications.note ?? null } : {}),
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Procès-verbal mis à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_soutenance = useCallback(
     (id_soutenance: string) => {
+      if (!a_permission('stages:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission stages requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        soutenances: precedent.soutenances.filter((d) => d.id !== id_soutenance),
+        soutenances: precedent.soutenances.filter(
+          (d) => !(d.id === id_soutenance && d.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/soutenances/${encodeURIComponent(id_soutenance)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Soutenance supprimée"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const enregistrer_depense = useCallback(
     (depense: Omit<DepenseEnregistree, 'id' | 'id_etablissement'>) => {
+      if (!a_permission('finances:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       const enregistrement: DepenseEnregistree = {
         ...depense,
         id: `exp-${Date.now()}`,
@@ -3908,25 +5925,50 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         depenses: [enregistrement, ...precedent.depenses],
       }));
-      const montant_depense_formate = formater_montant(
-        depense.montant_htg,
-        etablissement_actif.devise_defaut,
-        etablissement_actif.taux_change_usd
-      );
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Dépense enregistrée (${montant_depense_formate})`,
-        cible: depense.description,
-        categorie: 'FINANCE',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/depenses/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: enregistrement.id,
+                  categorie: enregistrement.categorie,
+                  description: enregistrement.description,
+                  fournisseur: enregistrement.fournisseur,
+                  montant_htg: enregistrement.montant_htg,
+                  payee_le: enregistrement.payee_le,
+                  enregistree_par: enregistrement.enregistree_par || utilisateur_actif.nom_complet,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        const montant_depense_formate = formater_montant(
+          depense.montant_htg,
+          etablissement_actif.devise_defaut,
+          etablissement_actif.taux_change_usd
+        );
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Dépense enregistrée (${montant_depense_formate})`,
+          cible: depense.description,
+          categorie: 'FINANCE',
+        });
+      }
       ajouter_toast({ titre: t_ui("Dépense enregistrée"), variante: 'success' });
     },
     [
+      a_permission,
       etablissement_actif.id,
       etablissement_actif.devise_defaut,
       etablissement_actif.taux_change_usd,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -3936,26 +5978,62 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const modifier_depense = useCallback(
     (id_depense: string, modifications: Partial<DepenseEnregistree>) => {
+      if (!a_permission('finances:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         depenses: precedent.depenses.map((d) =>
-          d.id === id_depense ? { ...d, ...modifications } : d
+          d.id === id_depense && d.id_etablissement === etablissement_actif.id
+            ? { ...d, ...modifications }
+            : d
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/depenses/${encodeURIComponent(id_depense)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Dépense mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_depense = useCallback(
     (id_depense: string) => {
+      if (!a_permission('finances:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        depenses: precedent.depenses.filter((d) => d.id !== id_depense),
+        depenses: precedent.depenses.filter(
+          (d) => !(d.id === id_depense && d.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/depenses/${encodeURIComponent(id_depense)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Dépense supprimée"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const creer_bulletin_paie = useCallback(
@@ -3974,6 +6052,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       mode_paiement?: string;
       observations?: string;
     }): BulletinPaie | null => {
+      if (!a_permission('rh:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return null;
+      }
       const calc = calculer_bulletin_paie(
         saisie.salaire_base_htg,
         saisie.primes_htg,
@@ -4014,14 +6096,45 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         paie: [cree, ...precedent.paie],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Création fiche de paie (${cree.libelle_mois})`,
-        cible: cree.nom_personnel,
-        categorie: 'FINANCE',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  id_personnel: cree.id_personnel,
+                  nom_personnel: cree.nom_personnel,
+                  libelle_role: cree.libelle_role,
+                  libelle_mois: cree.libelle_mois,
+                  heures_travaillees: cree.heures_travaillees,
+                  salaire_base_htg: cree.salaire_base_htg,
+                  primes_htg: cree.primes_htg,
+                  motif_primes: cree.motif_primes ?? '',
+                  retenues_htg: cree.retenues_htg,
+                  motif_retenues: cree.motif_retenues ?? '',
+                  statut: cree.statut,
+                  mode_paiement: cree.mode_paiement ?? '',
+                  observations: cree.observations ?? '',
+                  paye_le: cree.paye_le ?? null,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Création fiche de paie (${cree.libelle_mois})`,
+          cible: cree.nom_personnel,
+          categorie: 'FINANCE',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Fiche de paie créée : {p0}", { p0: cree.nom_personnel }),
         description: t_ui("{p0} · Net calculé enregistré", { p0: cree.libelle_mois }),
@@ -4030,7 +6143,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return cree;
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -4057,6 +6172,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         observations?: string;
       }
     ): boolean => {
+      if (!a_permission('rh:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return false;
+      }
       const calc = calculer_bulletin_paie(
         saisie.salaire_base_htg,
         saisie.primes_htg,
@@ -4071,11 +6190,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         return false;
       }
       const aujourdhui = new Date().toISOString().slice(0, 10);
+      const existant = etat.paie.find(
+        (p) => p.id === id_paie && p.id_etablissement === etablissement_actif.id
+      );
+      const statut_final = saisie.statut ?? existant?.statut ?? 'EN_ATTENTE';
+      const paye_le_final = statut_final === 'PAYE' ? existant?.paye_le ?? aujourdhui : undefined;
+
       definir_etat((precedent) => ({
         ...precedent,
         paie: precedent.paie.map((p) => {
-          if (p.id !== id_paie) return p;
-          const statut_final = saisie.statut ?? p.statut;
+          if (p.id !== id_paie || p.id_etablissement !== etablissement_actif.id) return p;
           return {
             ...p,
             id_personnel: saisie.id_personnel ?? p.id_personnel,
@@ -4096,43 +6220,112 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             statut: statut_final,
             mode_paiement: saisie.mode_paiement?.trim() || p.mode_paiement,
             observations: saisie.observations?.trim() || undefined,
-            paye_le: statut_final === 'PAYE' ? p.paye_le ?? aujourdhui : undefined,
+            paye_le: paye_le_final,
           };
         }),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/${encodeURIComponent(id_paie)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  ...(saisie.id_personnel !== undefined ? { id_personnel: saisie.id_personnel } : {}),
+                  ...(saisie.nom_personnel !== undefined ? { nom_personnel: saisie.nom_personnel.trim() } : {}),
+                  ...(saisie.libelle_role !== undefined ? { libelle_role: saisie.libelle_role.trim() } : {}),
+                  ...(saisie.libelle_mois !== undefined ? { libelle_mois: saisie.libelle_mois.trim() } : {}),
+                  ...(saisie.heures_travaillees !== undefined
+                    ? { heures_travaillees: Math.max(0, saisie.heures_travaillees) }
+                    : {}),
+                  salaire_base_htg: calc.salaire_base_htg,
+                  primes_htg: calc.primes_htg,
+                  motif_primes: saisie.motif_primes?.trim() ?? '',
+                  retenues_htg: calc.retenues_htg,
+                  motif_retenues: saisie.motif_retenues?.trim() ?? '',
+                  statut: statut_final,
+                  ...(saisie.mode_paiement !== undefined
+                    ? { mode_paiement: saisie.mode_paiement.trim() }
+                    : {}),
+                  observations: saisie.observations?.trim() ?? '',
+                  paye_le: paye_le_final ?? null,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche de paie modifiée"), variante: 'success' });
       return true;
     },
-    [ajouter_toast]
+    [a_permission, etat.paie, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_bulletin_paie = useCallback(
     (id_paie: string) => {
+      if (!a_permission('rh:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        paie: precedent.paie.filter((p) => p.id !== id_paie),
+        paie: precedent.paie.filter(
+          (p) => !(p.id === id_paie && p.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/${encodeURIComponent(id_paie)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche de paie supprimée"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const marquer_paie_payee = useCallback(
     (id_paie: string) => {
+      if (!a_permission('rh:gerer') && !a_permission('finances:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       const aujourdhui = new Date().toISOString().slice(0, 10);
       definir_etat((precedent) => ({
         ...precedent,
         paie: precedent.paie.map((p) =>
-          p.id === id_paie ? { ...p, statut: 'PAYE', paye_le: aujourdhui } : p
+          p.id === id_paie && p.id_etablissement === etablissement_actif.id
+            ? { ...p, statut: 'PAYE', paye_le: aujourdhui }
+            : p
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/${encodeURIComponent(id_paie)}/`,
+              {
+                methode: 'PATCH',
+                corps: { statut: 'PAYE', paye_le: aujourdhui },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche de paie validée et payée"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const emettre_document_officiel = useCallback(
-    (id_apprenant: string, type_document: string): DocumentOfficielEmis | null => {
+    async (id_apprenant: string, type_document: string): Promise<DocumentOfficielEmis | null> => {
       if (!a_permission('documents:emettre') || id_role_actif === 'SUPER_ADMIN') {
         ajouter_toast({
           titre: t_ui("Émission officielle réservée"),
@@ -4159,24 +6352,51 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         emis_par: utilisateur_actif.nom_complet,
         empreinte_verification,
       };
+      let doc_final = doc;
+      if (EST_MODE_BACKEND) {
+        try {
+          doc_final = await requete_api<DocumentOfficielEmis>(
+            `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/documents/`,
+            {
+              methode: 'POST',
+              corps: {
+                id: doc.id,
+                id_apprenant: doc.id_apprenant,
+                type_document: doc.type_document,
+                emis_le: doc.emis_le,
+              },
+              id_etablissement: etablissement_actif.id,
+            }
+          );
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Émission bloquée"),
+            description: err instanceof Error ? err.message : t_ui("Impossible d’émettre le document."),
+            variante: 'error',
+          });
+          return null;
+        }
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        documents: [doc, ...precedent.documents],
+        documents: [doc_final, ...precedent.documents],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Émission document : ${type_document}`,
-        cible: numero_document,
-        categorie: 'DOCUMENT',
-      });
+      if (!EST_MODE_BACKEND) {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Émission document : ${type_document}`,
+          cible: doc_final.numero_document,
+          categorie: 'DOCUMENT',
+        });
+      }
       ajouter_toast({
-        titre: t_ui("Document émis : {p0}", { p0: numero_document }),
-        description: type_document,
+        titre: t_ui("Document émis : {p0}", { p0: doc_final.numero_document }),
+        description: doc_final.type_document,
         variante: 'success',
       });
-      return doc;
+      return doc_final;
     },
     [
       a_permission,
@@ -4191,6 +6411,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const envoyer_communication = useCallback(
     (message: Omit<MessageCommunication, 'id' | 'id_etablissement' | 'envoye_le' | 'envoye_par'>) => {
+      if (!a_permission('communication:envoyer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission communication requise"), variante: 'error' });
+        return;
+      }
       const maintenant = new Date();
       const completer = (n: number) => String(n).padStart(2, '0');
       const envoye_le = `${maintenant.getFullYear()}-${completer(
@@ -4209,13 +6433,41 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         communications: [enregistrement, ...precedent.communications],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/communications/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: enregistrement.id,
+                  titre: enregistrement.titre,
+                  contenu: enregistrement.contenu,
+                  canal: enregistrement.canal,
+                  audience: enregistrement.audience,
+                  nombre_destinataires: enregistrement.nombre_destinataires,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui("Message envoyé ({p0})", { p0: message.canal }),
         description: t_ui("{p0} destinataire(s) notifié(s).", { p0: message.nombre_destinataires }),
         variante: 'success',
       });
     },
-    [etablissement_actif.id, utilisateur_actif.nom_complet, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      ajouter_toast,
+    ]
   );
 
   const ajouter_livre_bibliotheque = useCallback(
@@ -4243,14 +6495,43 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         livres_bibliotheque: [cree, ...precedent.livres_bibliotheque],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Ajout ouvrage bibliothèque',
-        cible: `${cree.titre} (${cree.exemplaires_totaux} ex.)`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/livres/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  isbn: cree.isbn ?? '',
+                  titre: cree.titre,
+                  auteur: cree.auteur,
+                  categorie: cree.categorie,
+                  exemplaires_totaux: cree.exemplaires_totaux,
+                  exemplaires_disponibles: cree.exemplaires_disponibles,
+                  cote_rayonnage: cree.cote_rayonnage ?? '',
+                  emplacement: cree.emplacement ?? '',
+                  editeur: cree.editeur ?? '',
+                  annee_edition: cree.annee_edition ?? '',
+                  type_support: cree.type_support ?? 'Ouvrage papier',
+                  resume: cree.resume ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Ajout ouvrage bibliothèque',
+          cible: `${cree.titre} (${cree.exemplaires_totaux} ex.)`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Ouvrage ajouté au catalogue"),
         description: t_ui("{p0} · {p1} exemplaire(s)", { p0: cree.titre, p1: cree.exemplaires_totaux }),
@@ -4262,6 +6543,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       id_role_actif,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       ajouter_entree_audit,
       ajouter_toast,
@@ -4277,6 +6559,20 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return;
       }
+      const existant = etat.livres_bibliotheque.find((b) => b.id === id_livre);
+      const corps_patch = existant
+        ? (() => {
+            const fusionne = { ...existant, ...modifications };
+            const totaux = Math.max(1, fusionne.exemplaires_totaux);
+            const disponibles = Math.min(totaux, Math.max(0, fusionne.exemplaires_disponibles));
+            return {
+              ...modifications,
+              exemplaires_totaux: totaux,
+              exemplaires_disponibles: disponibles,
+            };
+          })()
+        : modifications;
+
       definir_etat((precedent) => ({
         ...precedent,
         livres_bibliotheque: precedent.livres_bibliotheque.map((b) => {
@@ -4287,9 +6583,30 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           return { ...fusionne, exemplaires_totaux: totaux, exemplaires_disponibles: disponibles };
         }),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/livres/${encodeURIComponent(id_livre)}/`,
+              {
+                methode: 'PATCH',
+                corps: corps_patch,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche ouvrage mise à jour"), variante: 'success' });
     },
-    [a_permission, id_role_actif, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.livres_bibliotheque,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const supprimer_livre_bibliotheque = useCallback(
@@ -4313,10 +6630,27 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         livres_bibliotheque: precedent.livres_bibliotheque.filter((b) => b.id !== id_livre),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/livres/${encodeURIComponent(id_livre)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Ouvrage supprimé du catalogue"), variante: 'info' });
       return true;
     },
-    [a_permission, id_role_actif, etat.emprunts_bibliotheque, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.emprunts_bibliotheque,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const emprunter_livre = useCallback(
@@ -4362,14 +6696,36 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : b
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Prêt d’ouvrage bibliothèque',
-        cible: `${livre_cible.titre} → ${id_apprenant}`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emprunts/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: emprunt.id,
+                  id_livre: emprunt.id_livre,
+                  id_apprenant: emprunt.id_apprenant,
+                  emprunte_le: emprunt.emprunte_le,
+                  retour_prevu_le: emprunt.retour_prevu_le,
+                  remarque: emprunt.remarque ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Prêt d’ouvrage bibliothèque',
+          cible: `${livre_cible.titre} → ${id_apprenant}`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Prêt enregistré"),
         description: t_ui("Retour attendu le {p0}.", { p0: echeance }),
@@ -4381,6 +6737,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       id_role_actif,
       etat.livres_bibliotheque,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       ajouter_entree_audit,
       ajouter_toast,
@@ -4430,6 +6787,24 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : b
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emprunts/${encodeURIComponent(id_emprunt)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  retourne_le: aujourdhui,
+                  etat_retour,
+                  remarque: remarque?.trim() || emprunt.remarque || '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui('Retour de livre enregistré ({p0})', {
           p0: t_ui(etat_retour),
@@ -4437,7 +6812,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         variante: etat_retour === 'Bon état' ? 'success' : 'warning',
       });
     },
-    [a_permission, id_role_actif, etat.emprunts_bibliotheque, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.emprunts_bibliotheque,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const prolonger_emprunt_livre = useCallback(
@@ -4455,6 +6837,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const nouvelle_date = new Date(base_date.getTime() + jours * 86400000)
         .toISOString()
         .slice(0, 10);
+      const nouveau_compteur = (emprunt.prolongation_compteur ?? 0) + 1;
       definir_etat((precedent) => ({
         ...precedent,
         emprunts_bibliotheque: precedent.emprunts_bibliotheque.map((e) =>
@@ -4462,18 +6845,42 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             ? {
                 ...e,
                 retour_prevu_le: nouvelle_date,
-                prolongation_compteur: (e.prolongation_compteur ?? 0) + 1,
+                prolongation_compteur: nouveau_compteur,
               }
             : e
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emprunts/${encodeURIComponent(id_emprunt)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  retour_prevu_le: nouvelle_date,
+                  prolongation_compteur: nouveau_compteur,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui("Prêt prolongé (+{p0} jours)", { p0: jours }),
         description: t_ui("Nouvelle échéance : {p0}", { p0: nouvelle_date }),
         variante: 'info',
       });
     },
-    [a_permission, id_role_actif, etat.emprunts_bibliotheque, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.emprunts_bibliotheque,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const ajouter_article_inventaire = useCallback(
@@ -4501,14 +6908,42 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         inventaire: [cree, ...precedent.inventaire],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Ajout équipement / matériel',
-        cible: `${cree.code} — ${cree.nom} (${cree.quantite} u.)`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inventaire/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  code: cree.code,
+                  nom: cree.nom,
+                  categorie: cree.categorie,
+                  quantite: cree.quantite,
+                  quantite_disponible: cree.quantite_disponible,
+                  seuil_alerte: cree.seuil_alerte,
+                  etat: cree.etat,
+                  emplacement: cree.emplacement,
+                  numero_serie: cree.numero_serie ?? '',
+                  date_verification: cree.date_verification || null,
+                  notes_maintenance: cree.notes_maintenance ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Ajout équipement / matériel',
+          cible: `${cree.code} — ${cree.nom} (${cree.quantite} u.)`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Matériel enregistré dans l’inventaire"),
         description: t_ui("{p0} · {p1}", { p0: cree.code, p1: cree.nom }),
@@ -4520,6 +6955,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       id_role_actif,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       ajouter_entree_audit,
       ajouter_toast,
@@ -4535,6 +6971,24 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return;
       }
+      const existant = etat.inventaire.find((i) => i.id === id_article);
+      const corps_patch = existant
+        ? (() => {
+            const fusionne = { ...existant, ...modifications };
+            const total = Math.max(0, fusionne.quantite);
+            const dispo_courant = fusionne.quantite_disponible ?? existant.quantite_disponible ?? existant.quantite;
+            const dispo = Math.min(total, Math.max(0, dispo_courant));
+            return {
+              ...modifications,
+              ...(modifications.date_verification !== undefined
+                ? { date_verification: modifications.date_verification || null }
+                : {}),
+              quantite: total,
+              quantite_disponible: dispo,
+            };
+          })()
+        : modifications;
+
       definir_etat((precedent) => ({
         ...precedent,
         inventaire: precedent.inventaire.map((item) => {
@@ -4546,9 +7000,30 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           return { ...fusionne, quantite: total, quantite_disponible: dispo };
         }),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inventaire/${encodeURIComponent(id_article)}/`,
+              {
+                methode: 'PATCH',
+                corps: corps_patch,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche matériel mise à jour"), variante: 'success' });
     },
-    [a_permission, id_role_actif, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.inventaire,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const supprimer_article_inventaire = useCallback(
@@ -4572,16 +7047,33 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         inventaire: precedent.inventaire.filter((item) => item.id !== id_article),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inventaire/${encodeURIComponent(id_article)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Matériel supprimé de l’inventaire"), variante: 'info' });
       return true;
     },
-    [a_permission, id_role_actif, etat.prets_materiels, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.prets_materiels,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const preter_materiel = useCallback(
-    (
+    async (
       pret: Omit<PretMateriel, 'id' | 'id_etablissement' | 'retourne_le' | 'etat_retour'>
-    ): boolean => {
+    ): Promise<boolean> => {
       if (!a_permission('bibliotheque_materiels:gerer') || id_role_actif === 'SUPER_ADMIN') {
         ajouter_toast({
           titre: t_ui("Action réservée aux gestionnaires"),
@@ -4609,11 +7101,41 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return false;
       }
-      const nouveau_pret: PretMateriel = {
+      let nouveau_pret: PretMateriel = {
         ...pret,
         id: `pm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         id_etablissement: etablissement_actif.id,
       };
+      if (EST_MODE_BACKEND) {
+        try {
+          nouveau_pret = await requete_api<PretMateriel>(
+            `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/prets-materiels/`,
+            {
+              methode: 'POST',
+              corps: {
+                id: nouveau_pret.id,
+                id_article: nouveau_pret.id_article,
+                quantite: nouveau_pret.quantite,
+                type_emprunteur: nouveau_pret.type_emprunteur,
+                id_apprenant: nouveau_pret.id_apprenant || null,
+                id_enseignant: nouveau_pret.id_enseignant || null,
+                emprunteur_nom: nouveau_pret.emprunteur_nom,
+                remis_le: nouveau_pret.remis_le,
+                retour_prevu_le: nouveau_pret.retour_prevu_le,
+                remarque: nouveau_pret.remarque ?? '',
+              },
+              id_etablissement: etablissement_actif.id,
+            }
+          );
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Prêt refusé"),
+            description: err instanceof Error ? err.message : t_ui("Impossible d’enregistrer ce prêt."),
+            variante: 'error',
+          });
+          return false;
+        }
+      }
       definir_etat((precedent) => ({
         ...precedent,
         prets_materiels: [nouveau_pret, ...precedent.prets_materiels],
@@ -4623,14 +7145,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           return { ...item, quantite_disponible: Math.max(0, courant - pret.quantite) };
         }),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Prêt / affectation matériel',
-        cible: `${pret.quantite} × ${article.nom} → ${pret.emprunteur_nom}`,
-        categorie: 'CONFIG',
-      });
+      if (!EST_MODE_BACKEND) {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Prêt / affectation matériel',
+          cible: `${pret.quantite} × ${article.nom} → ${pret.emprunteur_nom}`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Matériel prêté / affecté"),
         description: t_ui("{p0} × {p1} remis à {p2}", { p0: pret.quantite, p1: article.nom, p2: pret.emprunteur_nom }),
@@ -4658,6 +7182,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const pret = etat.prets_materiels.find((p) => p.id === id_pret);
       if (!pret || pret.retourne_le) return;
       const aujourdhui = new Date().toISOString().slice(0, 10);
+      const est_degrade = etat_retour === 'À réparer' || etat_retour === 'Hors service';
+      const note_maintenance = est_degrade
+        ? `Signalé ${etat_retour.toLowerCase()} au retour (${aujourdhui})${
+            remarque ? ` : ${remarque}` : ''
+          }`
+        : undefined;
+
       definir_etat((precedent) => ({
         ...precedent,
         prets_materiels: precedent.prets_materiels.map((p) =>
@@ -4677,19 +7208,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           return {
             ...item,
             quantite_disponible: nouveau_dispo,
-            etat:
-              etat_retour === 'À réparer' || etat_retour === 'Hors service'
-                ? etat_retour
-                : item.etat,
-            notes_maintenance:
-              etat_retour === 'À réparer' || etat_retour === 'Hors service'
-                ? `Signalé ${etat_retour.toLowerCase()} au retour (${aujourdhui})${
-                    remarque ? ` : ${remarque}` : ''
-                  }`
-                : item.notes_maintenance,
+            etat: est_degrade ? etat_retour : item.etat,
+            notes_maintenance: note_maintenance ?? item.notes_maintenance,
           };
         }),
       }));
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            await requete_api(`${base}/prets-materiels/${encodeURIComponent(id_pret)}/`, {
+              methode: 'PATCH',
+              corps: {
+                retourne_le: aujourdhui,
+                etat_retour,
+                remarque: remarque?.trim() || pret.remarque || '',
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            if (est_degrade) {
+              await requete_api(`${base}/inventaire/${encodeURIComponent(pret.id_article)}/`, {
+                methode: 'PATCH',
+                corps: {
+                  etat: etat_retour,
+                  notes_maintenance: note_maintenance ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui('Retour de matériel enregistré ({p0})', {
           p0: t_ui(etat_retour),
@@ -4697,11 +7247,22 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         variante: etat_retour === 'Bon état' || etat_retour === 'Neuf' ? 'success' : 'warning',
       });
     },
-    [a_permission, id_role_actif, etat.prets_materiels, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.prets_materiels,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const ajouter_visite_infirmerie = useCallback(
     (visite: Omit<VisiteInfirmerie, 'id' | 'id_etablissement'>) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       const element: VisiteInfirmerie = {
         ...visite,
         id: `inf-${Date.now()}`,
@@ -4711,24 +7272,66 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         visites_infirmerie: [element, ...precedent.visites_infirmerie],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/infirmerie/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: element.id,
+                  id_apprenant: element.id_apprenant,
+                  date: element.date,
+                  motif: element.motif,
+                  soin_apporte: element.soin_apporte,
+                  note_allergies: element.note_allergies ?? '',
+                  nom_infirmier: element.nom_infirmier,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Passage infirmerie enregistré"), variante: 'success' });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_visite_infirmerie = useCallback(
     (id_visite: string) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        visites_infirmerie: precedent.visites_infirmerie.filter((v) => v.id !== id_visite),
+        visites_infirmerie: precedent.visites_infirmerie.filter(
+          (v) => !(v.id === id_visite && v.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/infirmerie/${encodeURIComponent(id_visite)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Passage infirmerie supprimé"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_incident_discipline = useCallback(
     (incident: Omit<IncidentDiscipline, 'id' | 'id_etablissement'>) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       const element: IncidentDiscipline = {
         ...incident,
         id: `dis-${Date.now()}`,
@@ -4738,24 +7341,66 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         incidents_discipline: [element, ...precedent.incidents_discipline],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/discipline/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: element.id,
+                  id_apprenant: element.id_apprenant,
+                  date: element.date,
+                  gravite: element.gravite,
+                  description: element.description,
+                  sanction: element.sanction,
+                  parent_notifie: element.parent_notifie,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Incident disciplinaire consigné"), variante: 'warning' });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_incident_discipline = useCallback(
     (id_incident: string) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        incidents_discipline: precedent.incidents_discipline.filter((d) => d.id !== id_incident),
+        incidents_discipline: precedent.incidents_discipline.filter(
+          (d) => !(d.id === id_incident && d.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/discipline/${encodeURIComponent(id_incident)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Incident disciplinaire supprimé"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_ancien_etudiant = useCallback(
-    (ancien: Omit<FicheAncienEtudiant, 'id' | 'id_etablissement'>): FicheAncienEtudiant => {
+    (ancien: Omit<FicheAncienEtudiant, 'id' | 'id_etablissement'>): FicheAncienEtudiant | null => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return null;
+      }
       const cree: FicheAncienEtudiant = {
         ...ancien,
         id: `alu-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`,
@@ -4765,45 +7410,120 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         anciens: [cree, ...precedent.anciens],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/anciens/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  nom_complet: cree.nom_complet,
+                  promotion: cree.promotion,
+                  nom_unite: cree.nom_unite,
+                  poste_actuel: cree.poste_actuel,
+                  employeur: cree.employeur,
+                  ville: cree.ville,
+                  telephone: cree.telephone,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche diplômé ajoutée : {p0}", { p0: cree.nom_complet }), variante: 'success' });
       return cree;
     },
-    [etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const modifier_ancien_etudiant = useCallback(
     (id_ancien: string, modifications: Partial<FicheAncienEtudiant>) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         anciens: precedent.anciens.map((a) =>
-          a.id === id_ancien ? { ...a, ...modifications } : a
+          a.id === id_ancien && a.id_etablissement === etablissement_actif.id
+            ? { ...a, ...modifications }
+            : a
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/anciens/${encodeURIComponent(id_ancien)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche diplômé mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_ancien_etudiant = useCallback(
     (id_ancien: string) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        anciens: precedent.anciens.filter((a) => a.id !== id_ancien),
+        anciens: precedent.anciens.filter(
+          (a) => !(a.id === id_ancien && a.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/anciens/${encodeURIComponent(id_ancien)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche diplômé supprimée"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_abonnement_service = useCallback(
     (id_abonnement: string) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        abonnements: precedent.abonnements.filter((s) => s.id !== id_abonnement),
+        abonnements: precedent.abonnements.filter(
+          (s) => !(s.id === id_abonnement && s.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/abonnements-services/${encodeURIComponent(id_abonnement)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Abonnement service supprimé"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const basculer_abonnement_service = useCallback(
@@ -4813,13 +7533,18 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       tarif: number,
       formule: string
     ) => {
+      if (!a_permission('services:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission services annexes requise"), variante: 'error' });
+        return;
+      }
+      const existant = etat.abonnements.find(
+        (s) =>
+          s.id_etablissement === etablissement_actif.id &&
+          s.id_apprenant === id_apprenant &&
+          s.type_service === type_service
+      );
+      const nouvel_id = `sub-${Date.now()}`;
       definir_etat((precedent) => {
-        const existant = precedent.abonnements.find(
-          (s) =>
-            s.id_etablissement === etablissement_actif.id &&
-            s.id_apprenant === id_apprenant &&
-            s.type_service === type_service
-        );
         if (existant) {
           return {
             ...precedent,
@@ -4836,7 +7561,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           };
         }
         const nouvel_abonnement: AbonnementService = {
-          id: `sub-${Date.now()}`,
+          id: nouvel_id,
           id_etablissement: etablissement_actif.id,
           id_apprenant,
           type_service,
@@ -4846,9 +7571,45 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
         return { ...precedent, abonnements: [nouvel_abonnement, ...precedent.abonnements] };
       });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          () =>
+            existant
+              ? requete_api(`${base}/abonnements-services/${encodeURIComponent(existant.id)}/`, {
+                  methode: 'PATCH',
+                  corps: {
+                    actif: !existant.actif,
+                    tarif_mensuel_ou_annuel_htg: tarif || existant.tarif_mensuel_ou_annuel_htg,
+                    ligne_ou_formule: formule || existant.ligne_ou_formule,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                })
+              : requete_api(`${base}/abonnements-services/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: nouvel_id,
+                    id_apprenant,
+                    type_service,
+                    tarif_mensuel_ou_annuel_htg: tarif,
+                    actif: true,
+                    ligne_ou_formule: formule,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                }),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Abonnement {p0} mis à jour", { p0: type_service }), variante: 'success' });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etat.abonnements,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const ajouter_ressource_lms = useCallback(
@@ -4871,9 +7632,40 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         ressources_lms: [entree, ...precedent.ressources_lms],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/lms-ressources/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: entree.id,
+                  id_unite: entree.id_unite,
+                  id_element: entree.id_element,
+                  titre: entree.titre,
+                  type_ressource: entree.type_ressource,
+                  url_ou_code: entree.url_ou_code,
+                  nom_fichier: entree.nom_fichier ?? '',
+                  publie_le: entree.publie_le,
+                  nom_auteur: entree.nom_auteur || utilisateur_actif.nom_complet,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Ressource publiée sur le Campus Numérique"), variante: 'success' });
     },
-    [a_permission, id_role_actif, etablissement_actif.id, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      ajouter_toast,
+    ]
   );
 
   const ajouter_devoir_lms = useCallback(
@@ -4936,6 +7728,45 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         devoirs_lms: [entree, ...precedent.devoirs_lms],
         remises_devoirs_lms: [...remises_initiales, ...precedent.remises_devoirs_lms],
       }));
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            await requete_api(`${base}/lms-devoirs/`, {
+              methode: 'POST',
+              corps: {
+                id: entree.id,
+                id_unite: entree.id_unite,
+                id_element: entree.id_element,
+                titre: entree.titre,
+                type_devoir: entree.type_devoir,
+                theme_ou_chapitre: entree.theme_ou_chapitre,
+                consignes: entree.consignes,
+                date_limite: entree.date_limite,
+                points_max: entree.points_max,
+                statut: entree.statut,
+                pieces_jointes: entree.pieces_jointes ?? [],
+                criteres_grille: entree.criteres_grille ?? [],
+                commentaires_classe: [],
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            for (const rem of remises_initiales) {
+              await requete_api(`${base}/lms-remises/`, {
+                methode: 'POST',
+                corps: {
+                  id: rem.id,
+                  id_devoir: rem.id_devoir,
+                  id_apprenant: rem.id_apprenant,
+                  statut: 'ASSIGNE',
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: entree.statut === 'BROUILLON' ? t_ui("Brouillon de devoir enregistré") : t_ui("Devoir publié"),
         description: t_ui("{p0} apprenant(s) assigné(s).", { p0: apprenants_unite.length }),
@@ -4947,6 +7778,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       id_role_actif,
       etat.apprenants,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       ajouter_toast,
     ]
@@ -4970,6 +7802,20 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : d
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/lms-devoirs/${encodeURIComponent(id_devoir)}/`,
+              {
+                methode: 'PATCH',
+                corps: { statut },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre:
           statut === 'OUVERT'
@@ -4980,7 +7826,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         variante: 'info',
       });
     },
-    [a_permission, id_role_actif, etablissement_actif.id, ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const deposer_travail_devoir_lms = useCallback(
@@ -5022,25 +7868,34 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const en_retard = date_iso > devoir.date_limite;
       const nouveau_statut: RemiseDevoirLms['statut'] = en_retard ? 'RENDU_EN_RETARD' : 'REMIS';
 
-      definir_etat((precedent) => {
-        const existante = precedent.remises_devoirs_lms.find(
-          (r) =>
-            r.id_devoir === saisie.id_devoir &&
-            r.id_apprenant === saisie.id_apprenant &&
-            r.id_etablissement === etablissement_actif.id
-        );
-        const pieces_finales =
-          saisie.pieces_remises && saisie.pieces_remises.length > 0
-            ? saisie.pieces_remises
-            : undefined;
-        const premier_fichier = pieces_finales?.find((p) => p.id_fichier_local);
-        const premier_lien = pieces_finales?.find((p) => !p.id_fichier_local && p.url);
-        const nom_principal =
-          saisie.nom_fichier?.trim() ||
-          premier_fichier?.nom_fichier ||
-          premier_fichier?.titre ||
-          premier_lien?.titre;
+      const existante = etat.remises_devoirs_lms.find(
+        (r) =>
+          r.id_devoir === saisie.id_devoir &&
+          r.id_apprenant === saisie.id_apprenant &&
+          r.id_etablissement === etablissement_actif.id
+      );
+      const pieces_finales =
+        saisie.pieces_remises && saisie.pieces_remises.length > 0
+          ? saisie.pieces_remises
+          : undefined;
+      const premier_fichier = pieces_finales?.find((p) => p.id_fichier_local);
+      const premier_lien = pieces_finales?.find((p) => !p.id_fichier_local && p.url);
+      const nom_principal =
+        saisie.nom_fichier?.trim() ||
+        premier_fichier?.nom_fichier ||
+        premier_fichier?.titre ||
+        premier_lien?.titre;
+      const nouvel_id_remise = existante?.id ?? `rem-${Date.now()}-${saisie.id_apprenant}`;
+      const lien_final =
+        saisie.lien_ou_fichier?.trim() ||
+        premier_lien?.url ||
+        nom_principal ||
+        existante?.lien_ou_fichier ||
+        '';
+      const commentaire_final =
+        saisie.commentaire_apprenant?.trim() ?? existante?.commentaire_apprenant ?? '';
 
+      definir_etat((precedent) => {
         const remises_mises_a_jour: RemiseDevoirLms[] = existante
           ? precedent.remises_devoirs_lms.map((r) =>
               r.id === existante.id
@@ -5048,8 +7903,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                     ...r,
                     statut: nouveau_statut,
                     remis_le: `${date_iso} ${heure_iso}`,
-                    lien_ou_fichier:
-                      saisie.lien_ou_fichier?.trim() || premier_lien?.url || r.lien_ou_fichier,
+                    lien_ou_fichier: lien_final || r.lien_ou_fichier,
                     nom_fichier: nom_principal || r.nom_fichier || 'Travail_remis.pdf',
                     id_fichier_local:
                       saisie.id_fichier_local ?? premier_fichier?.id_fichier_local ?? r.id_fichier_local,
@@ -5057,27 +7911,26 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                       saisie.taille_octets ?? premier_fichier?.taille_octets ?? r.taille_octets,
                     type_mime: saisie.type_mime ?? premier_fichier?.type_mime ?? r.type_mime,
                     pieces_remises: pieces_finales ?? r.pieces_remises,
-                    commentaire_apprenant:
-                      saisie.commentaire_apprenant?.trim() || r.commentaire_apprenant,
+                    commentaire_apprenant: commentaire_final || r.commentaire_apprenant,
                   }
                 : r
             )
           : [
               {
-                id: `rem-${Date.now()}-${saisie.id_apprenant}`,
+                id: nouvel_id_remise,
                 id_etablissement: etablissement_actif.id,
                 id_devoir: saisie.id_devoir,
                 id_apprenant: saisie.id_apprenant,
                 statut: nouveau_statut,
                 remis_le: `${date_iso} ${heure_iso}`,
-                lien_ou_fichier: saisie.lien_ou_fichier?.trim() || premier_lien?.url || undefined,
+                lien_ou_fichier: lien_final || undefined,
                 nom_fichier: nom_principal || 'Travail_remis.pdf',
                 id_fichier_local:
                   saisie.id_fichier_local ?? premier_fichier?.id_fichier_local ?? undefined,
                 taille_octets: saisie.taille_octets ?? premier_fichier?.taille_octets ?? undefined,
                 type_mime: saisie.type_mime ?? premier_fichier?.type_mime ?? undefined,
                 pieces_remises: pieces_finales,
-                commentaire_apprenant: saisie.commentaire_apprenant?.trim() || undefined,
+                commentaire_apprenant: commentaire_final || undefined,
               },
               ...precedent.remises_devoirs_lms,
             ];
@@ -5100,18 +7953,62 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
 
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          () =>
+            existante
+              ? requete_api(`${base}/lms-remises/${encodeURIComponent(existante.id)}/`, {
+                  methode: 'PATCH',
+                  corps: {
+                    statut: nouveau_statut,
+                    lien_ou_fichier: lien_final,
+                    commentaire_apprenant: commentaire_final,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                })
+              : requete_api(`${base}/lms-remises/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: nouvel_id_remise,
+                    id_devoir: saisie.id_devoir,
+                    id_apprenant: saisie.id_apprenant,
+                    statut: nouveau_statut,
+                    lien_ou_fichier: lien_final,
+                    commentaire_apprenant: commentaire_final,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                }),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
+
       ajouter_toast({
         titre: en_retard ? t_ui("Devoir remis (hors délai)") : t_ui("Devoir remis avec succès"),
         description: saisie.nom_fichier || saisie.lien_ou_fichier || devoir.titre,
         variante: en_retard ? 'warning' : 'success',
       });
     },
-    [id_role_actif, etat.devoirs_lms, etablissement_actif.id, ajouter_toast]
+    [
+      id_role_actif,
+      etat.devoirs_lms,
+      etat.remises_devoirs_lms,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const annuler_remise_devoir_lms = useCallback(
     (id_devoir: string, id_apprenant: string) => {
       if (id_role_actif === 'SUPER_ADMIN') return;
+      const existante = etat.remises_devoirs_lms.find(
+        (r) =>
+          r.id_devoir === id_devoir &&
+          r.id_apprenant === id_apprenant &&
+          r.id_etablissement === etablissement_actif.id &&
+          r.statut !== 'EVALUE'
+      );
       definir_etat((precedent) => {
         const remises_mises_a_jour = precedent.remises_devoirs_lms.map((r) =>
           r.id_devoir === id_devoir &&
@@ -5135,13 +8032,33 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           ),
         };
       });
+      if (EST_MODE_BACKEND && existante) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/lms-remises/${encodeURIComponent(existante.id)}/`,
+              {
+                methode: 'PATCH',
+                corps: { statut: 'ASSIGNE' },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui("Remise annulée"),
         description: t_ui("Vous pouvez modifier votre pièce jointe avant de rendre le devoir."),
         variante: 'info',
       });
     },
-    [id_role_actif, etablissement_actif.id, ajouter_toast]
+    [
+      id_role_actif,
+      etat.remises_devoirs_lms,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const evaluer_remise_devoir_lms = useCallback(
@@ -5170,14 +8087,23 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const aujourdhui = new Date().toISOString().slice(0, 10);
       const note_bornee = Math.max(0, Math.min(devoir.points_max, saisie.note_attribuee));
       const statut_final = saisie.statut ?? 'EVALUE';
+      const existante = etat.remises_devoirs_lms.find(
+        (r) =>
+          r.id_devoir === saisie.id_devoir &&
+          r.id_apprenant === saisie.id_apprenant &&
+          r.id_etablissement === etablissement_actif.id
+      );
+      const id_remise_cible = existante?.id ?? `rem-${Date.now()}-${saisie.id_apprenant}`;
+      const id_note_sync = `gr-lms-${Date.now()}-${saisie.id_apprenant}`;
+      const echelle = etablissement_actif.echelle_notation;
+      const note_convertie =
+        devoir.points_max > 0
+          ? Number(
+              ((note_bornee / devoir.points_max) * echelle).toFixed(echelle === 100 ? 0 : 2)
+            )
+          : 0;
 
       definir_etat((precedent) => {
-        const existante = precedent.remises_devoirs_lms.find(
-          (r) =>
-            r.id_devoir === saisie.id_devoir &&
-            r.id_apprenant === saisie.id_apprenant &&
-            r.id_etablissement === etablissement_actif.id
-        );
         const remises_mises_a_jour: RemiseDevoirLms[] = existante
           ? precedent.remises_devoirs_lms.map((r) =>
               r.id === existante.id
@@ -5196,7 +8122,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             )
           : [
               {
-                id: `rem-${Date.now()}-${saisie.id_apprenant}`,
+                id: id_remise_cible,
                 id_etablissement: etablissement_actif.id,
                 id_devoir: saisie.id_devoir,
                 id_apprenant: saisie.id_apprenant,
@@ -5215,15 +8141,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         let apprenants_mis_a_jour = precedent.apprenants;
 
         if (saisie.synchroniser_bulletin && statut_final === 'EVALUE') {
-          const echelle = etablissement_actif.echelle_notation;
-          const note_convertie =
-            devoir.points_max > 0
-              ? Number(
-                  ((note_bornee / devoir.points_max) * echelle).toFixed(echelle === 100 ? 0 : 2)
-                )
-              : 0;
           const nouvelle_note: NoteEvaluation = {
-            id: `gr-lms-${Date.now()}-${saisie.id_apprenant}`,
+            id: id_note_sync,
             id_etablissement: etablissement_actif.id,
             id_apprenant: saisie.id_apprenant,
             id_element: devoir.id_element,
@@ -5258,17 +8177,70 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
 
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action:
-          statut_final === 'EVALUE'
-            ? `Copie rendue (${note_bornee}/${devoir.points_max})`
-            : 'Révision demandée sur devoir',
-        cible: `${devoir.titre} · ${saisie.id_apprenant}`,
-        categorie: 'PEDAGOGIE',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            if (existante) {
+              await requete_api(`${base}/lms-remises/${encodeURIComponent(existante.id)}/`, {
+                methode: 'PATCH',
+                corps: {
+                  statut: statut_final,
+                  note_attribuee: note_bornee,
+                  points_par_critere: saisie.points_par_critere ?? existante.points_par_critere ?? {},
+                  commentaire_enseignant:
+                    saisie.commentaire_enseignant?.trim() ?? existante.commentaire_enseignant ?? '',
+                  synchronise_bulletin: Boolean(saisie.synchroniser_bulletin),
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            } else {
+              await requete_api(`${base}/lms-remises/`, {
+                methode: 'POST',
+                corps: {
+                  id: id_remise_cible,
+                  id_devoir: saisie.id_devoir,
+                  id_apprenant: saisie.id_apprenant,
+                  statut: statut_final,
+                  note_attribuee: note_bornee,
+                  points_par_critere: saisie.points_par_critere ?? {},
+                  commentaire_enseignant: saisie.commentaire_enseignant?.trim() ?? '',
+                  synchronise_bulletin: Boolean(saisie.synchroniser_bulletin),
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+            if (saisie.synchroniser_bulletin && statut_final === 'EVALUE') {
+              await requete_api(`${base}/notes/`, {
+                methode: 'POST',
+                corps: {
+                  id: id_note_sync,
+                  id_apprenant: saisie.id_apprenant,
+                  id_element: devoir.id_element,
+                  libelle_periode: etablissement_actif.libelle_periode_courante,
+                  type_evaluation: 'Devoir',
+                  note: note_convertie,
+                  note_maximale: echelle,
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action:
+            statut_final === 'EVALUE'
+              ? `Copie rendue (${note_bornee}/${devoir.points_max})`
+              : 'Révision demandée sur devoir',
+          cible: `${devoir.titre} · ${saisie.id_apprenant}`,
+          categorie: 'PEDAGOGIE',
+        });
+      }
 
       ajouter_toast({
         titre:
@@ -5285,9 +8257,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       a_permission,
       id_role_actif,
       etat.devoirs_lms,
+      etat.remises_devoirs_lms,
       etablissement_actif.id,
       etablissement_actif.echelle_notation,
       etablissement_actif.libelle_periode_courante,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       ajouter_entree_audit,
       ajouter_toast,
@@ -5308,29 +8282,55 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!texte) return;
       const maintenant = new Date();
       const cree_le = `${maintenant.toISOString().slice(0, 10)} ${maintenant.toTimeString().slice(0, 5)}`;
+      const devoir_cible = etat.devoirs_lms.find(
+        (d) => d.id === id_devoir && d.id_etablissement === etablissement_actif.id
+      );
+      const nouveau_commentaire = {
+        id: `com-${Date.now()}`,
+        nom_auteur: utilisateur_actif.nom_complet,
+        role_auteur: ROLES[id_role_actif].libelle_court,
+        message: texte,
+        cree_le,
+      };
+      const commentaires_maj = [
+        ...(devoir_cible?.commentaires_classe ?? []),
+        nouveau_commentaire,
+      ];
       definir_etat((precedent) => ({
         ...precedent,
         devoirs_lms: precedent.devoirs_lms.map((d) =>
           d.id === id_devoir && d.id_etablissement === etablissement_actif.id
             ? {
                 ...d,
-                commentaires_classe: [
-                  ...(d.commentaires_classe ?? []),
-                  {
-                    id: `com-${Date.now()}`,
-                    nom_auteur: utilisateur_actif.nom_complet,
-                    role_auteur: ROLES[id_role_actif].libelle_court,
-                    message: texte,
-                    cree_le,
-                  },
-                ],
+                commentaires_classe: [...(d.commentaires_classe ?? []), nouveau_commentaire],
               }
             : d
         ),
       }));
+      if (EST_MODE_BACKEND && devoir_cible) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/lms-devoirs/${encodeURIComponent(id_devoir)}/`,
+              {
+                methode: 'PATCH',
+                corps: { commentaires_classe: commentaires_maj },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Commentaire publié sur le devoir"), variante: 'success' });
     },
-    [id_role_actif, etablissement_actif.id, utilisateur_actif.nom_complet, ajouter_toast]
+    [
+      id_role_actif,
+      etat.devoirs_lms,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      ajouter_toast,
+    ]
   );
 
   const soumettre_devoir_lms = useCallback(
@@ -5351,7 +8351,25 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const promouvoir_annee_academique = useCallback(
     (nouveau_libelle_annee: string): number => {
-      let promus = 0;
+      if (!a_permission('parametres:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission paramètres requise"), variante: 'error' });
+        return 0;
+      }
+      const ids_promus: Array<{ id: string; indice_etape: Apprenant['indice_etape'] }> = [];
+      etat.apprenants.forEach((a) => {
+        if (
+          a.id_etablissement === etablissement_actif.id &&
+          a.moyenne_generale >= etablissement_actif.note_passage &&
+          a.indice_etape < 5
+        ) {
+          ids_promus.push({
+            id: a.id,
+            indice_etape: (a.indice_etape + 1) as Apprenant['indice_etape'],
+          });
+        }
+      });
+      const promus = ids_promus.length;
+      const carte_promus = new Map(ids_promus.map((p) => [p.id, p.indice_etape]));
       definir_etat((precedent) => ({
         ...precedent,
         etablissements: precedent.etablissements.map((e) =>
@@ -5360,22 +8378,39 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : e
         ),
         apprenants: precedent.apprenants.map((a) => {
-          if (a.id_etablissement !== etablissement_actif.id) return a;
-          if (a.moyenne_generale >= etablissement_actif.note_passage && a.indice_etape < 5) {
-            promus += 1;
-            return { ...a, indice_etape: (a.indice_etape + 1) as Apprenant['indice_etape'] };
-          }
-          return a;
+          const prochain = carte_promus.get(a.id);
+          return prochain !== undefined ? { ...a, indice_etape: prochain } : a;
         }),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Passage année académique ${nouveau_libelle_annee}`,
-        cible: `${promus} dossier(s) promu(s)`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            await requete_api(`${base}/`, {
+              methode: 'PATCH',
+              corps: { annee_academique: nouveau_libelle_annee },
+              id_etablissement: etablissement_actif.id,
+            });
+            for (const item of ids_promus) {
+              await requete_api(`${base}/apprenants/${encodeURIComponent(item.id)}/`, {
+                methode: 'PATCH',
+                corps: { indice_etape: item.indice_etape },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Passage année académique ${nouveau_libelle_annee}`,
+          cible: `${promus} dossier(s) promu(s)`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Année {p0} activée", { p0: nouveau_libelle_annee }),
         description: t_ui("{p0} {p1} promu(s).", { p0: promus, p1: terminologie.apprenant_pluriel.toLowerCase() }),
@@ -5384,8 +8419,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return promus;
     },
     [
+      a_permission,
+      etat.apprenants,
       etablissement_actif.id,
       etablissement_actif.note_passage,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       terminologie.apprenant_pluriel,
@@ -5395,6 +8433,21 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const reinitialiser_donnees_demo = useCallback(() => {
+    if (EST_MODE_BACKEND) {
+      ajouter_toast({
+        titre: t_ui("Action désactivée en mode connecté Django"),
+        description: t_ui("La réinitialisation des données de démonstration est disponible uniquement en mode aperçu autonome."),
+        variante: 'warning',
+      });
+      return;
+    }
+    if (!EST_MODE_DEMO && !utilisateur_actif.est_super_admin_plateforme) {
+      ajouter_toast({
+        titre: t_ui("Action réservée à l’administration plateforme"),
+        variante: 'error',
+      });
+      return;
+    }
     localStorage.removeItem(CLE_STOCKAGE_ETAT);
     localStorage.removeItem(CLE_STOCKAGE_SESSION);
     definir_etat(obtenir_etat_persiste_defaut());
@@ -5408,13 +8461,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       description: t_ui("Les établissements internationaux et leurs jeux de données ont été restaurés."),
       variante: 'info',
     });
-  }, [ajouter_toast]);
+  }, [utilisateur_actif.est_super_admin_plateforme, ajouter_toast]);
 
   // Actions des modules complémentaires
   const ajouter_article_actualite = useCallback(
     (
       article: Omit<ArticleActualite, 'id' | 'id_etablissement' | 'publie_le' | 'nom_auteur'>
     ) => {
+      if (!a_permission('actualites:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission actualités requise"), variante: 'error' });
+        return;
+      }
       const entree: ArticleActualite = {
         ...article,
         id: `news-${Date.now()}`,
@@ -5426,42 +8483,148 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         articles_actualites: [entree, ...precedent.articles_actualites],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/actualites/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: entree.id,
+                  titre: entree.titre,
+                  categorie: entree.categorie,
+                  resume: entree.resume,
+                  contenu: entree.contenu,
+                  publie_le: entree.publie_le,
+                  date_evenement: entree.date_evenement || null,
+                  lieu: entree.lieu ?? '',
+                  epingle: entree.epingle,
+                  audience: entree.audience,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Actualité publiée"), description: article.titre, variante: 'success' });
     },
-    [etablissement_actif.id, utilisateur_actif.nom_complet, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      ajouter_toast,
+    ]
   );
 
   const modifier_article_actualite = useCallback(
     (id_article: string, modifications: Partial<ArticleActualite>) => {
+      if (!a_permission('actualites:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission actualités requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         articles_actualites: precedent.articles_actualites.map((n) =>
-          n.id === id_article ? { ...n, ...modifications } : n
+          n.id === id_article && n.id_etablissement === etablissement_actif.id
+            ? { ...n, ...modifications }
+            : n
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/actualites/${encodeURIComponent(id_article)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  ...modifications,
+                  ...(modifications.date_evenement !== undefined
+                    ? { date_evenement: modifications.date_evenement || null }
+                    : {}),
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Actualité mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
-  const basculer_epingle_actualite = useCallback((id_article: string) => {
-    definir_etat((precedent) => ({
-      ...precedent,
-      articles_actualites: precedent.articles_actualites.map((n) =>
-        n.id === id_article ? { ...n, epingle: !n.epingle } : n
-      ),
-    }));
-  }, []);
+  const basculer_epingle_actualite = useCallback(
+    (id_article: string) => {
+      if (!a_permission('actualites:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission actualités requise"), variante: 'error' });
+        return;
+      }
+      const existant = etat.articles_actualites.find(
+        (n) => n.id === id_article && n.id_etablissement === etablissement_actif.id
+      );
+      definir_etat((precedent) => ({
+        ...precedent,
+        articles_actualites: precedent.articles_actualites.map((n) =>
+          n.id === id_article && n.id_etablissement === etablissement_actif.id
+            ? { ...n, epingle: !n.epingle }
+            : n
+        ),
+      }));
+      if (EST_MODE_BACKEND && existant) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/actualites/${encodeURIComponent(id_article)}/`,
+              {
+                methode: 'PATCH',
+                corps: { epingle: !existant.epingle },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
+    },
+    [
+      a_permission,
+      id_role_actif,
+      etat.articles_actualites,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
+  );
 
   const supprimer_article_actualite = useCallback(
     (id_article: string) => {
+      if (!a_permission('actualites:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission actualités requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        articles_actualites: precedent.articles_actualites.filter((n) => n.id !== id_article),
+        articles_actualites: precedent.articles_actualites.filter(
+          (n) => !(n.id === id_article && n.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/actualites/${encodeURIComponent(id_article)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Actualité supprimée"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, id_role_actif, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const mettre_a_jour_consentement_rgpd = useCallback(
@@ -5474,12 +8637,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         >
       >
     ) => {
+      if (!a_permission('rgpd:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RGPD requise"), variante: 'error' });
+        return;
+      }
       const aujourdhui = new Date().toISOString().slice(0, 10);
+      const existe = etat.consentements_rgpd.find(
+        (c) => c.id_etablissement === etablissement_actif.id && c.id_apprenant === id_apprenant
+      );
+      const nouvel_id = `rgpd-c-${Date.now()}`;
       definir_etat((precedent) => {
-        const existe = precedent.consentements_rgpd.find(
-          (c) =>
-            c.id_etablissement === etablissement_actif.id && c.id_apprenant === id_apprenant
-        );
         if (existe) {
           return {
             ...precedent,
@@ -5496,7 +8663,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           };
         }
         const cree: ConsentementRgpd = {
-          id: `rgpd-c-${Date.now()}`,
+          id: nouvel_id,
           id_etablissement: etablissement_actif.id,
           id_apprenant,
           droit_image: modifications.droit_image ?? false,
@@ -5511,13 +8678,53 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           consentements_rgpd: [cree, ...precedent.consentements_rgpd],
         };
       });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          () =>
+            existe
+              ? requete_api(`${base}/rgpd-consentements/${encodeURIComponent(existe.id)}/`, {
+                  methode: 'PATCH',
+                  corps: {
+                    ...modifications,
+                    mis_a_jour_par: utilisateur_actif.nom_complet,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                })
+              : requete_api(`${base}/rgpd-consentements/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: nouvel_id,
+                    id_apprenant,
+                    droit_image: modifications.droit_image ?? false,
+                    traitement_donnees: modifications.traitement_donnees ?? true,
+                    accord_parental: modifications.accord_parental ?? true,
+                    consentement_sms_whatsapp: modifications.consentement_sms_whatsapp ?? false,
+                    mis_a_jour_par: utilisateur_actif.nom_complet,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                }),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Consentement RGPD mis à jour"), variante: 'success' });
     },
-    [etablissement_actif.id, utilisateur_actif.nom_complet, ajouter_toast]
+    [
+      a_permission,
+      etat.consentements_rgpd,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      ajouter_toast,
+    ]
   );
 
   const creer_demande_rgpd = useCallback(
     (demande: Omit<DemandeRgpd, 'id' | 'id_etablissement' | 'statut' | 'demandee_le'>) => {
+      if (!a_permission('rgpd:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RGPD requise"), variante: 'error' });
+        return;
+      }
       const entree: DemandeRgpd = {
         ...demande,
         id: `rgpd-r-${Date.now()}`,
@@ -5529,18 +8736,42 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         demandes_rgpd: [entree, ...precedent.demandes_rgpd],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Nouvelle requête RGPD (${demande.type_demande})`,
-        cible: demande.id_apprenant,
-        categorie: 'RBAC',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/rgpd-demandes/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: entree.id,
+                  id_apprenant: entree.id_apprenant,
+                  type_demande: entree.type_demande,
+                  statut: entree.statut,
+                  demandee_le: entree.demandee_le,
+                  observations: entree.observations ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Nouvelle requête RGPD (${demande.type_demande})`,
+          cible: demande.id_apprenant,
+          categorie: 'RBAC',
+        });
+      }
       ajouter_toast({ titre: t_ui("Demande RGPD enregistrée"), variante: 'info' });
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -5550,25 +8781,48 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const traiter_demande_rgpd = useCallback(
     (id_demande: string) => {
+      if (!a_permission('rgpd:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RGPD requise"), variante: 'error' });
+        return;
+      }
       const aujourdhui = new Date().toISOString().slice(0, 10);
       definir_etat((precedent) => ({
         ...precedent,
         demandes_rgpd: precedent.demandes_rgpd.map((r) =>
-          r.id === id_demande ? { ...r, statut: 'TRAITEE', traitee_le: aujourdhui } : r
+          r.id === id_demande && r.id_etablissement === etablissement_actif.id
+            ? { ...r, statut: 'TRAITEE', traitee_le: aujourdhui }
+            : r
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Clôture requête RGPD',
-        cible: id_demande,
-        categorie: 'RBAC',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/rgpd-demandes/${encodeURIComponent(id_demande)}/`,
+              {
+                methode: 'PATCH',
+                corps: { statut: 'TRAITEE', traitee_le: aujourdhui },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Clôture requête RGPD',
+          cible: id_demande,
+          categorie: 'RBAC',
+        });
+      }
       ajouter_toast({ titre: t_ui("Demande RGPD marquée comme traitée"), variante: 'success' });
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -5578,11 +8832,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const anonymiser_apprenant_rgpd = useCallback(
     (id_apprenant: string) => {
+      if (!a_permission('rgpd:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       const etiquette = id_apprenant.slice(-4).toUpperCase();
       definir_etat((precedent) => ({
         ...precedent,
         apprenants: precedent.apprenants.map((a) =>
-          a.id === id_apprenant
+          a.id === id_apprenant && a.id_etablissement === etablissement_actif.id
             ? {
                 ...a,
                 prenom: 'Anonyme',
@@ -5597,14 +8855,29 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : a
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Anonymisation RGPD (Droit à l’oubli Art. 17)',
-        cible: id_apprenant,
-        categorie: 'RBAC',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/apprenants/${encodeURIComponent(id_apprenant)}/anonymiser/`,
+              {
+                methode: 'POST',
+                corps: {},
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Anonymisation RGPD (Droit à l’oubli Art. 17)',
+          cible: id_apprenant,
+          categorie: 'RBAC',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Dossier anonymisé selon l’Art. 17 RGPD"),
         description: t_ui("Les données personnelles nominatives ont été effacées."),
@@ -5612,7 +8885,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -5631,6 +8906,18 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       double_facteur_actif: boolean;
       doit_changer_mot_de_passe?: boolean;
     }) => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
+      if (saisie.id_role === 'SUPER_ADMIN') {
+        ajouter_toast({
+          titre: t_ui("Action refusée"),
+          description: t_ui("Le rôle Super-Administrateur Plateforme ne peut pas être attribué ici."),
+          variante: 'error',
+        });
+        return;
+      }
       const initiales =
         saisie.nom_complet
           .trim()
@@ -5640,12 +8927,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           .map((m) => m[0]?.toUpperCase() ?? '')
           .join('') || 'US';
 
+      const mot_de_passe_final = saisie.mot_de_passe_demo.trim() || 'Demo2026!';
+      const fonction_finale = saisie.fonction_locale.trim() || ROLES[saisie.id_role].libelle;
       const nouvel_utilisateur: CompteUtilisateur = {
         id: `usr-${Date.now()}`,
         nom_complet: saisie.nom_complet.trim(),
         courriel: saisie.courriel.trim(),
         telephone: saisie.telephone.trim(),
-        mot_de_passe_demo: saisie.mot_de_passe_demo.trim() || 'Demo2026!',
+        mot_de_passe_demo: EST_MODE_BACKEND ? '' : mot_de_passe_final,
         initiales_avatar: initiales,
         est_actif: true,
         double_facteur_actif: saisie.double_facteur_actif,
@@ -5656,7 +8945,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           {
             id_etablissement: etablissement_actif.id,
             id_role: saisie.id_role,
-            fonction_locale: saisie.fonction_locale.trim() || ROLES[saisie.id_role].libelle,
+            fonction_locale: fonction_finale,
           },
         ],
       };
@@ -5665,14 +8954,57 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         utilisateurs: [nouvel_utilisateur, ...precedent.utilisateurs],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Création compte utilisateur (${ROLES[saisie.id_role].libelle_court})`,
-        cible: `${nouvel_utilisateur.nom_complet} · ${nouvel_utilisateur.courriel}`,
-        categorie: 'AUTH',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            let cree = await requete_api<CompteUtilisateur>(`${base}/utilisateurs/`, {
+              methode: 'POST',
+              corps: {
+                nom_complet: nouvel_utilisateur.nom_complet,
+                courriel: nouvel_utilisateur.courriel,
+                telephone: nouvel_utilisateur.telephone,
+                mot_de_passe: mot_de_passe_final,
+                id_role: saisie.id_role,
+                fonction_locale: fonction_finale,
+                ids_apprenants_lies: [],
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            if (saisie.double_facteur_actif) {
+              cree = await requete_api<CompteUtilisateur>(
+                `${base}/utilisateurs/${encodeURIComponent(cree.id)}/`,
+                {
+                  methode: 'PATCH',
+                  corps: { double_facteur_actif: true },
+                  id_etablissement: etablissement_actif.id,
+                }
+              );
+            }
+            return normaliser_utilisateur_api(cree);
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (u_serveur) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                utilisateurs: precedent.utilisateurs.map((u) =>
+                  u.id === nouvel_utilisateur.id ? u_serveur : u
+                ),
+              }));
+            },
+          }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Création compte utilisateur (${ROLES[saisie.id_role].libelle_court})`,
+          cible: `${nouvel_utilisateur.nom_complet} · ${nouvel_utilisateur.courriel}`,
+          categorie: 'AUTH',
+        });
+      }
       ajouter_toast({
         titre: t_ui('Compte créé : {p0}', { p0: nouvel_utilisateur.nom_complet }),
         description: t_ui('Accès {p0} activé.', {
@@ -5682,7 +9014,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -5700,11 +9034,25 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         fonction_locale?: string;
       }
     ) => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (
+        !cible ||
+        cible.est_super_admin_plateforme ||
+        !cible.affiliations.some((a) => a.id_etablissement === etablissement_actif.id)
+      ) {
+        ajouter_toast({ titre: t_ui("Compte introuvable dans cet établissement"), variante: 'error' });
+        return;
+      }
+      const est_multi_etab = cible.affiliations.length > 1 && !utilisateur_actif.est_super_admin_plateforme;
       definir_etat((precedent) => ({
         ...precedent,
         utilisateurs: precedent.utilisateurs.map((u) => {
           if (u.id !== id_utilisateur) return u;
-          const nom_final = modifications.nom_complet?.trim() || u.nom_complet;
+          const nom_final = est_multi_etab ? u.nom_complet : modifications.nom_complet?.trim() || u.nom_complet;
           const initiales =
             nom_final
               .split(/\s+/)
@@ -5715,8 +9063,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           return {
             ...u,
             nom_complet: nom_final,
-            courriel: modifications.courriel?.trim() || u.courriel,
-            telephone: modifications.telephone?.trim() || u.telephone,
+            courriel: est_multi_etab ? u.courriel : modifications.courriel?.trim() || u.courriel,
+            telephone: est_multi_etab ? u.telephone : modifications.telephone?.trim() || u.telephone,
             initiales_avatar: initiales,
             affiliations:
               modifications.fonction_locale !== undefined
@@ -5729,13 +9077,48 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           };
         }),
       }));
+      if (EST_MODE_BACKEND) {
+        const corps: Record<string, unknown> = {};
+        if (modifications.fonction_locale !== undefined) {
+          corps.fonction_locale = modifications.fonction_locale.trim();
+        }
+        if (!est_multi_etab) {
+          if (modifications.nom_complet?.trim()) corps.nom_complet = modifications.nom_complet.trim();
+          if (modifications.telephone !== undefined) corps.telephone = modifications.telephone.trim();
+        }
+        if (Object.keys(corps).length > 0) {
+          void executer_mutation_api(
+            () =>
+              requete_api(
+                `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/`,
+                {
+                  methode: 'PATCH',
+                  corps,
+                  id_etablissement: etablissement_actif.id,
+                }
+              ),
+            { id_etablissement_repli: etablissement_actif.id }
+          );
+        }
+      }
       ajouter_toast({ titre: t_ui("Compte utilisateur mis à jour"), variante: 'success' });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [
+      a_permission,
+      etat.utilisateurs,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.est_super_admin_plateforme,
+      ajouter_toast,
+    ]
   );
 
   const supprimer_utilisateur_etablissement = useCallback(
     (id_utilisateur: string): boolean => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return false;
+      }
       if (id_utilisateur === utilisateur_actif.id) {
         ajouter_toast({
           titre: t_ui("Suppression refusée"),
@@ -5765,22 +9148,35 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           })
           .filter((u) => u.est_super_admin_plateforme || u.affiliations.length > 0),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Suppression accès utilisateur',
-        cible: cible?.courriel ?? id_utilisateur,
-        categorie: 'AUTH',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Suppression accès utilisateur',
+          cible: cible?.courriel ?? id_utilisateur,
+          categorie: 'AUTH',
+        });
+      }
       ajouter_toast({ titre: t_ui("Compte retiré de l’établissement"), variante: 'info' });
       return true;
     },
     [
+      a_permission,
       utilisateur_actif.id,
       utilisateur_actif.nom_complet,
       etat.utilisateurs,
       etablissement_actif.id,
+      executer_mutation_api,
       id_role_actif,
       ajouter_entree_audit,
       ajouter_toast,
@@ -5789,30 +9185,49 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const mettre_a_jour_role_utilisateur = useCallback(
     (id_utilisateur: string, id_role: IdentifiantRole) => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
+      if (id_role === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Rôle Super-Administrateur réservé"), variante: 'error' });
+        return;
+      }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (
+        !cible ||
+        cible.est_super_admin_plateforme ||
+        !cible.affiliations.some((a) => a.id_etablissement === etablissement_actif.id)
+      ) {
+        ajouter_toast({ titre: t_ui("Compte non rattaché à cet établissement"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         utilisateurs: precedent.utilisateurs.map((u) => {
           if (u.id !== id_utilisateur) return u;
-          const possede_affiliation = u.affiliations.some(
-            (a) => a.id_etablissement === etablissement_actif.id
-          );
           return {
             ...u,
-            affiliations: possede_affiliation
-              ? u.affiliations.map((a) =>
-                  a.id_etablissement === etablissement_actif.id ? { ...a, id_role } : a
-                )
-              : [
-                  ...u.affiliations,
-                  {
-                    id_etablissement: etablissement_actif.id,
-                    id_role,
-                    fonction_locale: ROLES[id_role].libelle,
-                  },
-                ],
+            affiliations: u.affiliations.map((a) =>
+              a.id_etablissement === etablissement_actif.id ? { ...a, id_role } : a
+            ),
           };
         }),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/`,
+              {
+                methode: 'PATCH',
+                corps: { id_role },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({
         titre: t_ui('Rôle mis à jour : {p0}', {
           p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle_court,
@@ -5820,11 +9235,21 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         variante: 'success',
       });
     },
-    [etablissement_actif.id, ajouter_toast]
+    [
+      a_permission,
+      etat.utilisateurs,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const basculer_actif_utilisateur = useCallback(
     (id_utilisateur: string) => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       if (id_utilisateur === utilisateur_actif.id) {
         ajouter_toast({
           titre: t_ui("Action impossible"),
@@ -5833,38 +9258,125 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return;
       }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (!cible || cible.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Compte protégé"), variante: 'error' });
+        return;
+      }
+      if (cible.affiliations.length > 1 && !utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Compte multi-établissements"),
+          description: t_ui("Révoquez uniquement son accès local au lieu de désactiver le compte global."),
+          variante: 'warning',
+        });
+        return;
+      }
+      const prochain_statut = cible.est_actif === false ? true : false;
       definir_etat((precedent) => ({
         ...precedent,
         utilisateurs: precedent.utilisateurs.map((u) =>
-          u.id === id_utilisateur ? { ...u, est_actif: u.est_actif === false ? true : false } : u
+          u.id === id_utilisateur ? { ...u, est_actif: prochain_statut } : u
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/`,
+              {
+                methode: 'PATCH',
+                corps: { est_actif: prochain_statut },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Statut du compte modifié"), variante: 'info' });
     },
-    [utilisateur_actif.id, ajouter_toast]
+    [
+      a_permission,
+      utilisateur_actif.id,
+      utilisateur_actif.est_super_admin_plateforme,
+      etat.utilisateurs,
+      etablissement_actif.id,
+      executer_mutation_api,
+      ajouter_toast,
+    ]
   );
 
   const basculer_2fa_utilisateur = useCallback(
     (id_utilisateur: string) => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
+      const cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (
+        !cible ||
+        cible.est_super_admin_plateforme ||
+        !cible.affiliations.some((a) => a.id_etablissement === etablissement_actif.id)
+      ) {
+        return;
+      }
+      const prochain_2fa = !cible.double_facteur_actif;
       definir_etat((precedent) => ({
         ...precedent,
         utilisateurs: precedent.utilisateurs.map((u) =>
           u.id === id_utilisateur
-            ? { ...u, double_facteur_actif: !u.double_facteur_actif }
+            ? { ...u, double_facteur_actif: prochain_2fa }
             : u
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/`,
+              {
+                methode: 'PATCH',
+                corps: { double_facteur_actif: prochain_2fa },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Politique 2FA mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etat.utilisateurs, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const reinitialiser_mot_de_passe_utilisateur = useCallback(
-    (
+    async (
       id_utilisateur: string,
       nouveau_mot_de_passe: string,
       options?: { doit_changer_mot_de_passe?: boolean }
-    ): boolean => {
+    ): Promise<boolean> => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return false;
+      }
+      const utilisateur_cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (
+        !utilisateur_cible ||
+        utilisateur_cible.est_super_admin_plateforme ||
+        !utilisateur_cible.affiliations.some((a) => a.id_etablissement === etablissement_actif.id)
+      ) {
+        ajouter_toast({ titre: t_ui("Compte introuvable dans cet établissement"), variante: 'error' });
+        return false;
+      }
+      if (
+        utilisateur_cible.affiliations.length > 1 &&
+        !utilisateur_actif.est_super_admin_plateforme
+      ) {
+        ajouter_toast({
+          titre: t_ui("Compte multi-établissements"),
+          description: t_ui("Seul l’utilisateur ou l’opérateur SaaS peut réinitialiser ce mot de passe partagé."),
+          variante: 'warning',
+        });
+        return false;
+      }
       const politique = valider_politique_mot_de_passe(nouveau_mot_de_passe);
       if (!politique.valide) {
         ajouter_toast({
@@ -5874,34 +9386,63 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return false;
       }
-      const aujourdhui = new Date().toISOString().slice(0, 10);
-      const utilisateur_cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
-      definir_etat((precedent) => ({
-        ...precedent,
-        utilisateurs: precedent.utilisateurs.map((u) =>
-          u.id === id_utilisateur
-            ? {
-                ...u,
-                mot_de_passe_demo: nouveau_mot_de_passe.trim(),
-                mot_de_passe_mis_a_jour_le: aujourdhui,
-                doit_changer_mot_de_passe:
-                  options?.doit_changer_mot_de_passe ?? u.doit_changer_mot_de_passe ?? false,
-                tentatives_connexion_echouees: 0,
-                verrouille_jusqua: undefined,
-              }
-            : u
-        ),
-      }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: options?.doit_changer_mot_de_passe
-          ? 'Réinitialisation mot de passe (changement exigé)'
-          : 'Réinitialisation mot de passe utilisateur',
-        cible: utilisateur_cible?.courriel ?? id_utilisateur,
-        categorie: 'AUTH',
-      });
+      const doit_changer =
+        options?.doit_changer_mot_de_passe ?? utilisateur_cible.doit_changer_mot_de_passe ?? false;
+      if (EST_MODE_BACKEND) {
+        try {
+          const maj = await requete_api<CompteUtilisateur>(
+            `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/reinitialiser-mot-de-passe/`,
+            {
+              methode: 'POST',
+              corps: {
+                nouveau_mot_de_passe: nouveau_mot_de_passe.trim(),
+                doit_changer_mot_de_passe: doit_changer,
+              },
+              id_etablissement: etablissement_actif.id,
+            }
+          );
+          const u_norm = normaliser_utilisateur_api(maj);
+          definir_etat((precedent) => ({
+            ...precedent,
+            utilisateurs: precedent.utilisateurs.map((u) => (u.id === id_utilisateur ? u_norm : u)),
+          }));
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Réinitialisation impossible"),
+            description:
+              err instanceof ErreurApiDjango ? err.message : t_ui("Erreur lors de la réinitialisation."),
+            variante: 'error',
+          });
+          return false;
+        }
+      } else {
+        const aujourdhui = new Date().toISOString().slice(0, 10);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) =>
+            u.id === id_utilisateur
+              ? {
+                  ...u,
+                  mot_de_passe_demo: nouveau_mot_de_passe.trim(),
+                  mot_de_passe_mis_a_jour_le: aujourdhui,
+                  doit_changer_mot_de_passe: doit_changer,
+                  tentatives_connexion_echouees: 0,
+                  verrouille_jusqua: undefined,
+                }
+              : u
+          ),
+        }));
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: options?.doit_changer_mot_de_passe
+            ? 'Réinitialisation mot de passe (changement exigé)'
+            : 'Réinitialisation mot de passe utilisateur',
+          cible: utilisateur_cible.courriel,
+          categorie: 'AUTH',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Mot de passe réinitialisé"),
         description: options?.doit_changer_mot_de_passe
@@ -5912,8 +9453,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return true;
     },
     [
+      a_permission,
       etablissement_actif.id,
       utilisateur_actif.nom_complet,
+      utilisateur_actif.est_super_admin_plateforme,
       id_role_actif,
       etat.utilisateurs,
       ajouter_entree_audit,
@@ -5923,7 +9466,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deverrouiller_compte_utilisateur = useCallback(
     (id_utilisateur: string) => {
+      if (!a_permission('comptes:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission requise"), variante: 'error' });
+        return;
+      }
       const utilisateur_cible = etat.utilisateurs.find((u) => u.id === id_utilisateur);
+      if (
+        !utilisateur_cible ||
+        !utilisateur_cible.affiliations.some((a) => a.id_etablissement === etablissement_actif.id)
+      ) {
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         utilisateurs: precedent.utilisateurs.map((u) =>
@@ -5932,22 +9485,39 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : u
         ),
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Déblocage manuel de compte verrouillé',
-        cible: utilisateur_cible?.courriel ?? id_utilisateur,
-        categorie: 'AUTH',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/utilisateurs/${encodeURIComponent(id_utilisateur)}/debloquer/`,
+              {
+                methode: 'POST',
+                corps: {},
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Déblocage manuel de compte verrouillé',
+          cible: utilisateur_cible.courriel,
+          categorie: 'AUTH',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Compte déverrouillé"),
-        description: t_ui("{p0} peut se reconnecter immédiatement.", { p0: utilisateur_cible?.nom_complet ?? 'Utilisateur' }),
+        description: t_ui("{p0} peut se reconnecter immédiatement.", { p0: utilisateur_cible.nom_complet }),
         variante: 'success',
       });
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       etat.utilisateurs,
@@ -5957,7 +9527,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const creer_invitation_individuelle = useCallback(
-    (saisie: {
+    async (saisie: {
       id_etablissement?: string;
       nom_complet: string;
       courriel: string;
@@ -5965,7 +9535,12 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       id_role: IdentifiantRole;
       fonction_locale: string;
       double_facteur_actif?: boolean;
-    }): { ok: boolean; invitation?: InvitationUtilisateur; erreur?: string } => {
+    }): Promise<{ ok: boolean; invitation?: InvitationUtilisateur; erreur?: string }> => {
+      if (!a_permission('comptes:gerer') && !utilisateur_actif.est_super_admin_plateforme) {
+        const erreur = t_ui("Permission gestion des comptes requise.");
+        ajouter_toast({ titre: erreur, variante: 'error' });
+        return { ok: false, erreur };
+      }
       const id_etab_cible = saisie.id_etablissement || etablissement_actif.id;
       const etab_cible = etat.etablissements.find((e) => e.id === id_etab_cible);
       if (!etab_cible) {
@@ -6011,12 +9586,83 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         return { ok: false, erreur };
       }
 
+      const role_libelle = obtenir_role_localise(saisie.id_role, langue_active).libelle;
+      const fonction_finale = saisie.fonction_locale.trim() || role_libelle;
+
+      if (EST_MODE_BACKEND) {
+        try {
+          type ReponseInv = InvitationUtilisateur & {
+            apercu_local?: { sujet?: string; corps?: string; lien_activation?: string };
+          };
+          const res = await requete_api<ReponseInv>(
+            `/api/etablissements/${encodeURIComponent(etab_cible.id)}/invitations/`,
+            {
+              methode: 'POST',
+              corps: {
+                nom_complet: nom_propre,
+                courriel: courriel_norm,
+                telephone: (saisie.telephone ?? '').trim(),
+                id_role: saisie.id_role,
+                fonction_locale: fonction_finale,
+                double_facteur_actif: saisie.double_facteur_actif ?? false,
+              },
+              id_etablissement: etab_cible.id,
+            }
+          );
+          let jeton_extrait = res.jeton ?? '';
+          if (!jeton_extrait && res.apercu_local?.lien_activation) {
+            try {
+              jeton_extrait =
+                new URL(
+                  res.apercu_local.lien_activation,
+                  typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+                ).searchParams.get(PARAMETRE_URL_INVITATION) ?? '';
+            } catch {
+              jeton_extrait = '';
+            }
+          }
+          const nouvelle_invitation: InvitationUtilisateur = {
+            ...res,
+            jeton: jeton_extrait,
+            invite_par_id: res.invite_par_id ?? utilisateur_actif.id,
+            sujet_courriel: res.apercu_local?.sujet ?? res.sujet_courriel ?? '',
+            apercu_texte_courriel: res.apercu_local?.corps ?? res.apercu_texte_courriel ?? '',
+          };
+          const maintenant_iso = new Date().toISOString();
+          definir_etat((precedent) => ({
+            ...precedent,
+            invitations_utilisateurs: [
+              nouvelle_invitation,
+              ...precedent.invitations_utilisateurs.map((inv) =>
+                inv.id_etablissement === etab_cible.id &&
+                inv.courriel.trim().toLowerCase() === courriel_norm &&
+                inv.statut === 'EN_ATTENTE'
+                  ? { ...inv, statut: 'REVOQUEE' as const, revoquee_le: maintenant_iso }
+                  : inv
+              ),
+            ],
+          }));
+          ajouter_toast({
+            titre: t_ui("Invitation envoyée (valide 48h)"),
+            description: t_ui("Lien unique préparé pour {p0} sur {p1}.", {
+              p0: courriel_norm,
+              p1: etab_cible.nom_court,
+            }),
+            variante: 'success',
+          });
+          return { ok: true, invitation: nouvelle_invitation };
+        } catch (err) {
+          const erreur =
+            err instanceof ErreurApiDjango ? err.message : t_ui("Erreur lors de l'envoi de l'invitation.");
+          ajouter_toast({ titre: t_ui("Envoi impossible"), description: erreur, variante: 'error' });
+          return { ok: false, erreur };
+        }
+      }
+
       const maintenant_ms = Date.now();
       const maintenant_iso = new Date(maintenant_ms).toISOString();
       const expire_le = calculer_expiration_48h_iso(maintenant_ms);
       const jeton = generer_jeton_invitation_securise();
-      const role_libelle = obtenir_role_localise(saisie.id_role, langue_active).libelle;
-      const fonction_finale = saisie.fonction_locale.trim() || role_libelle;
       const contenu = construire_contenu_courriel_invitation({
         nom_complet: nom_propre,
         nom_etablissement: etab_cible.nom,
@@ -6087,6 +9733,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return { ok: true, invitation: nouvelle_invitation };
     },
     [
+      a_permission,
       etablissement_actif.id,
       etat.etablissements,
       etat.utilisateurs,
@@ -6103,7 +9750,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const creer_invitations_groupe = useCallback(
-    (saisie: {
+    async (saisie: {
       id_etablissement?: string;
       origine: Extract<OrigineInvitation, 'GROUPE_TEXTE' | 'GROUPE_EXCEL'>;
       double_facteur_actif?: boolean;
@@ -6114,13 +9761,18 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         id_role: IdentifiantRole;
         fonction_locale: string;
       }[];
-    }): {
+    }): Promise<{
       ok: boolean;
       creees: number;
       ignorees: number;
       invitations: InvitationUtilisateur[];
       erreur?: string;
-    } => {
+    }> => {
+      if (!a_permission('comptes:gerer') && !utilisateur_actif.est_super_admin_plateforme) {
+        const erreur = t_ui("Permission gestion des comptes requise.");
+        ajouter_toast({ titre: erreur, variante: 'error' });
+        return { ok: false, creees: 0, ignorees: saisie.lignes.length, invitations: [], erreur };
+      }
       const id_etab_cible = saisie.id_etablissement || etablissement_actif.id;
       const etab_cible = etat.etablissements.find((e) => e.id === id_etab_cible);
       if (!etab_cible) {
@@ -6136,6 +9788,97 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const erreur = t_ui("Vous n’avez pas accès à cet établissement.");
         ajouter_toast({ titre: erreur, variante: 'error' });
         return { ok: false, creees: 0, ignorees: saisie.lignes.length, invitations: [], erreur };
+      }
+
+      if (EST_MODE_BACKEND) {
+        try {
+          type ItemInv = InvitationUtilisateur & {
+            apercu_local?: { sujet?: string; corps?: string; lien_activation?: string };
+          };
+          const res = await requete_api<{
+            creees: number;
+            ignorees: number;
+            invitations: ItemInv[];
+          }>(`/api/etablissements/${encodeURIComponent(etab_cible.id)}/invitations/groupe/`, {
+            methode: 'POST',
+            corps: {
+              origine: saisie.origine,
+              double_facteur_actif: saisie.double_facteur_actif ?? false,
+              lignes: saisie.lignes,
+            },
+            id_etablissement: etab_cible.id,
+          });
+          const invitations_mappees: InvitationUtilisateur[] = (res.invitations ?? []).map((item) => {
+            let jeton_extrait = item.jeton ?? '';
+            if (!jeton_extrait && item.apercu_local?.lien_activation) {
+              try {
+                jeton_extrait =
+                  new URL(
+                    item.apercu_local.lien_activation,
+                    typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+                  ).searchParams.get(PARAMETRE_URL_INVITATION) ?? '';
+              } catch {
+                jeton_extrait = '';
+              }
+            }
+            return {
+              ...item,
+              jeton: jeton_extrait,
+              invite_par_id: item.invite_par_id ?? utilisateur_actif.id,
+              sujet_courriel: item.apercu_local?.sujet ?? item.sujet_courriel ?? '',
+              apercu_texte_courriel: item.apercu_local?.corps ?? item.apercu_texte_courriel ?? '',
+            };
+          });
+          const courriels_crees = new Set(
+            invitations_mappees.map((i) => i.courriel.trim().toLowerCase())
+          );
+          const maintenant_iso = new Date().toISOString();
+          definir_etat((precedent) => ({
+            ...precedent,
+            invitations_utilisateurs: [
+              ...invitations_mappees,
+              ...precedent.invitations_utilisateurs.map((inv) =>
+                inv.id_etablissement === etab_cible.id &&
+                courriels_crees.has(inv.courriel.trim().toLowerCase()) &&
+                inv.statut === 'EN_ATTENTE'
+                  ? { ...inv, statut: 'REVOQUEE' as const, revoquee_le: maintenant_iso }
+                  : inv
+              ),
+            ],
+          }));
+          if (invitations_mappees.length === 0) {
+            const erreur = t_ui("Aucune ligne valide à inviter dans ce lot.");
+            ajouter_toast({ titre: erreur, variante: 'warning' });
+            return { ok: false, creees: 0, ignorees: res.ignorees, invitations: [], erreur };
+          }
+          ajouter_toast({
+            titre: t_ui("{p0} invitation(s) envoyée(s)", { p0: res.creees }),
+            description:
+              res.ignorees > 0
+                ? t_ui("Validité 48h · {p0} ligne(s) ignorée(s) (doublon ou déjà membre).", {
+                    p0: res.ignorees,
+                  })
+                : t_ui("Liens d’activation uniques valides pendant 48 heures."),
+            variante: 'success',
+          });
+          return {
+            ok: true,
+            creees: res.creees,
+            ignorees: res.ignorees,
+            invitations: invitations_mappees,
+          };
+        } catch (err) {
+          const erreur =
+            err instanceof ErreurApiDjango ? err.message : t_ui("Erreur lors de l'envoi groupé.");
+          ajouter_toast({ titre: t_ui("Envoi groupé impossible"), description: erreur, variante: 'error' });
+          return {
+            ok: false,
+            creees: 0,
+            ignorees: saisie.lignes.length,
+            invitations: [],
+            erreur,
+          };
+        }
       }
 
       const maintenant_ms = Date.now();
@@ -6250,6 +9993,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return { ok: true, creees: nouvelles.length, ignorees, invitations: nouvelles };
     },
     [
+      a_permission,
       etablissement_actif.id,
       etat.etablissements,
       etat.utilisateurs,
@@ -6266,7 +10010,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const renvoyer_invitation = useCallback(
-    (id_invitation: string): InvitationUtilisateur | null => {
+    async (id_invitation: string): Promise<InvitationUtilisateur | null> => {
+      if (!a_permission('comptes:gerer') && !utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Permission gestion des comptes requise."), variante: 'error' });
+        return null;
+      }
       const cible = etat.invitations_utilisateurs.find((inv) => inv.id === id_invitation);
       if (!cible) return null;
       if (cible.statut === 'ACCEPTEE') {
@@ -6275,6 +10023,60 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           variante: 'info',
         });
         return null;
+      }
+
+      if (EST_MODE_BACKEND) {
+        try {
+          type ReponseInv = InvitationUtilisateur & {
+            apercu_local?: { sujet?: string; corps?: string; lien_activation?: string };
+          };
+          const res = await requete_api<ReponseInv>(
+            `/api/etablissements/${encodeURIComponent(cible.id_etablissement)}/invitations/${encodeURIComponent(id_invitation)}/renvoyer/`,
+            {
+              methode: 'POST',
+              corps: {},
+              id_etablissement: cible.id_etablissement,
+            }
+          );
+          let jeton_extrait = res.jeton ?? cible.jeton ?? '';
+          if (res.apercu_local?.lien_activation) {
+            try {
+              jeton_extrait =
+                new URL(
+                  res.apercu_local.lien_activation,
+                  typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+                ).searchParams.get(PARAMETRE_URL_INVITATION) ?? jeton_extrait;
+            } catch {
+              // conserve jeton_extrait existant
+            }
+          }
+          const mise_a_jour: InvitationUtilisateur = {
+            ...res,
+            jeton: jeton_extrait,
+            invite_par_id: res.invite_par_id ?? cible.invite_par_id ?? utilisateur_actif.id,
+            sujet_courriel: res.apercu_local?.sujet ?? res.sujet_courriel ?? '',
+            apercu_texte_courriel: res.apercu_local?.corps ?? res.apercu_texte_courriel ?? '',
+          };
+          definir_etat((precedent) => ({
+            ...precedent,
+            invitations_utilisateurs: precedent.invitations_utilisateurs.map((inv) =>
+              inv.id === id_invitation ? mise_a_jour : inv
+            ),
+          }));
+          ajouter_toast({
+            titre: t_ui("Invitation renvoyée"),
+            description: t_ui("Nouvelle échéance de 48h définie pour {p0}.", { p0: cible.courriel }),
+            variante: 'success',
+          });
+          return mise_a_jour;
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Renvoi impossible"),
+            description: err instanceof ErreurApiDjango ? err.message : t_ui("Erreur serveur."),
+            variante: 'error',
+          });
+          return null;
+        }
       }
 
       const maintenant_ms = Date.now();
@@ -6332,9 +10134,12 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return mise_a_jour;
     },
     [
+      a_permission,
       etat.invitations_utilisateurs,
       etat.configuration_plateforme.nom_plateforme,
       langue_active,
+      utilisateur_actif.est_super_admin_plateforme,
+      utilisateur_actif.id,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -6343,7 +10148,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const revoquer_invitation = useCallback(
-    (id_invitation: string): boolean => {
+    async (id_invitation: string): Promise<boolean> => {
+      if (!a_permission('comptes:gerer') && !utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Permission gestion des comptes requise."), variante: 'error' });
+        return false;
+      }
       const cible = etat.invitations_utilisateurs.find((inv) => inv.id === id_invitation);
       if (!cible) return false;
       if (cible.statut === 'ACCEPTEE') {
@@ -6353,6 +10162,37 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           variante: 'warning',
         });
         return false;
+      }
+      if (EST_MODE_BACKEND) {
+        try {
+          const maj = await requete_api<InvitationUtilisateur>(
+            `/api/etablissements/${encodeURIComponent(cible.id_etablissement)}/invitations/${encodeURIComponent(id_invitation)}/revoquer/`,
+            {
+              methode: 'POST',
+              corps: {},
+              id_etablissement: cible.id_etablissement,
+            }
+          );
+          definir_etat((precedent) => ({
+            ...precedent,
+            invitations_utilisateurs: precedent.invitations_utilisateurs.map((inv) =>
+              inv.id === id_invitation ? { ...inv, ...maj } : inv
+            ),
+          }));
+          ajouter_toast({
+            titre: t_ui("Invitation révoquée"),
+            description: t_ui("Le lien de {p0} n’est plus utilisable.", { p0: cible.courriel }),
+            variante: 'info',
+          });
+          return true;
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Révocation impossible"),
+            description: err instanceof ErreurApiDjango ? err.message : t_ui("Erreur serveur."),
+            variante: 'error',
+          });
+          return false;
+        }
       }
       const maintenant_iso = new Date().toISOString();
       definir_etat((precedent) => ({
@@ -6379,7 +10219,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return true;
     },
     [
+      a_permission,
       etat.invitations_utilisateurs,
+      utilisateur_actif.est_super_admin_plateforme,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -6389,6 +10231,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const supprimer_invitation = useCallback(
     (id_invitation: string) => {
+      if (!a_permission('comptes:gerer') && !utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({ titre: t_ui("Permission gestion des comptes requise."), variante: 'error' });
+        return;
+      }
       const cible = etat.invitations_utilisateurs.find((inv) => inv.id === id_invitation);
       definir_etat((precedent) => ({
         ...precedent,
@@ -6396,7 +10242,19 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           (inv) => inv.id !== id_invitation
         ),
       }));
-      if (cible) {
+      if (EST_MODE_BACKEND && cible) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(cible.id_etablissement)}/invitations/${encodeURIComponent(id_invitation)}/`,
+              {
+                methode: 'DELETE',
+                id_etablissement: cible.id_etablissement,
+              }
+            ),
+          { id_etablissement_repli: cible.id_etablissement }
+        );
+      } else if (cible) {
         ajouter_entree_audit({
           id_etablissement: cible.id_etablissement,
           nom_acteur: utilisateur_actif.nom_complet,
@@ -6409,7 +10267,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       ajouter_toast({ titre: t_ui("Invitation supprimée"), variante: 'info' });
     },
     [
+      a_permission,
       etat.invitations_utilisateurs,
+      executer_mutation_api,
+      utilisateur_actif.est_super_admin_plateforme,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -6442,11 +10303,103 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const activer_invitation_avec_mot_de_passe = useCallback(
-    (jeton: string, mot_de_passe: string): { ok: boolean; erreur?: string } => {
+    async (
+      jeton: string,
+      mot_de_passe: string,
+      mot_de_passe_actuel?: string
+    ): Promise<{ ok: boolean; erreur?: string }> => {
       const propre = (jeton || '').trim();
+      if (!propre) {
+        return { ok: false, erreur: t_ui("Lien d’invitation introuvable ou invalide.") };
+      }
+
+      if (EST_MODE_BACKEND) {
+        if (mot_de_passe.trim()) {
+          const politique = valider_politique_mot_de_passe(mot_de_passe, langue_active);
+          if (!politique.valide) {
+            return { ok: false, erreur: politique.message };
+          }
+        } else if (!mot_de_passe_actuel) {
+          return { ok: false, erreur: t_ui("Mot de passe requis pour activer votre accès.") };
+        }
+        try {
+          const verif = await verifier_invitation_api(propre).catch(() => null);
+          const session_api = await activer_invitation_api(propre, {
+            ...(mot_de_passe.trim() ? { mot_de_passe: mot_de_passe.trim() } : {}),
+            ...(mot_de_passe_actuel ? { mot_de_passe_actuel } : {}),
+          });
+          const utilisateur = session_api.utilisateur;
+          const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
+          const id_etab_invite =
+            verif?.etablissement?.id ??
+            utilisateur.affiliations[utilisateur.affiliations.length - 1]?.id_etablissement ??
+            etabs[0]?.id;
+          const etab_cible = etabs.find((e) => e.id === id_etab_invite) ?? etabs[0];
+          const affiliation = utilisateur.affiliations.find(
+            (a) => a.id_etablissement === etab_cible?.id
+          );
+          const role_cible =
+            verif?.invitation?.id_role ?? affiliation?.id_role ?? 'APPRENANT';
+
+          definir_etat((precedent) => ({
+            ...precedent,
+            utilisateurs: [utilisateur],
+            etablissements: etabs,
+          }));
+          definir_id_utilisateur_actif(utilisateur.id);
+          definir_surcharge_role(null);
+          definir_id_apprenant_selectionne(null);
+          if (etab_cible) {
+            definir_id_etablissement_actif(etab_cible.id);
+            definir_devise_active(etab_cible.devise_defaut);
+          }
+
+          if (role_cible === 'PARENT') {
+            definir_route_active_interne('portail_parent');
+          } else if (role_cible === 'APPRENANT') {
+            definir_route_active_interne('portail_apprenant');
+          } else if (role_cible === 'ENSEIGNANT') {
+            definir_route_active_interne('portail_enseignant');
+          } else {
+            definir_route_active_interne('tableau_de_bord');
+          }
+
+          definir_est_authentifie(true);
+          definir_mode_affichage('espace_travail');
+          definir_ecran_connexion_ouvert(false);
+          ouvrir_activation_invitation(null);
+          if (etab_cible) {
+            void rafraichir_donnees_etablissement_courant(etab_cible.id, role_cible, utilisateur);
+          }
+          ajouter_toast({
+            titre: t_ui("Compte activé avec succès"),
+            description: etab_cible
+              ? t_ui("Bienvenue sur {p0} ({p1}).", {
+                  p0: etab_cible.nom,
+                  p1: affiliation?.fonction_locale ?? role_cible,
+                })
+              : undefined,
+            variante: 'success',
+          });
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            erreur:
+              err instanceof ErreurApiDjango
+                ? err.message
+                : t_ui("Impossible d’activer cette invitation."),
+          };
+        }
+      }
+
       const invitation = etat.invitations_utilisateurs.find((inv) => inv.jeton === propre);
       if (!invitation) {
         return { ok: false, erreur: t_ui("Lien d’invitation introuvable ou invalide.") };
+      }
+
+      if (invitation.id_role === 'SUPER_ADMIN') {
+        return { ok: false, erreur: t_ui("Rôle non autorisé sur cette invitation.") };
       }
 
       const statut_effectif = calculer_statut_effectif_invitation(invitation);
@@ -6485,6 +10438,27 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const utilisateur_existant = etat.utilisateurs.find(
         (u) => u.courriel.trim().toLowerCase() === courriel_norm
       );
+
+      if (utilisateur_existant) {
+        if (utilisateur_existant.est_super_admin_plateforme) {
+          return {
+            ok: false,
+            erreur: t_ui("Ce compte opérateur plateforme ne peut pas être modifié par invitation."),
+          };
+        }
+        const session_correspondante =
+          est_authentifie &&
+          utilisateur_actif.courriel.trim().toLowerCase() === courriel_norm;
+        if (
+          !session_correspondante &&
+          (!mot_de_passe_actuel || mot_de_passe_actuel !== utilisateur_existant.mot_de_passe_demo)
+        ) {
+          return {
+            ok: false,
+            erreur: t_ui("Mot de passe actuel requis ou incorrect pour associer ce compte existant."),
+          };
+        }
+      }
 
       let id_utilisateur_cible = utilisateur_existant?.id ?? `usr-inv-${Date.now()}`;
 
@@ -6610,8 +10584,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       etat.invitations_utilisateurs,
       etat.etablissements,
       etat.utilisateurs,
+      est_authentifie,
+      utilisateur_actif.courriel,
       langue_active,
       ouvrir_activation_invitation,
+      rafraichir_donnees_etablissement_courant,
       ajouter_entree_audit,
       ajouter_toast,
     ]
@@ -6631,6 +10608,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }[];
       unites?: UniteAcademique[];
     }) => {
+      if (!a_permission('importations:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission importations requise"), variante: 'error' });
+        return;
+      }
       let nombre = 0;
       const maintenant = new Date();
       const completer = (n: number) => String(n).padStart(2, '0');
@@ -6639,6 +10620,43 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       )}-${completer(maintenant.getDate())} ${completer(maintenant.getHours())}:${completer(
         maintenant.getMinutes()
       )}`;
+      const base_ts = Date.now();
+      const notes_horodatees: NoteEvaluation[] =
+        saisie.cible === 'NOTES' && saisie.notes?.length
+          ? saisie.notes.map((n, index) => ({
+              ...n,
+              id: `gr-imp-${base_ts}-${index}`,
+              id_etablissement: etablissement_actif.id,
+            }))
+          : [];
+      const aujourdhui = maintenant.toISOString().slice(0, 10);
+      const paiements_horodates: PaiementEnregistre[] =
+        saisie.cible === 'PAIEMENTS' && saisie.paiements?.length
+          ? saisie.paiements.map((p, index) => ({
+              id: `pay-imp-${base_ts}-${index}`,
+              id_etablissement: etablissement_actif.id,
+              numero_recu: `REC-${etablissement_actif.code}-IMP-${String(1000 + index)}`,
+              id_apprenant: p.id_apprenant,
+              montant_htg: p.montant_htg,
+              mode_paiement: p.mode_paiement,
+              libelle: p.libelle,
+              paye_le: aujourdhui,
+              encaisse_par: `${utilisateur_actif.nom_complet} (Import CSV)`,
+              statut: 'VALIDE',
+            }))
+          : [];
+
+      if (saisie.cible === 'APPRENANTS' && saisie.apprenants?.length) {
+        nombre = saisie.apprenants.length;
+      } else if (saisie.cible === 'NOTES' && notes_horodatees.length) {
+        nombre = notes_horodatees.length;
+      } else if (saisie.cible === 'PAIEMENTS' && paiements_horodates.length) {
+        nombre = paiements_horodates.length;
+      } else if (saisie.cible === 'UNITES' && saisie.unites?.length) {
+        nombre = saisie.unites.length;
+      }
+
+      const id_lot = `imp-${base_ts}`;
 
       definir_etat((precedent) => {
         let apprenants_suivants = precedent.apprenants;
@@ -6647,31 +10665,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         let unites_suivantes = precedent.unites;
 
         if (saisie.cible === 'APPRENANTS' && saisie.apprenants?.length) {
-          nombre = saisie.apprenants.length;
           apprenants_suivants = [...saisie.apprenants, ...precedent.apprenants];
-        } else if (saisie.cible === 'NOTES' && saisie.notes?.length) {
-          nombre = saisie.notes.length;
-          const notes_horodatees: NoteEvaluation[] = saisie.notes.map((n, index) => ({
-            ...n,
-            id: `gr-imp-${Date.now()}-${index}`,
-            id_etablissement: etablissement_actif.id,
-          }));
+        } else if (saisie.cible === 'NOTES' && notes_horodatees.length) {
           notes_suivantes = [...notes_horodatees, ...precedent.notes];
-        } else if (saisie.cible === 'PAIEMENTS' && saisie.paiements?.length) {
-          nombre = saisie.paiements.length;
-          const aujourdhui = maintenant.toISOString().slice(0, 10);
-          const paiements_horodates: PaiementEnregistre[] = saisie.paiements.map((p, index) => ({
-            id: `pay-imp-${Date.now()}-${index}`,
-            id_etablissement: etablissement_actif.id,
-            numero_recu: `REC-${etablissement_actif.code}-IMP-${String(1000 + index)}`,
-            id_apprenant: p.id_apprenant,
-            montant_htg: p.montant_htg,
-            mode_paiement: p.mode_paiement,
-            libelle: p.libelle,
-            paye_le: aujourdhui,
-            encaisse_par: `${utilisateur_actif.nom_complet} (Import CSV)`,
-            statut: 'VALIDE',
-          }));
+        } else if (saisie.cible === 'PAIEMENTS' && paiements_horodates.length) {
           paiements_suivants = [...paiements_horodates, ...precedent.paiements];
           apprenants_suivants = precedent.apprenants.map((a) => {
             const ajoute = saisie.paiements!
@@ -6688,12 +10685,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             return { ...a, total_paye_htg: nouveau_paye, statut_paiement };
           });
         } else if (saisie.cible === 'UNITES' && saisie.unites?.length) {
-          nombre = saisie.unites.length;
           unites_suivantes = [...precedent.unites, ...saisie.unites];
         }
 
         const journal: LotImportation = {
-          id: `imp-${Date.now()}`,
+          id: id_lot,
           id_etablissement: etablissement_actif.id,
           cible: saisie.cible,
           nom_fichier: saisie.nom_fichier,
@@ -6712,14 +10708,116 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
 
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Importation CSV [${saisie.cible}]`,
-        cible: `${saisie.nom_fichier} (${nombre} lignes)`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND && nombre > 0) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            if (saisie.cible === 'APPRENANTS' && saisie.apprenants?.length) {
+              for (const a of saisie.apprenants) {
+                await requete_api(`${base}/apprenants/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: a.id,
+                    matricule: a.matricule,
+                    prenom: a.prenom,
+                    nom: a.nom,
+                    sexe: a.sexe,
+                    date_naissance: a.date_naissance,
+                    lieu_naissance: a.lieu_naissance,
+                    telephone: a.telephone,
+                    courriel: a.courriel ?? '',
+                    adresse: a.adresse,
+                    id_unite: a.id_unite,
+                    libelle_niveau: a.libelle_niveau,
+                    date_inscription: a.date_inscription,
+                    indice_etape: a.indice_etape,
+                    statut: a.statut,
+                    total_du_htg: a.total_du_htg,
+                    pourcentage_bourse: a.pourcentage_bourse ?? 0,
+                    dossier_complet: a.dossier_complet,
+                    pieces_manquantes: a.pieces_manquantes ?? [],
+                    tuteurs: a.tuteurs ?? [],
+                    echeancier: a.echeancier ?? [],
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+              }
+            } else if (saisie.cible === 'NOTES' && notes_horodatees.length) {
+              for (const n of notes_horodatees) {
+                await requete_api(`${base}/notes/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: n.id,
+                    id_apprenant: n.id_apprenant,
+                    id_element: n.id_element,
+                    libelle_periode: n.libelle_periode,
+                    type_evaluation: n.type_evaluation,
+                    note: n.note,
+                    note_maximale: n.note_maximale,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+              }
+            } else if (saisie.cible === 'PAIEMENTS' && paiements_horodates.length) {
+              for (const p of paiements_horodates) {
+                await requete_api(`${base}/paiements/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: p.id,
+                    id_apprenant: p.id_apprenant,
+                    montant_htg: p.montant_htg,
+                    mode_paiement: p.mode_paiement,
+                    libelle: p.libelle,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+              }
+            } else if (saisie.cible === 'UNITES' && saisie.unites?.length) {
+              for (const u of saisie.unites) {
+                await requete_api(`${base}/unites/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: u.id,
+                    code: u.code,
+                    nom: u.nom,
+                    categorie: u.categorie,
+                    niveau_ou_duree: u.niveau_ou_duree,
+                    indication_horaire: u.indication_horaire ?? '',
+                    capacite: u.capacite,
+                    frais_scolarite_htg: u.frais_scolarite_htg,
+                    frais_inscription_htg: u.frais_inscription_htg,
+                    repartition_facturation: u.repartition_facturation,
+                    responsable_nom: u.responsable_nom ?? '',
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+              }
+            }
+            await requete_api(`${base}/importations/`, {
+              methode: 'POST',
+              corps: {
+                id: id_lot,
+                cible: saisie.cible,
+                nom_fichier: saisie.nom_fichier,
+                lignes_importees: nombre,
+                importe_par: utilisateur_actif.nom_complet,
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            await rafraichir_donnees_etablissement_courant(etablissement_actif.id);
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Importation CSV [${saisie.cible}]`,
+          cible: `${saisie.nom_fichier} (${nombre} lignes)`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Import {p0} réussi", { p0: saisie.cible }),
         description: t_ui("{p0} ligne(s) intégrée(s) depuis {p1}.", { p0: nombre, p1: saisie.nom_fichier }),
@@ -6727,8 +10825,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etablissement_actif.id,
       etablissement_actif.code,
+      executer_mutation_api,
+      rafraichir_donnees_etablissement_courant,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -6743,6 +10844,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         'id' | 'id_etablissement' | 'attribue_le' | 'attribue_par'
       >
     ) => {
+      if (!a_permission('badges:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Permission badges requise"), variante: 'error' });
+        return;
+      }
       const entree: AttributionBadge = {
         ...attribution,
         id: `bdg-${Date.now()}`,
@@ -6754,14 +10859,48 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         badges_attribues: [entree, ...precedent.badges_attribues],
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/badges/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: entree.id,
+                  id_apprenant: entree.id_apprenant,
+                  titre_badge: entree.titre_badge,
+                  categorie: entree.categorie,
+                  attribue_le: entree.attribue_le,
+                  attribue_par: entree.attribue_par,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Badge attribué : {p0}", { p0: attribution.titre_badge }), variante: 'success' });
     },
-    [etablissement_actif.id, utilisateur_actif.nom_complet, ajouter_toast]
+    [
+      a_permission,
+      id_role_actif,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      ajouter_toast,
+    ]
   );
 
   const journaliser_scan_badge = useCallback(
     (id_apprenant: string, resultat: 'AUTORISE' | 'ALERTE_SOLDE' | 'SUSPENDU') => {
-      const apprenant = etat.apprenants.find((item) => item.id === id_apprenant);
+      if (!a_permission('badges:gerer') || id_role_actif === 'SUPER_ADMIN') {
+        return;
+      }
+      if (EST_MODE_BACKEND) return;
+      const apprenant = etat.apprenants.find(
+        (item) => item.id === id_apprenant && item.id_etablissement === etablissement_actif.id
+      );
       ajouter_entree_audit({
         id_etablissement: etablissement_actif.id,
         nom_acteur: utilisateur_actif.nom_complet,
@@ -6774,6 +10913,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etat.apprenants,
       etablissement_actif.id,
       utilisateur_actif.nom_complet,
@@ -6783,18 +10923,23 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const creer_fil_discussion = useCallback(
-    (saisie: {
+    async (saisie: {
       sujet: string;
       nom_interlocuteur: string;
       role_interlocuteur: string;
       categorie: FilDiscussionDirecte['categorie'];
       message_initial: string;
-    }): string => {
+    }): Promise<string> => {
+      if (!a_permission('messagerie:utiliser') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Messagerie non autorisée pour ce profil"), variante: 'error' });
+        return '';
+      }
       const id = `thr-${Date.now()}`;
       const libelle_heure = new Date().toLocaleTimeString('fr-FR', {
         hour: '2-digit',
         minute: '2-digit',
       });
+      const contenu_initial = saisie.message_initial.trim();
       const fil: FilDiscussionDirecte = {
         id,
         id_etablissement: etablissement_actif.id,
@@ -6809,12 +10954,50 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             id: `m-${Date.now()}`,
             nom_expediteur: utilisateur_actif.nom_complet,
             role_expediteur: ROLES[id_role_actif].libelle_court,
-            contenu: saisie.message_initial.trim(),
+            contenu: contenu_initial,
             envoye_le: `Aujourd’hui ${libelle_heure}`,
             est_de_moi: true,
           },
         ],
       };
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        const res = await executer_mutation_api(
+          async () => {
+            const fil_cree = await requete_api<FilDiscussionDirecte>(`${base}/messagerie/`, {
+              methode: 'POST',
+              corps: {
+                id,
+                sujet: fil.sujet,
+                nom_interlocuteur: fil.nom_interlocuteur,
+                role_interlocuteur: fil.role_interlocuteur,
+                categorie: fil.categorie,
+                messages_non_lus: 0,
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            const msg_cree = contenu_initial
+              ? await requete_api<MessageDirect>(`${base}/messagerie/${encodeURIComponent(id)}/repondre/`, {
+                  methode: 'POST',
+                  corps: { contenu: contenu_initial },
+                  id_etablissement: etablissement_actif.id,
+                })
+              : null;
+            return {
+              ...fil_cree,
+              messages: msg_cree ? [{ ...msg_cree, est_de_moi: true }] : [],
+            } as FilDiscussionDirecte;
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+        if (!res) return '';
+        definir_etat((precedent) => ({
+          ...precedent,
+          fils_discussion: [res, ...precedent.fils_discussion],
+        }));
+        ajouter_toast({ titre: t_ui("Nouvelle discussion ouverte"), variante: 'success' });
+        return res.id;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         fils_discussion: [fil, ...precedent.fils_discussion],
@@ -6822,20 +11005,33 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       ajouter_toast({ titre: t_ui("Nouvelle discussion ouverte"), variante: 'success' });
       return id;
     },
-    [etablissement_actif.id, utilisateur_actif.nom_complet, id_role_actif, ajouter_toast]
+    [
+      a_permission,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      id_role_actif,
+      ajouter_toast,
+    ]
   );
 
   const envoyer_message_direct = useCallback(
     (id_fil: string, contenu: string) => {
-      if (!contenu.trim()) return;
+      if (!a_permission('messagerie:utiliser') || id_role_actif === 'SUPER_ADMIN') {
+        ajouter_toast({ titre: t_ui("Messagerie non autorisée pour ce profil"), variante: 'error' });
+        return;
+      }
+      const texte = contenu.trim();
+      if (!texte) return;
       const libelle_heure = new Date().toLocaleTimeString('fr-FR', {
         hour: '2-digit',
         minute: '2-digit',
       });
+      const id_msg_temp = `m-${Date.now()}`;
       definir_etat((precedent) => ({
         ...precedent,
         fils_discussion: precedent.fils_discussion.map((f) =>
-          f.id === id_fil
+          f.id === id_fil && f.id_etablissement === etablissement_actif.id
             ? {
                 ...f,
                 messages_non_lus: 0,
@@ -6843,10 +11039,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 messages: [
                   ...f.messages,
                   {
-                    id: `m-${Date.now()}`,
+                    id: id_msg_temp,
                     nom_expediteur: utilisateur_actif.nom_complet,
                     role_expediteur: ROLES[id_role_actif].libelle_court,
-                    contenu: contenu.trim(),
+                    contenu: texte,
                     envoye_le: `Aujourd’hui ${libelle_heure}`,
                     est_de_moi: true,
                   },
@@ -6855,18 +11051,74 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : f
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api<MessageDirect>(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/messagerie/${encodeURIComponent(id_fil)}/repondre/`,
+              {
+                methode: 'POST',
+                corps: { contenu: texte },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (msg_serveur) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                fils_discussion: precedent.fils_discussion.map((f) =>
+                  f.id === id_fil
+                    ? {
+                        ...f,
+                        messages: f.messages.map((m) =>
+                          m.id === id_msg_temp ? { ...msg_serveur, est_de_moi: true } : m
+                        ),
+                      }
+                    : f
+                ),
+              }));
+            },
+          }
+        );
+      }
     },
-    [utilisateur_actif.nom_complet, id_role_actif]
+    [
+      a_permission,
+      etablissement_actif.id,
+      executer_mutation_api,
+      utilisateur_actif.nom_complet,
+      id_role_actif,
+      ajouter_toast,
+    ]
   );
 
-  const marquer_fil_lu = useCallback((id_fil: string) => {
-    definir_etat((precedent) => ({
-      ...precedent,
-      fils_discussion: precedent.fils_discussion.map((f) =>
-        f.id === id_fil ? { ...f, messages_non_lus: 0 } : f
-      ),
-    }));
-  }, []);
+  const marquer_fil_lu = useCallback(
+    (id_fil: string) => {
+      const fil = etat.fils_discussion.find((f) => f.id === id_fil);
+      definir_etat((precedent) => ({
+        ...precedent,
+        fils_discussion: precedent.fils_discussion.map((f) =>
+          f.id === id_fil ? { ...f, messages_non_lus: 0 } : f
+        ),
+      }));
+      if (EST_MODE_BACKEND && fil && fil.messages_non_lus > 0) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(fil.id_etablissement)}/messagerie/${encodeURIComponent(id_fil)}/`,
+              {
+                methode: 'PATCH',
+                corps: { messages_non_lus: 0 },
+                id_etablissement: fil.id_etablissement,
+              }
+            ),
+          { id_etablissement_repli: fil.id_etablissement }
+        );
+      }
+    },
+    [etat.fils_discussion, executer_mutation_api]
+  );
 
   const mettre_a_jour_profil_utilisateur = useCallback(
     (
@@ -6914,17 +11166,60 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ),
       }));
 
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: modifications.nom_complet?.trim() || utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action:
-          modifications.url_avatar !== undefined
-            ? 'Mise à jour photo de profil'
-            : 'Mise à jour du profil personnel',
-        cible: utilisateur_actif.courriel,
-        categorie: 'AUTH',
-      });
+      if (EST_MODE_BACKEND) {
+        const corps: Record<string, unknown> = {};
+        const cles_autorisees = [
+          'nom_complet',
+          'telephone',
+          'url_avatar',
+          'biographie',
+          'poste',
+          'departement',
+          'ville',
+          'pays',
+          'url_linkedin',
+          'langue_preferee',
+          'preferences_notifications',
+          'double_facteur_actif',
+        ] as const;
+        for (const cle of cles_autorisees) {
+          if (modifications[cle] !== undefined) {
+            corps[cle] = modifications[cle] ?? '';
+          }
+        }
+        if (Object.keys(corps).length > 0) {
+          void executer_mutation_api(
+            () =>
+              requete_api<{ utilisateur: CompteUtilisateur }>('/api/auth/me/', {
+                methode: 'PATCH',
+                corps,
+              }),
+            {
+              onSuccess: (res) => {
+                const u_norm = normaliser_utilisateur_api(res.utilisateur);
+                definir_etat((precedent) => ({
+                  ...precedent,
+                  utilisateurs: precedent.utilisateurs.map((u) =>
+                    u.id === u_norm.id ? u_norm : u
+                  ),
+                }));
+              },
+            }
+          );
+        }
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: modifications.nom_complet?.trim() || utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action:
+            modifications.url_avatar !== undefined
+              ? 'Mise à jour photo de profil'
+              : 'Mise à jour du profil personnel',
+          cible: utilisateur_actif.courriel,
+          categorie: 'AUTH',
+        });
+      }
 
       ajouter_toast({
         titre: t_ui("Profil mis à jour"),
@@ -6938,6 +11233,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       utilisateur_actif.nom_complet,
       utilisateur_actif.courriel,
       etablissement_actif.id,
+      executer_mutation_api,
       id_role_actif,
       ajouter_entree_audit,
       ajouter_toast,
@@ -6945,8 +11241,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const modifier_mon_mot_de_passe = useCallback(
-    (mot_de_passe_actuel: string, nouveau_mot_de_passe: string): boolean => {
-      if (mot_de_passe_actuel !== utilisateur_actif.mot_de_passe_demo) {
+    async (mot_de_passe_actuel: string, nouveau_mot_de_passe: string): Promise<boolean> => {
+      if (!EST_MODE_BACKEND && mot_de_passe_actuel !== utilisateur_actif.mot_de_passe_demo) {
         ajouter_toast({
           titre: t_ui("Mot de passe actuel incorrect"),
           description: t_ui("Veuillez vérifier votre mot de passe actuel."),
@@ -6971,28 +11267,51 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return false;
       }
-      const aujourdhui = new Date().toISOString().slice(0, 10);
-      definir_etat((precedent) => ({
-        ...precedent,
-        utilisateurs: precedent.utilisateurs.map((u) =>
-          u.id === utilisateur_actif.id
-            ? {
-                ...u,
-                mot_de_passe_demo: nouveau_mot_de_passe.trim(),
-                mot_de_passe_mis_a_jour_le: aujourdhui,
-                doit_changer_mot_de_passe: false,
-              }
-            : u
-        ),
-      }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Changement de mot de passe personnel',
-        cible: utilisateur_actif.courriel,
-        categorie: 'AUTH',
-      });
+      if (EST_MODE_BACKEND) {
+        try {
+          const u_maj = await changer_mot_de_passe_api(
+            nouveau_mot_de_passe.trim(),
+            mot_de_passe_actuel
+          );
+          definir_etat((precedent) => ({
+            ...precedent,
+            utilisateurs: precedent.utilisateurs.map((u) =>
+              u.id === utilisateur_actif.id ? u_maj : u
+            ),
+          }));
+        } catch (err) {
+          ajouter_toast({
+            titre: t_ui("Modification impossible"),
+            description:
+              err instanceof ErreurApiDjango ? err.message : t_ui("Erreur lors de la mise à jour."),
+            variante: 'error',
+          });
+          return false;
+        }
+      } else {
+        const aujourdhui = new Date().toISOString().slice(0, 10);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) =>
+            u.id === utilisateur_actif.id
+              ? {
+                  ...u,
+                  mot_de_passe_demo: nouveau_mot_de_passe.trim(),
+                  mot_de_passe_mis_a_jour_le: aujourdhui,
+                  doit_changer_mot_de_passe: false,
+                }
+              : u
+          ),
+        }));
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Changement de mot de passe personnel',
+          cible: utilisateur_actif.courriel,
+          categorie: 'AUTH',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Mot de passe modifié"),
         description: t_ui("Votre nouveau mot de passe est actif immédiatement."),
@@ -7013,8 +11332,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const finaliser_changement_mot_de_passe_obligatoire = useCallback(
-    (nouveau_mot_de_passe: string): { ok: boolean; erreur?: string } => {
-      if (nouveau_mot_de_passe.trim() === utilisateur_actif.mot_de_passe_demo) {
+    async (nouveau_mot_de_passe: string): Promise<{ ok: boolean; erreur?: string }> => {
+      if (!EST_MODE_BACKEND && nouveau_mot_de_passe.trim() === utilisateur_actif.mot_de_passe_demo) {
         return {
           ok: false,
           erreur: t_ui("Choisissez un nouveau mot de passe différent du mot de passe temporaire."),
@@ -7024,28 +11343,46 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!politique.valide) {
         return { ok: false, erreur: politique.message };
       }
-      const aujourdhui = new Date().toISOString().slice(0, 10);
-      definir_etat((precedent) => ({
-        ...precedent,
-        utilisateurs: precedent.utilisateurs.map((u) =>
-          u.id === utilisateur_actif.id
-            ? {
-                ...u,
-                mot_de_passe_demo: nouveau_mot_de_passe.trim(),
-                mot_de_passe_mis_a_jour_le: aujourdhui,
-                doit_changer_mot_de_passe: false,
-              }
-            : u
-        ),
-      }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Validation du mot de passe personnel obligatoire',
-        cible: utilisateur_actif.courriel,
-        categorie: 'AUTH',
-      });
+      if (EST_MODE_BACKEND) {
+        try {
+          const u_maj = await changer_mot_de_passe_api(nouveau_mot_de_passe.trim());
+          definir_etat((precedent) => ({
+            ...precedent,
+            utilisateurs: precedent.utilisateurs.map((u) =>
+              u.id === utilisateur_actif.id ? u_maj : u
+            ),
+          }));
+        } catch (err) {
+          return {
+            ok: false,
+            erreur:
+              err instanceof ErreurApiDjango ? err.message : t_ui("Erreur lors de la mise à jour."),
+          };
+        }
+      } else {
+        const aujourdhui = new Date().toISOString().slice(0, 10);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: precedent.utilisateurs.map((u) =>
+            u.id === utilisateur_actif.id
+              ? {
+                  ...u,
+                  mot_de_passe_demo: nouveau_mot_de_passe.trim(),
+                  mot_de_passe_mis_a_jour_le: aujourdhui,
+                  doit_changer_mot_de_passe: false,
+                }
+              : u
+          ),
+        }));
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Validation du mot de passe personnel obligatoire',
+          cible: utilisateur_actif.courriel,
+          categorie: 'AUTH',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Sécurité confirmée"),
         description: t_ui("Votre mot de passe personnel a été enregistré."),
@@ -7067,19 +11404,44 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const mettre_a_jour_configuration_plateforme = useCallback(
     (modifications: Partial<ConfigurationPlateforme>) => {
+      if (!utilisateur_actif.est_super_admin_plateforme) {
+        ajouter_toast({
+          titre: t_ui("Accès réservé au Super-administrateur de plateforme"),
+          variante: 'error',
+        });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         configuration_plateforme: { ...precedent.configuration_plateforme, ...modifications },
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Mise à jour configuration marque blanche plateforme',
-        cible:
-          modifications.nom_plateforme ?? etat.configuration_plateforme.nom_plateforme,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
+              methode: 'PATCH',
+              corps: modifications,
+            }),
+          {
+            onSuccess: (cfg) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                configuration_plateforme: { ...precedent.configuration_plateforme, ...cfg },
+              }));
+            },
+          }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Mise à jour configuration marque blanche plateforme',
+          cible:
+            modifications.nom_plateforme ?? etat.configuration_plateforme.nom_plateforme,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Configuration plateforme enregistrée"),
         description: t_ui("Identité, logo, slogan et coordonnées mis à jour partout."),
@@ -7087,7 +11449,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      utilisateur_actif.est_super_admin_plateforme,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       etat.configuration_plateforme.nom_plateforme,
@@ -7097,18 +11461,37 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const reinitialiser_configuration_plateforme = useCallback(() => {
+    if (!utilisateur_actif.est_super_admin_plateforme) {
+      ajouter_toast({
+        titre: t_ui("Accès réservé au Super-administrateur de plateforme"),
+        variante: 'error',
+      });
+      return;
+    }
     definir_etat((precedent) => ({
       ...precedent,
       configuration_plateforme: CONFIGURATION_PLATEFORME_DEFAUT,
     }));
+    if (EST_MODE_BACKEND) {
+      void executer_mutation_api(() =>
+        requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
+          methode: 'PATCH',
+          corps: CONFIGURATION_PLATEFORME_DEFAUT,
+        })
+      );
+    }
     ajouter_toast({
       titre: t_ui("Configuration plateforme réinitialisée"),
       variante: 'info',
     });
-  }, [ajouter_toast]);
+  }, [utilisateur_actif.est_super_admin_plateforme, executer_mutation_api, ajouter_toast]);
 
   const ajouter_unite_academique = useCallback(
-    (unite: Omit<UniteAcademique, 'id' | 'id_etablissement'>): UniteAcademique => {
+    (unite: Omit<UniteAcademique, 'id' | 'id_etablissement'>): UniteAcademique | null => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return null;
+      }
       const creee: UniteAcademique = {
         ...unite,
         id: `unit-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -7118,14 +11501,41 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         unites: [...precedent.unites, creee],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Création unité / programme',
-        cible: `${creee.code} — ${creee.nom}`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/unites/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: creee.id,
+                  code: creee.code,
+                  nom: creee.nom,
+                  categorie: creee.categorie,
+                  niveau_ou_duree: creee.niveau_ou_duree,
+                  indication_horaire: creee.indication_horaire ?? '',
+                  capacite: creee.capacite,
+                  frais_scolarite_htg: creee.frais_scolarite_htg,
+                  frais_inscription_htg: creee.frais_inscription_htg,
+                  repartition_facturation: creee.repartition_facturation,
+                  responsable_nom: creee.responsable_nom ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Création unité / programme',
+          cible: `${creee.code} — ${creee.nom}`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("{p0} ajoutée", { p0: creee.nom }),
         description: t_ui("Unité pédagogique et grille tarifaire enregistrées."),
@@ -7134,7 +11544,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return creee;
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7144,19 +11556,43 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const modifier_unite_academique = useCallback(
     (id_unite: string, modifications: Partial<UniteAcademique>) => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         unites: precedent.unites.map((u) =>
-          u.id === id_unite ? { ...u, ...modifications } : u
+          u.id === id_unite && u.id_etablissement === etablissement_actif.id
+            ? { ...u, ...modifications }
+            : u
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/unites/${encodeURIComponent(id_unite)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Unité pédagogique mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_unite_academique = useCallback(
     (id_unite: string): boolean => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return false;
+      }
       const inscrits = etat.apprenants.filter(
         (a) => a.id_etablissement === etablissement_actif.id && a.id_unite === id_unite
       ).length;
@@ -7170,18 +11606,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       definir_etat((precedent) => ({
         ...precedent,
-        unites: precedent.unites.filter((u) => u.id !== id_unite),
-        elements: precedent.elements.filter((el) => el.id_unite !== id_unite),
-        emplois_du_temps: precedent.emplois_du_temps.filter((c) => c.id_unite !== id_unite),
+        unites: precedent.unites.filter(
+          (u) => !(u.id === id_unite && u.id_etablissement === etablissement_actif.id)
+        ),
+        elements: precedent.elements.filter(
+          (el) => !(el.id_unite === id_unite && el.id_etablissement === etablissement_actif.id)
+        ),
+        emplois_du_temps: precedent.emplois_du_temps.filter(
+          (c) => !(c.id_unite === id_unite && c.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/unites/${encodeURIComponent(id_unite)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Unité pédagogique supprimée"), variante: 'info' });
       return true;
     },
-    [etat.apprenants, etablissement_actif.id, ajouter_toast]
+    [a_permission, etat.apprenants, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const dupliquer_unite_academique = useCallback(
     (id_unite: string): UniteAcademique | null => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return null;
+      }
       const source = etat.unites.find(
         (u) => u.id === id_unite && u.id_etablissement === etablissement_actif.id
       );
@@ -7207,14 +11663,41 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         unites: [...precedent.unites, dupliquee],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Duplication unité (${source.code} → ${dupliquee.code})`,
-        cible: dupliquee.nom,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/unites/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: dupliquee.id,
+                  code: dupliquee.code,
+                  nom: dupliquee.nom,
+                  categorie: dupliquee.categorie,
+                  niveau_ou_duree: dupliquee.niveau_ou_duree,
+                  indication_horaire: dupliquee.indication_horaire ?? '',
+                  capacite: dupliquee.capacite,
+                  frais_scolarite_htg: dupliquee.frais_scolarite_htg,
+                  frais_inscription_htg: dupliquee.frais_inscription_htg,
+                  repartition_facturation: dupliquee.repartition_facturation,
+                  responsable_nom: dupliquee.responsable_nom ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Duplication unité (${source.code} → ${dupliquee.code})`,
+          cible: dupliquee.nom,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("{p0} créée", { p0: dupliquee.nom }),
         description: t_ui("Duplication de {p0} effectuée.", { p0: source.code }),
@@ -7223,8 +11706,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return dupliquee;
     },
     [
+      a_permission,
       etat.unites,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7239,6 +11724,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         elements_initiaux?: Omit<ElementPedagogique, 'id' | 'id_etablissement' | 'id_unite'>[];
       })[]
     ): number => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return 0;
+      }
       const codes_existants = new Set(
         etat.unites
           .filter((u) => u.id_etablissement === etablissement_actif.id)
@@ -7284,14 +11773,59 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         elements: [...precedent.elements, ...elements_crees],
       }));
 
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Déploiement pack « ${titre_pack} »`,
-        cible: `${unites_creees.length} unité(s), ${elements_crees.length} élément(s)`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            for (const u of unites_creees) {
+              await requete_api(`${base}/unites/`, {
+                methode: 'POST',
+                corps: {
+                  id: u.id,
+                  code: u.code,
+                  nom: u.nom,
+                  categorie: u.categorie,
+                  niveau_ou_duree: u.niveau_ou_duree,
+                  indication_horaire: u.indication_horaire ?? '',
+                  capacite: u.capacite,
+                  frais_scolarite_htg: u.frais_scolarite_htg,
+                  frais_inscription_htg: u.frais_inscription_htg,
+                  repartition_facturation: u.repartition_facturation,
+                  responsable_nom: u.responsable_nom ?? '',
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+            for (const el of elements_crees) {
+              await requete_api(`${base}/elements/`, {
+                methode: 'POST',
+                corps: {
+                  id: el.id,
+                  id_unite: el.id_unite,
+                  code: el.code,
+                  nom: el.nom,
+                  nature: el.nature,
+                  coefficient_ou_credits: el.coefficient_ou_credits,
+                  volume_horaire_total: el.volume_horaire_total,
+                  id_enseignant: el.id_enseignant || null,
+                  libelle_periode: el.libelle_periode,
+                },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Déploiement pack « ${titre_pack} »`,
+          cible: `${unites_creees.length} unité(s), ${elements_crees.length} élément(s)`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Pack déployé : {p0}", { p0: titre_pack }),
         description: t_ui("{p0} unité(s) et {p1} matière(s)/UE ajoutées.", { p0: unites_creees.length, p1: elements_crees.length }),
@@ -7300,8 +11834,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return unites_creees.length;
     },
     [
+      a_permission,
       etat.unites,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7311,6 +11847,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const creer_demande_conge = useCallback(
     (demande: Omit<DemandeConge, 'id' | 'id_etablissement' | 'statut' | 'demande_le'>) => {
+      if (!a_permission('rh:gerer') && !a_permission('rh:voir')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return;
+      }
       const entree: DemandeConge = {
         ...demande,
         id: `lv-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`,
@@ -7322,14 +11862,40 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         demandes_conge: [entree, ...precedent.demandes_conge],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Demande de congé (${demande.type_conge})`,
-        cible: `${demande.nom_personnel} (${demande.date_debut} → ${demande.date_fin})`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/conges/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: entree.id,
+                  nom_personnel: entree.nom_personnel,
+                  libelle_role: entree.libelle_role,
+                  type_conge: entree.type_conge,
+                  date_debut: entree.date_debut,
+                  date_fin: entree.date_fin,
+                  motif: entree.motif,
+                  statut: entree.statut,
+                  demande_le: entree.demande_le,
+                  traite_par: '',
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Demande de congé (${demande.type_conge})`,
+          cible: `${demande.nom_personnel} (${demande.date_debut} → ${demande.date_fin})`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Demande de congé enregistrée"),
         description: t_ui("{p0} · {p1}", { p0: demande.nom_personnel, p1: demande.type_conge }),
@@ -7337,7 +11903,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7347,14 +11915,35 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const mettre_a_jour_statut_conge = useCallback(
     (id_conge: string, statut: 'APPROUVE' | 'REFUSE') => {
-      const cible = etat.demandes_conge.find((c) => c.id === id_conge);
+      if (!a_permission('rh:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return;
+      }
+      const cible = etat.demandes_conge.find(
+        (c) => c.id === id_conge && c.id_etablissement === etablissement_actif.id
+      );
       definir_etat((precedent) => ({
         ...precedent,
         demandes_conge: precedent.demandes_conge.map((c) =>
-          c.id === id_conge ? { ...c, statut, traite_par: utilisateur_actif.nom_complet } : c
+          c.id === id_conge && c.id_etablissement === etablissement_actif.id
+            ? { ...c, statut, traite_par: utilisateur_actif.nom_complet }
+            : c
         ),
       }));
-      if (cible) {
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/conges/${encodeURIComponent(id_conge)}/`,
+              {
+                methode: 'PATCH',
+                corps: { statut, traite_par: utilisateur_actif.nom_complet },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else if (cible) {
         ajouter_entree_audit({
           id_etablissement: etablissement_actif.id,
           nom_acteur: utilisateur_actif.nom_complet,
@@ -7370,8 +11959,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etat.demandes_conge,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7381,35 +11972,87 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const modifier_demande_conge = useCallback(
     (id_conge: string, modifications: Partial<DemandeConge>) => {
+      if (!a_permission('rh:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         demandes_conge: precedent.demandes_conge.map((c) =>
-          c.id === id_conge ? { ...c, ...modifications } : c
+          c.id === id_conge && c.id_etablissement === etablissement_actif.id
+            ? { ...c, ...modifications }
+            : c
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/conges/${encodeURIComponent(id_conge)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Demande de congé mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_demande_conge = useCallback(
     (id_conge: string) => {
+      if (!a_permission('rh:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        demandes_conge: precedent.demandes_conge.filter((c) => c.id !== id_conge),
+        demandes_conge: precedent.demandes_conge.filter(
+          (c) => !(c.id === id_conge && c.id_etablissement === etablissement_actif.id)
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/conges/${encodeURIComponent(id_conge)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Demande de congé supprimée"), variante: 'info' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_element_pedagogique = useCallback(
-    (element: Omit<ElementPedagogique, 'id' | 'id_etablissement'>): ElementPedagogique => {
+    (element: Omit<ElementPedagogique, 'id' | 'id_etablissement'>): ElementPedagogique | null => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return null;
+      }
       const cree: ElementPedagogique = {
         ...element,
         id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         id_etablissement: etablissement_actif.id,
       };
+      const enseignant_cible = cree.id_enseignant
+        ? etat.enseignants.find(
+            (t) => t.id === cree.id_enseignant && t.id_etablissement === etablissement_actif.id
+          )
+        : undefined;
+      const unites_ens_maj = enseignant_cible
+        ? Array.from(new Set([...enseignant_cible.ids_unites_assignees, cree.id_unite]))
+        : [];
+      const elements_ens_maj = enseignant_cible
+        ? Array.from(new Set([...(enseignant_cible.ids_elements_assignes ?? []), cree.id]))
+        : [];
+
       definir_etat((precedent) => ({
         ...precedent,
         elements: [...precedent.elements, cree],
@@ -7429,14 +12072,51 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             )
           : precedent.enseignants,
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Ajout contenu pédagogique',
-        cible: `${cree.code} — ${cree.nom}`,
-        categorie: 'PEDAGOGIE',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            await requete_api(`${base}/elements/`, {
+              methode: 'POST',
+              corps: {
+                id: cree.id,
+                id_unite: cree.id_unite,
+                code: cree.code,
+                nom: cree.nom,
+                nature: cree.nature,
+                coefficient_ou_credits: cree.coefficient_ou_credits,
+                volume_horaire_total: cree.volume_horaire_total,
+                id_enseignant: cree.id_enseignant || null,
+                libelle_periode: cree.libelle_periode,
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            if (enseignant_cible) {
+              await requete_api(
+                `${base}/enseignants/${encodeURIComponent(enseignant_cible.id)}/`,
+                {
+                  methode: 'PATCH',
+                  corps: {
+                    ids_unites_assignees: unites_ens_maj,
+                    ids_elements_assignes: elements_ens_maj,
+                  },
+                  id_etablissement: etablissement_actif.id,
+                }
+              );
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Ajout contenu pédagogique',
+          cible: `${cree.code} — ${cree.nom}`,
+          categorie: 'PEDAGOGIE',
+        });
+      }
       ajouter_toast({
         titre: t_ui("{p0} ajoutée", { p0: cree.nom }),
         variante: 'success',
@@ -7444,7 +12124,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return cree;
     },
     [
+      a_permission,
+      etat.enseignants,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7454,36 +12137,87 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const modifier_element_pedagogique = useCallback(
     (id_element: string, modifications: Partial<ElementPedagogique>) => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         elements: precedent.elements.map((el) =>
-          el.id === id_element ? { ...el, ...modifications } : el
+          el.id === id_element && el.id_etablissement === etablissement_actif.id
+            ? { ...el, ...modifications }
+            : el
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/elements/${encodeURIComponent(id_element)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  ...modifications,
+                  ...(modifications.id_enseignant !== undefined
+                    ? { id_enseignant: modifications.id_enseignant || null }
+                    : {}),
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Matière / module mis à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_element_pedagogique = useCallback(
     (id_element: string): boolean => {
+      if (!a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission structure académique requise"), variante: 'error' });
+        return false;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        elements: precedent.elements.filter((el) => el.id !== id_element),
-        emplois_du_temps: precedent.emplois_du_temps.filter((c) => c.id_element !== id_element),
-        enseignants: precedent.enseignants.map((t) => ({
-          ...t,
-          ids_elements_assignes: (t.ids_elements_assignes ?? []).filter((id) => id !== id_element),
-        })),
+        elements: precedent.elements.filter(
+          (el) => !(el.id === id_element && el.id_etablissement === etablissement_actif.id)
+        ),
+        emplois_du_temps: precedent.emplois_du_temps.filter(
+          (c) => !(c.id_element === id_element && c.id_etablissement === etablissement_actif.id)
+        ),
+        enseignants: precedent.enseignants.map((t) =>
+          t.id_etablissement === etablissement_actif.id
+            ? {
+                ...t,
+                ids_elements_assignes: (t.ids_elements_assignes ?? []).filter((id) => id !== id_element),
+              }
+            : t
+        ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/elements/${encodeURIComponent(id_element)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Matière / module supprimé"), variante: 'info' });
       return true;
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const ajouter_personnel_enseignant = useCallback(
-    (enseignant: Omit<PersonnelEnseignant, 'id' | 'id_etablissement'>): PersonnelEnseignant => {
+    (enseignant: Omit<PersonnelEnseignant, 'id' | 'id_etablissement'>): PersonnelEnseignant | null => {
+      if (!a_permission('rh:gerer') && !a_permission('parametres:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return null;
+      }
       const cree: PersonnelEnseignant = {
         ...enseignant,
         id: `tch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -7493,14 +12227,41 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         enseignants: [...precedent.enseignants, cree],
       }));
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: 'Ajout intervenant / enseignant',
-        cible: `${cree.code} — ${cree.nom_complet}`,
-        categorie: 'CONFIG',
-      });
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/enseignants/`,
+              {
+                methode: 'POST',
+                corps: {
+                  id: cree.id,
+                  code: cree.code,
+                  nom_complet: cree.nom_complet,
+                  specialite: cree.specialite,
+                  type_contrat: cree.type_contrat,
+                  telephone: cree.telephone,
+                  courriel: cree.courriel,
+                  ids_unites_assignees: cree.ids_unites_assignees ?? [],
+                  ids_elements_assignes: cree.ids_elements_assignes ?? [],
+                  heures_mensuelles: cree.heures_mensuelles,
+                  taux_horaire_ou_mensuel_htg: cree.taux_horaire_ou_mensuel_htg,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: 'Ajout intervenant / enseignant',
+          cible: `${cree.code} — ${cree.nom_complet}`,
+          categorie: 'CONFIG',
+        });
+      }
       ajouter_toast({
         titre: t_ui("{p0} ajouté", { p0: cree.nom_complet }),
         variante: 'success',
@@ -7508,7 +12269,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       return cree;
     },
     [
+      a_permission,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7518,35 +12281,79 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const modifier_personnel_enseignant = useCallback(
     (id_enseignant: string, modifications: Partial<PersonnelEnseignant>) => {
+      if (!a_permission('rh:gerer') && !a_permission('parametres:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return;
+      }
       definir_etat((precedent) => ({
         ...precedent,
         enseignants: precedent.enseignants.map((t) =>
-          t.id === id_enseignant ? { ...t, ...modifications } : t
+          t.id === id_enseignant && t.id_etablissement === etablissement_actif.id
+            ? { ...t, ...modifications }
+            : t
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/enseignants/${encodeURIComponent(id_enseignant)}/`,
+              {
+                methode: 'PATCH',
+                corps: modifications,
+                id_etablissement: etablissement_actif.id,
+              }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Fiche enseignant mise à jour"), variante: 'success' });
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const supprimer_personnel_enseignant = useCallback(
     (id_enseignant: string): boolean => {
+      if (!a_permission('rh:gerer') && !a_permission('parametres:gerer')) {
+        ajouter_toast({ titre: t_ui("Permission RH requise"), variante: 'error' });
+        return false;
+      }
       definir_etat((precedent) => ({
         ...precedent,
-        enseignants: precedent.enseignants.filter((t) => t.id !== id_enseignant),
+        enseignants: precedent.enseignants.filter(
+          (t) => !(t.id === id_enseignant && t.id_etablissement === etablissement_actif.id)
+        ),
         elements: precedent.elements.map((el) =>
-          el.id_enseignant === id_enseignant ? { ...el, id_enseignant: '' } : el
+          el.id_enseignant === id_enseignant && el.id_etablissement === etablissement_actif.id
+            ? { ...el, id_enseignant: '' }
+            : el
         ),
       }));
+      if (EST_MODE_BACKEND) {
+        void executer_mutation_api(
+          () =>
+            requete_api(
+              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/enseignants/${encodeURIComponent(id_enseignant)}/`,
+              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
+            ),
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      }
       ajouter_toast({ titre: t_ui("Enseignant supprimé"), variante: 'info' });
       return true;
     },
-    [ajouter_toast]
+    [a_permission, etablissement_actif.id, executer_mutation_api, ajouter_toast]
   );
 
   const affecter_enseignant_pedagogie = useCallback(
     (id_enseignant: string, ids_unites: string[], ids_elements: string[]) => {
-      const ens = etat.enseignants.find((t) => t.id === id_enseignant);
+      if (!a_permission('rh:gerer') && !a_permission('parametres:gerer') && !a_permission('pedagogie:noter')) {
+        ajouter_toast({ titre: t_ui("Permission RH ou pédagogique requise"), variante: 'error' });
+        return;
+      }
+      const ens = etat.enseignants.find(
+        (t) => t.id === id_enseignant && t.id_etablissement === etablissement_actif.id
+      );
       if (!ens) return;
       const set_elements = new Set(ids_elements);
       const unites_derivees = new Set(ids_unites);
@@ -7554,6 +12361,30 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         if (set_elements.has(el.id)) unites_derivees.add(el.id_unite);
       });
       const unites_finales = Array.from(unites_derivees);
+
+      const autres_enseignants_maj = etat.enseignants
+        .filter(
+          (t) =>
+            t.id !== id_enseignant &&
+            t.id_etablissement === etablissement_actif.id &&
+            t.ids_elements_assignes?.some((eid) => set_elements.has(eid))
+        )
+        .map((t) => ({
+          id: t.id,
+          ids_elements_assignes: (t.ids_elements_assignes ?? []).filter(
+            (eid) => !set_elements.has(eid)
+          ),
+        }));
+
+      const elements_modifies: Array<{ id: string; id_enseignant: string | null }> = [];
+      etat.elements.forEach((el) => {
+        if (el.id_etablissement !== etablissement_actif.id) return;
+        if (set_elements.has(el.id) && el.id_enseignant !== id_enseignant) {
+          elements_modifies.push({ id: el.id, id_enseignant });
+        } else if (el.id_enseignant === id_enseignant && !set_elements.has(el.id)) {
+          elements_modifies.push({ id: el.id, id_enseignant: null });
+        }
+      });
 
       definir_etat((precedent) => ({
         ...precedent,
@@ -7586,14 +12417,48 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         }),
       }));
 
-      ajouter_entree_audit({
-        id_etablissement: etablissement_actif.id,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Affectation pédagogique (${ids_elements.length} matière(s), ${unites_finales.length} unité(s))`,
-        cible: ens.nom_complet,
-        categorie: 'PEDAGOGIE',
-      });
+      if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        void executer_mutation_api(
+          async () => {
+            await requete_api(
+              `${base}/enseignants/${encodeURIComponent(id_enseignant)}/`,
+              {
+                methode: 'PATCH',
+                corps: {
+                  ids_unites_assignees: unites_finales,
+                  ids_elements_assignes: ids_elements,
+                },
+                id_etablissement: etablissement_actif.id,
+              }
+            );
+            for (const autre of autres_enseignants_maj) {
+              await requete_api(`${base}/enseignants/${encodeURIComponent(autre.id)}/`, {
+                methode: 'PATCH',
+                corps: { ids_elements_assignes: autre.ids_elements_assignes },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+            for (const el_maj of elements_modifies) {
+              await requete_api(`${base}/elements/${encodeURIComponent(el_maj.id)}/`, {
+                methode: 'PATCH',
+                corps: { id_enseignant: el_maj.id_enseignant },
+                id_etablissement: etablissement_actif.id,
+              });
+            }
+          },
+          { id_etablissement_repli: etablissement_actif.id }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement: etablissement_actif.id,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Affectation pédagogique (${ids_elements.length} matière(s), ${unites_finales.length} unité(s))`,
+          cible: ens.nom_complet,
+          categorie: 'PEDAGOGIE',
+        });
+      }
       ajouter_toast({
         titre: t_ui("Affectations enregistrées pour {p0}", { p0: ens.nom_complet }),
         description: t_ui("{p0} matière(s)/module(s) et {p1} unité(s) attribué(e)s.", { p0: ids_elements.length, p1: unites_finales.length }),
@@ -7601,9 +12466,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     },
     [
+      a_permission,
       etat.enseignants,
       etat.elements,
       etablissement_actif.id,
+      executer_mutation_api,
       utilisateur_actif.nom_complet,
       id_role_actif,
       ajouter_entree_audit,
@@ -7912,6 +12779,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     inscrire_apprenants_lot,
     mettre_a_jour_apprenant,
     encaisser_paiement,
+    declarer_paiement_portail,
     annuler_paiement,
     enregistrer_note,
     modifier_note,

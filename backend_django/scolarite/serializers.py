@@ -1,6 +1,7 @@
-"""Sérialiseurs scolarité avec validations strictes (téléphone/pays, frais >= 0, appartenance tenant)."""
+"""Sérialiseurs scolarité avec validations strictes (téléphone/pays, frais >= 0, bourse, appartenance tenant)."""
 from rest_framework import serializers
 
+from api.mixins import TenantSerializerValidationMixin
 from api.validators import valider_courriel, valider_telephone_pays
 from etablissements.models import Etablissement
 from pedagogie.models import ElementPedagogique
@@ -15,7 +16,7 @@ from scolarite.models import (
 )
 
 
-class UniteAcademiqueSerializer(serializers.ModelSerializer):
+class UniteAcademiqueSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = UniteAcademique
         fields = [
@@ -35,6 +36,7 @@ class UniteAcademiqueSerializer(serializers.ModelSerializer):
         read_only_fields = ["id_etablissement"]
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)
         for champ in ("frais_scolarite_htg", "frais_inscription_htg"):
             if champ in attrs and float(attrs[champ]) < 0:
                 raise serializers.ValidationError({champ: "Les frais doivent être positifs ou nuls."})
@@ -43,13 +45,20 @@ class UniteAcademiqueSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ApprenantSerializer(serializers.ModelSerializer):
+class ApprenantSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = Apprenant
         fields = "__all__"
-        read_only_fields = ["id_etablissement"]
+        read_only_fields = [
+            "id_etablissement",
+            "total_paye_htg",
+            "statut_paiement",
+            "moyenne_generale",
+            "taux_assiduite",
+        ]
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)
         etab_id = self.context.get("etablissement_id") or getattr(self.instance, "id_etablissement_id", None)
         etab = Etablissement.objects.filter(id=etab_id).first()
         if etab and "telephone" in attrs:
@@ -62,30 +71,41 @@ class ApprenantSerializer(serializers.ModelSerializer):
                 attrs["courriel"] = valider_courriel(attrs["courriel"])
             except ValueError as exc:
                 raise serializers.ValidationError({"courriel": str(exc)}) from exc
-        unite = attrs.get("id_unite")
-        if unite and str(unite.id_etablissement_id) != str(etab_id):
-            raise serializers.ValidationError({"id_unite": "Unité n'appartenant pas à cet établissement."})
+        if "pourcentage_bourse" in attrs:
+            bourse = float(attrs["pourcentage_bourse"])
+            if bourse < 0 or bourse > 100:
+                raise serializers.ValidationError(
+                    {"pourcentage_bourse": "La bourse doit être comprise entre 0 et 100 %."}
+                )
+        if "total_du_htg" in attrs and float(attrs["total_du_htg"]) < 0:
+            raise serializers.ValidationError({"total_du_htg": "Le montant dû doit être >= 0."})
         return attrs
 
 
-class InscriptionApprenantSerializer(serializers.ModelSerializer):
+class InscriptionApprenantSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = InscriptionApprenant
         fields = "__all__"
-        read_only_fields = ["id_etablissement", "cree_le", "modifie_le"]
+        read_only_fields = [
+            "id_etablissement",
+            "montant_brut_htg",
+            "montant_net_htg",
+            "cree_le",
+            "modifie_le",
+        ]
 
     def validate(self, attrs):
-        etab_id = self.context.get("etablissement_id") or getattr(self.instance, "id_etablissement_id", None)
-        apprenant = attrs.get("id_apprenant")
-        if apprenant and str(apprenant.id_etablissement_id) != str(etab_id):
-            raise serializers.ValidationError({"id_apprenant": "Apprenant hors de cet établissement."})
-        unite = attrs.get("id_unite")
-        if unite and str(unite.id_etablissement_id) != str(etab_id):
-            raise serializers.ValidationError({"id_unite": "Unité hors de cet établissement."})
+        attrs = super().validate(attrs)
+        if "pourcentage_bourse" in attrs:
+            bourse = float(attrs["pourcentage_bourse"])
+            if bourse < 0 or bourse > 100:
+                raise serializers.ValidationError(
+                    {"pourcentage_bourse": "La bourse doit être comprise entre 0 et 100 %."}
+                )
         return attrs
 
 
-class PersonnelEnseignantSerializer(serializers.ModelSerializer):
+class PersonnelEnseignantSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     ids_unites_assignees = serializers.PrimaryKeyRelatedField(
         source="unites_assignees",
         many=True,
@@ -117,32 +137,22 @@ class PersonnelEnseignantSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id_etablissement"]
 
-    def validate(self, attrs):
-        etab_id = self.context.get("etablissement_id") or getattr(self.instance, "id_etablissement_id", None)
-        unites = attrs.get("unites_assignees", [])
-        if any(str(u.id_etablissement_id) != str(etab_id) for u in unites):
-            raise serializers.ValidationError({"ids_unites_assignees": "Toutes les unités doivent appartenir à l'établissement."})
-        elements = attrs.get("elements_assignes", [])
-        if any(str(el.id_etablissement_id) != str(etab_id) for el in elements):
-            raise serializers.ValidationError({"ids_elements_assignes": "Toutes les matières doivent appartenir à l'établissement."})
-        return attrs
 
-
-class PartenaireStageSerializer(serializers.ModelSerializer):
+class PartenaireStageSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = PartenaireStage
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class SoutenanceMemoireSerializer(serializers.ModelSerializer):
+class SoutenanceMemoireSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = SoutenanceMemoire
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class AttributionBadgeSerializer(serializers.ModelSerializer):
+class AttributionBadgeSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = AttributionBadge
         fields = "__all__"

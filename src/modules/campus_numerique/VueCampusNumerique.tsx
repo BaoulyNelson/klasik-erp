@@ -309,7 +309,9 @@ export const VueCampusNumerique: React.FC = () => {
 
   // Résoudre l'apprenant actif pour la vue "Votre devoir" et filtres Classroom
   const apprenant_connecte = useMemo(() => {
-    if (id_apprenant_simule_manuel) {
+    const peut_simuler_apprenant =
+      peut_gerer || Boolean(utilisateur_actif.est_super_admin_plateforme);
+    if (id_apprenant_simule_manuel && peut_simuler_apprenant) {
       const trouve_manuel = apprenants_etablissement.find(
         (a) => a.id === id_apprenant_simule_manuel
       );
@@ -325,12 +327,18 @@ export const VueCampusNumerique: React.FC = () => {
       (a) => (a.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase()
     );
     if (par_courriel) return par_courriel;
+    if (id_role_actif === 'APPRENANT' || id_role_actif === 'PARENT') {
+      return null;
+    }
     return apprenants_etablissement[0] ?? null;
   }, [
+    peut_gerer,
+    utilisateur_actif.est_super_admin_plateforme,
     id_apprenant_simule_manuel,
     apprenants_etablissement,
     utilisateur_actif.ids_apprenants_lies,
     utilisateur_actif.courriel,
+    id_role_actif,
   ]);
 
   const devoirs_filtres = useMemo(() => {

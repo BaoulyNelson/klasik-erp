@@ -127,6 +127,18 @@ class EtablissementSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class EtablissementParametresTenantSerializer(EtablissementSerializer):
+    """Sérialiseur restreint aux administrateurs d'établissement (empêche l'auto-validation SaaS ou réactivation)."""
+
+    class Meta(EtablissementSerializer.Meta):
+        read_only_fields = [
+            "id",
+            "statut",
+            "statut_abonnement_saas",
+            "date_fin_essai_saas",
+        ]
+
+
 class EtablissementPlateformeSerializer(EtablissementSerializer):
     """Serializer enrichi réservé exclusivement au Super-admin Plateforme."""
 
@@ -170,7 +182,7 @@ class EtablissementPlateformeSerializer(EtablissementSerializer):
 
     def get_proprietaire_telephone(self, obj: Etablissement) -> str:
         titulaire = self._resoudre_directeur_principal(obj)
-        return (titulaire.telephone if titulaire and titulaire.telephone else obj.telephone)
+        return titulaire.telephone if titulaire and titulaire.telephone else obj.telephone
 
     def get_administrateurs_affilies(self, obj: Etablissement) -> list[dict]:
         affs = AffiliationEtablissement.objects.filter(

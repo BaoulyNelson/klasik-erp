@@ -39,6 +39,7 @@ import {
   valider_telephone_pays,
 } from '../../utilitaires/validation_metier';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
+import { EST_MODE_DEMO } from '../../configuration/mode_demo';
 
 export const VueParametres: React.FC = () => {
   const { locale } = utiliserTraduction();
@@ -747,13 +748,12 @@ export const VueParametres: React.FC = () => {
                       classe_accent={theme.bouton_principal}
                       onClick={() =>
                         mettre_a_jour_etablissement(etablissement_actif.id, {
-                          statut_abonnement_saas: 'PAYE',
-                          date_fin_essai_saas: undefined,
+                          statut_abonnement_saas: 'EN_ATTENTE_PAIEMENT',
                           reference_paiement_saas: `REG-${Date.now().toString().slice(-6)}`,
                         })
                       }
                     >
-                      {t_ui("Confirmer le règlement (")}{def_forfait.libelle_prix}{t_ui("/mois)")}
+                      {t_ui("Soumettre le règlement pour validation (")}{def_forfait.libelle_prix}{t_ui("/mois)")}
                     </Bouton>
                     <Bouton
                       variante="secondaire"
@@ -967,7 +967,7 @@ export const VueParametres: React.FC = () => {
             <DatabaseBackup className="w-4 h-4" />
             <span>{t_ui("Sauvegarde JSON")}</span>
           </Bouton>
-          {peut_gerer && (
+          {peut_gerer && EST_MODE_DEMO && (
             <Bouton
               variante="danger"
               taille="sm"
@@ -1040,26 +1040,28 @@ export const VueParametres: React.FC = () => {
       />
 
       {/* Modale 2 : Confirmation réinitialisation des données démo */}
-      <ModaleConfirmationAction
-        ouverte={confirmation_reinit_demo_ouverte}
-        sur_fermeture={() => definir_confirmation_reinit_demo_ouverte(false)}
-        sur_confirmation={reinitialiser_donnees_demo}
-        tonalite="danger"
-        titre={t_ui("Réinitialiser toutes les données de démonstration")}
-        sous_titre={t_ui("Restauration complète d’usine")}
-        description={t_ui("Toutes les créations d’établissements, inscriptions, paiements, notes et configurations locales enregistrées dans ce navigateur seront définitivement effacées.")}
-        elements_impact={[
-          { libelle: t_ui("Établissement actif"), valeur: etablissement_actif.nom_court },
-          {
-            libelle: t_ui("Stockage local"),
-            valeur: 'Purge complète & restauration des jeux initiaux',
-          },
-        ]}
-        note_irreversible={t_ui("Action irréversible : exportez une sauvegarde JSON avant de poursuivre si vous souhaitez conserver vos données.")}
-        phrase_requise="REINITIALISER"
-        libelle_phrase_requise={t_ui("Pour confirmer la remise à zéro, saisissez exactement")}
-        libelle_confirmation={t_ui("Réinitialiser définitivement")}
-      />
+      {EST_MODE_DEMO && (
+        <ModaleConfirmationAction
+          ouverte={confirmation_reinit_demo_ouverte}
+          sur_fermeture={() => definir_confirmation_reinit_demo_ouverte(false)}
+          sur_confirmation={reinitialiser_donnees_demo}
+          tonalite="danger"
+          titre={t_ui("Réinitialiser toutes les données de démonstration")}
+          sous_titre={t_ui("Restauration complète d’usine")}
+          description={t_ui("Toutes les créations d’établissements, inscriptions, paiements, notes et configurations locales enregistrées dans ce navigateur seront définitivement effacées.")}
+          elements_impact={[
+            { libelle: t_ui("Établissement actif"), valeur: etablissement_actif.nom_court },
+            {
+              libelle: t_ui("Stockage local"),
+              valeur: 'Purge complète & restauration des jeux initiaux',
+            },
+          ]}
+          note_irreversible={t_ui("Action irréversible : exportez une sauvegarde JSON avant de poursuivre si vous souhaitez conserver vos données.")}
+          phrase_requise="REINITIALISER"
+          libelle_phrase_requise={t_ui("Pour confirmer la remise à zéro, saisissez exactement")}
+          libelle_confirmation={t_ui("Réinitialiser définitivement")}
+        />
+      )}
 
       {/* Modale 3 : Confirmation suppression définitive de l'établissement */}
       <ModaleConfirmationAction

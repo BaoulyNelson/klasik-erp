@@ -1,6 +1,7 @@
-"""Sérialiseurs services annexes."""
+"""Sérialiseurs services annexes avec validation cross-tenant automatique."""
 from rest_framework import serializers
 
+from api.mixins import TenantSerializerValidationMixin
 from services_annexes.models import (
     AbonnementService,
     ArticleInventaire,
@@ -14,63 +15,63 @@ from services_annexes.models import (
 )
 
 
-class LivreBibliothequeSerializer(serializers.ModelSerializer):
+class LivreBibliothequeSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = LivreBibliotheque
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class EmpruntBibliothequeSerializer(serializers.ModelSerializer):
+class EmpruntBibliothequeSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = EmpruntBibliotheque
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class VisiteInfirmerieSerializer(serializers.ModelSerializer):
+class VisiteInfirmerieSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = VisiteInfirmerie
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class IncidentDisciplineSerializer(serializers.ModelSerializer):
+class IncidentDisciplineSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = IncidentDiscipline
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class AbonnementServiceSerializer(serializers.ModelSerializer):
+class AbonnementServiceSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = AbonnementService
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class ArticleInventaireSerializer(serializers.ModelSerializer):
+class ArticleInventaireSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = ArticleInventaire
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class PretMaterielSerializer(serializers.ModelSerializer):
+class PretMaterielSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = PretMateriel
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class FicheAncienEtudiantSerializer(serializers.ModelSerializer):
+class FicheAncienEtudiantSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = FicheAncienEtudiant
         fields = "__all__"
         read_only_fields = ["id_etablissement"]
 
 
-class DemandeCongeSerializer(serializers.ModelSerializer):
+class DemandeCongeSerializer(TenantSerializerValidationMixin, serializers.ModelSerializer):
     class Meta:
         model = DemandeConge
         fields = "__all__"

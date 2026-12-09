@@ -178,10 +178,10 @@ export const VueFinances: React.FC = () => {
     etablissement_actif.taux_change_usd
   );
 
-  const gerer_encaissement = (evenement: React.FormEvent) => {
+  const gerer_encaissement = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
     if (!id_apprenant || montant_saisi <= 0) return;
-    const recu = encaisser_paiement(
+    const recu = await encaisser_paiement(
       id_apprenant,
       montant_pivot_courant,
       mode_paiement,
@@ -189,8 +189,10 @@ export const VueFinances: React.FC = () => {
       code_reference,
       libelle_banque_actif
     );
-    definir_modale_recu(recu);
-    definir_code_reference('');
+    if (recu) {
+      definir_modale_recu(recu);
+      definir_code_reference('');
+    }
   };
 
   const gerer_ajout_depense = (evenement: React.FormEvent) => {

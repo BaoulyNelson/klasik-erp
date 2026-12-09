@@ -5,15 +5,19 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
+from django.db import transaction
 from django.utils import timezone
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from rest_framework import status, viewsets
-from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -21,14 +25,26 @@ from api.permissions import PermissionTenantRBAC
 from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
 from comptes.serializers import (
     ActivationInvitationSerializer,
+    ChangementMotDePasseSerializer,
     CreationInvitationIndividuelleSerializer,
     CreationInvitationsGroupeSerializer,
     CreationUtilisateurTenantSerializer,
     InvitationUtilisateurSerializer,
+    ModificationUtilisateurTenantSerializer,
     UtilisateurSerializer,
 )
 from etablissements.models import Etablissement
 from etablissements.serializers import EtablissementSerializer
+from scolarite.models import Apprenant
+from securite.services import enregistrer_audit
+
+
+class ThrottleConnexion(AnonRateThrottle):
+    scope = "auth_login"
+
+
+class ThrottleInvitationPublique(AnonRateThrottle):
+    scope = "invitation_public"
 
 
 def _attacher_cookies_jwt(reponse: Response, refresh: RefreshToken) -> None:
@@ -65,8 +81,24 @@ def _charge_utilisateur_etablissements(utilisateur: Utilisateur) -> dict:
     }
 
 
+def _valider_ids_apprenants_tenant(ids_candidats: list, etab_id: str) -> list[str]:
+    if not ids_candidats:
+        return []
+    ids_propres = [str(x).strip() for x in ids_candidats if str(x).strip()]
+    trouves = set(
+        Apprenant.objects.filter(id_etablissement_id=etab_id, id__in=ids_propres).values_list("id", flat=True)
+    )
+    invalides = [x for x in ids_propres if x not in trouves]
+    if invalides:
+        raise ValidationError(
+            {"ids_apprenants_lies": "Certains apprenants liés n'appartiennent pas à cet établissement."}
+        )
+    return ids_propres
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([ThrottleConnexion])
 def connexion_token_vue(request):
     identifiant = str(request.data.get("courriel") or request.data.get("identifiant") or "").strip().lower()
     mot_de_passe = str(request.data.get("mot_de_passe") or request.data.get("password") or "")
@@ -76,16 +108,47 @@ def connexion_token_vue(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    maintenant = timezone.now()
+    candidat = Utilisateur.objects.filter(courriel__iexact=identifiant).first()
+    if candidat and candidat.verrouille_jusqua and candidat.verrouille_jusqua > maintenant:
+        return Response(
+            {"detail": "Compte temporairement verrouillé suite à plusieurs échecs. Réessayez plus tard."},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+
     utilisateur = authenticate(request, username=identifiant, password=mot_de_passe)
     if not utilisateur:
+        if candidat:
+            echec = candidat.tentatives_connexion_echouees + 1
+            candidat.tentatives_connexion_echouees = echec
+            if echec >= 5:
+                candidat.verrouille_jusqua = maintenant + timedelta(minutes=15)
+            candidat.save(update_fields=["tentatives_connexion_echouees", "verrouille_jusqua"])
         return Response(
             {"detail": "Identifiants invalides."},
             status=status.HTTP_401_UNAUTHORIZED,
         )
+
     if not utilisateur.est_actif:
         return Response(
             {"detail": "Ce compte utilisateur est actuellement désactivé."},
             status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if utilisateur.tentatives_connexion_echouees > 0 or utilisateur.verrouille_jusqua is not None:
+        utilisateur.tentatives_connexion_echouees = 0
+        utilisateur.verrouille_jusqua = None
+        utilisateur.save(update_fields=["tentatives_connexion_echouees", "verrouille_jusqua"])
+
+    premiere_aff = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).first()
+    if premiere_aff:
+        enregistrer_audit(
+            etablissement_id=premiere_aff.etablissement_id,
+            utilisateur=utilisateur,
+            role=premiere_aff.id_role,
+            action="Connexion authentifiée par mot de passe",
+            cible=utilisateur.courriel,
+            categorie="AUTH",
         )
 
     refresh = RefreshToken.for_user(utilisateur)
@@ -108,6 +171,10 @@ def rafraichir_token_vue(request):
         utilisateur = Utilisateur.objects.filter(id=user_id, est_actif=True).first()
         if not utilisateur:
             return Response({"detail": "Compte introuvable ou inactif."}, status=status.HTTP_401_UNAUTHORIZED)
+        try:
+            refresh.blacklist()
+        except Exception:
+            pass
         nouveau_refresh = RefreshToken.for_user(utilisateur)
         reponse = Response({"ok": True, "access": str(nouveau_refresh.access_token)})
         _attacher_cookies_jwt(reponse, nouveau_refresh)
@@ -119,6 +186,12 @@ def rafraichir_token_vue(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def deconnexion_vue(request):
+    refresh_raw = request.COOKIES.get(settings.JWT_COOKIE_REFRESH) or request.data.get("refresh")
+    if refresh_raw:
+        try:
+            RefreshToken(refresh_raw).blacklist()
+        except Exception:
+            pass
     reponse = Response({"ok": True})
     reponse.delete_cookie(settings.JWT_COOKIE_ACCESS)
     reponse.delete_cookie(settings.JWT_COOKIE_REFRESH)
@@ -144,6 +217,7 @@ def profil_courant_vue(request):
         "url_linkedin",
         "langue_preferee",
         "preferences_notifications",
+        "double_facteur_actif",
     }
     donnees = {k: v for k, v in request.data.items() if k in champs_autorises}
     serializer = UtilisateurSerializer(utilisateur, data=donnees, partial=True)
@@ -153,7 +227,62 @@ def profil_courant_vue(request):
 
 
 @api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def changer_mot_de_passe_vue(request):
+    utilisateur: Utilisateur = request.user
+    serializer = ChangementMotDePasseSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    ancien = str(serializer.validated_data.get("ancien_mot_de_passe") or "")
+    nouveau = str(serializer.validated_data["nouveau_mot_de_passe"])
+
+    if not utilisateur.doit_changer_mot_de_passe and utilisateur.has_usable_password():
+        if not ancien or not utilisateur.check_password(ancien):
+            return Response(
+                {"detail": "Mot de passe actuel incorrect."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+    if ancien and ancien == nouveau:
+        return Response(
+            {"detail": "Le nouveau mot de passe doit être différent de l'ancien."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        validate_password(nouveau, user=utilisateur)
+    except DjangoValidationError as exc:
+        return Response({"nouveau_mot_de_passe": list(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+    utilisateur.set_password(nouveau)
+    utilisateur.doit_changer_mot_de_passe = False
+    utilisateur.mot_de_passe_mis_a_jour_le = timezone.now()
+    utilisateur.tentatives_connexion_echouees = 0
+    utilisateur.verrouille_jusqua = None
+    utilisateur.save(
+        update_fields=[
+            "password",
+            "doit_changer_mot_de_passe",
+            "mot_de_passe_mis_a_jour_le",
+            "tentatives_connexion_echouees",
+            "verrouille_jusqua",
+        ]
+    )
+
+    premiere_aff = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).first()
+    if premiere_aff:
+        enregistrer_audit(
+            etablissement_id=premiere_aff.etablissement_id,
+            utilisateur=utilisateur,
+            role=premiere_aff.id_role,
+            action="Mise à jour mot de passe personnel",
+            cible=utilisateur.courriel,
+            categorie="AUTH",
+        )
+    return Response({"utilisateur": UtilisateurSerializer(utilisateur).data})
+
+
+@api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([ThrottleConnexion])
 def connexion_google_vue(request):
     if not settings.DJANGO_GOOGLE_CLIENT_ID:
         return Response(
@@ -216,8 +345,20 @@ def connexion_google_vue(request):
     return reponse
 
 
-class UtilisateursTenantViewSet(viewsets.ModelViewSet):
-    """Gestion des comptes utilisateurs affiliés à l'établissement actif."""
+class _TenantVerificationMixin:
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        etab_id = self.obtenir_id_etablissement_courant()
+        etab = Etablissement.objects.filter(id=etab_id).first()
+        if not etab:
+            raise PermissionDenied("Établissement introuvable.")
+        if etab.statut == "SUSPENDU" and not getattr(request.user, "est_super_admin_plateforme", False):
+            raise PermissionDenied("Cet établissement est actuellement suspendu.")
+        self._etablissement_courant = etab
+
+
+class UtilisateursTenantViewSet(_TenantVerificationMixin, viewsets.ModelViewSet):
+    """Gestion des comptes utilisateurs affiliés à l'établissement actif (sans impact cross-tenant)."""
 
     serializer_class = UtilisateurSerializer
     permission_classes = [PermissionTenantRBAC]
@@ -236,6 +377,7 @@ class UtilisateursTenantViewSet(viewsets.ModelViewSet):
         etab_id = self.obtenir_id_etablissement_courant()
         return Utilisateur.objects.filter(affiliations__etablissement_id=etab_id).distinct()
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         etab_id = self.obtenir_id_etablissement_courant()
         serializer = CreationUtilisateurTenantSerializer(data=request.data)
@@ -245,10 +387,17 @@ class UtilisateursTenantViewSet(viewsets.ModelViewSet):
         if d["id_role"] == "SUPER_ADMIN":
             raise PermissionDenied("Impossible d'attribuer SUPER_ADMIN depuis un établissement.")
 
+        try:
+            validate_password(d["mot_de_passe"])
+        except DjangoValidationError as exc:
+            raise ValidationError({"mot_de_passe": list(exc.messages)}) from exc
+
+        ids_lies = _valider_ids_apprenants_tenant(d.get("ids_apprenants_lies", []), etab_id)
+
         courriel_norm = d["courriel"].strip().lower()
         if Utilisateur.objects.filter(courriel__iexact=courriel_norm).exists():
             return Response(
-                {"detail": "Un compte existe déjà avec ce courriel."},
+                {"detail": "Un compte existe déjà avec ce courriel. Utilisez le module d'invitation."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -259,7 +408,7 @@ class UtilisateursTenantViewSet(viewsets.ModelViewSet):
             nom_complet=d["nom_complet"],
             telephone=d.get("telephone", ""),
             initiales_avatar=initiales,
-            ids_apprenants_lies=d.get("ids_apprenants_lies", []),
+            ids_apprenants_lies=ids_lies,
         )
         AffiliationEtablissement.objects.create(
             utilisateur=utilisateur,
@@ -267,7 +416,188 @@ class UtilisateursTenantViewSet(viewsets.ModelViewSet):
             id_role=d["id_role"],
             fonction_locale=d.get("fonction_locale", ""),
         )
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action=f"Création compte utilisateur ({d['id_role']})",
+            cible=courriel_norm,
+            categorie="RBAC",
+        )
         return Response(UtilisateurSerializer(utilisateur).data, status=status.HTTP_201_CREATED)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        etab_id = self.obtenir_id_etablissement_courant()
+        utilisateur: Utilisateur = self.get_object()
+        serializer = ModificationUtilisateurTenantSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        if utilisateur.est_super_admin_plateforme:
+            raise PermissionDenied("Impossible de modifier un Super-administrateur de plateforme depuis un tenant.")
+
+        affiliation = AffiliationEtablissement.objects.filter(
+            utilisateur=utilisateur, etablissement_id=etab_id
+        ).first()
+        if not affiliation:
+            raise PermissionDenied("Utilisateur non affilié à cet établissement.")
+
+        if "id_role" in d:
+            if d["id_role"] == "SUPER_ADMIN":
+                raise PermissionDenied("Impossible d'attribuer SUPER_ADMIN depuis un établissement.")
+            affiliation.id_role = d["id_role"]
+        if "fonction_locale" in d:
+            affiliation.fonction_locale = d["fonction_locale"].strip()
+        affiliation.save()
+
+        nb_affiliations = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).count()
+        est_multi_tenant = nb_affiliations > 1
+
+        if "ids_apprenants_lies" in d:
+            ids_valides = _valider_ids_apprenants_tenant(d["ids_apprenants_lies"], etab_id)
+            if est_multi_tenant:
+                autres_ids = [
+                    x for x in (utilisateur.ids_apprenants_lies or [])
+                    if not Apprenant.objects.filter(id=x, id_etablissement_id=etab_id).exists()
+                ]
+                utilisateur.ids_apprenants_lies = list(dict.fromkeys([*autres_ids, *ids_valides]))
+            else:
+                utilisateur.ids_apprenants_lies = ids_valides
+
+        if not est_multi_tenant:
+            if "est_actif" in d:
+                utilisateur.est_actif = bool(d["est_actif"])
+            if "nom_complet" in d and d["nom_complet"].strip():
+                utilisateur.nom_complet = d["nom_complet"].strip()
+            if "telephone" in d:
+                utilisateur.telephone = d["telephone"].strip()
+        elif "est_actif" in d and d["est_actif"] is False:
+            raise ValidationError(
+                {"detail": "Ce compte est rattaché à d'autres établissements ; révoquez plutôt son affiliation locale."}
+            )
+
+        if "double_facteur_actif" in d:
+            utilisateur.double_facteur_actif = bool(d["double_facteur_actif"])
+
+        utilisateur.save()
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action=f"Mise à jour accès utilisateur ({affiliation.id_role})",
+            cible=utilisateur.courriel,
+            categorie="RBAC",
+        )
+        return Response(UtilisateurSerializer(utilisateur).data)
+
+    def partial_update(self, request, *args, **kwargs):
+        return self.update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"])
+    def debloquer(self, request, *args, **kwargs):
+        etab_id = self.obtenir_id_etablissement_courant()
+        utilisateur: Utilisateur = self.get_object()
+        if utilisateur.est_super_admin_plateforme:
+            raise PermissionDenied("Action interdite sur un Super-administrateur de plateforme.")
+        utilisateur.tentatives_connexion_echouees = 0
+        utilisateur.verrouille_jusqua = None
+        utilisateur.save(update_fields=["tentatives_connexion_echouees", "verrouille_jusqua"])
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action="Déblocage compte verrouillé",
+            cible=utilisateur.courriel,
+            categorie="AUTH",
+        )
+        return Response(UtilisateurSerializer(utilisateur).data)
+
+    @action(detail=True, methods=["post"], url_path="reinitialiser-mot-de-passe")
+    def reinitialiser_mot_de_passe(self, request, *args, **kwargs):
+        etab_id = self.obtenir_id_etablissement_courant()
+        utilisateur: Utilisateur = self.get_object()
+        if utilisateur.est_super_admin_plateforme:
+            raise PermissionDenied("Action interdite sur un Super-administrateur de plateforme.")
+
+        nb_affiliations = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).count()
+        if nb_affiliations > 1 and not getattr(request.user, "est_super_admin_plateforme", False):
+            raise ValidationError(
+                {
+                    "detail": "Compte multi-établissements : seul l'utilisateur ou l'opérateur SaaS peut réinitialiser ce mot de passe."
+                }
+            )
+
+        nouveau = str(request.data.get("nouveau_mot_de_passe") or "").strip()
+        if not nouveau:
+            raise ValidationError({"nouveau_mot_de_passe": "Un mot de passe temporaire valide est requis."})
+        try:
+            validate_password(nouveau, user=utilisateur)
+        except DjangoValidationError as exc:
+            raise ValidationError({"nouveau_mot_de_passe": list(exc.messages)}) from exc
+
+        doit_changer = bool(request.data.get("doit_changer_mot_de_passe", True))
+        utilisateur.set_password(nouveau)
+        utilisateur.doit_changer_mot_de_passe = doit_changer
+        utilisateur.mot_de_passe_mis_a_jour_le = timezone.now()
+        utilisateur.tentatives_connexion_echouees = 0
+        utilisateur.verrouille_jusqua = None
+        utilisateur.save(
+            update_fields=[
+                "password",
+                "doit_changer_mot_de_passe",
+                "mot_de_passe_mis_a_jour_le",
+                "tentatives_connexion_echouees",
+                "verrouille_jusqua",
+            ]
+        )
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action="Réinitialisation mot de passe utilisateur",
+            cible=utilisateur.courriel,
+            categorie="AUTH",
+        )
+        return Response(UtilisateurSerializer(utilisateur).data)
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        etab_id = self.obtenir_id_etablissement_courant()
+        utilisateur: Utilisateur = self.get_object()
+        if utilisateur.id == request.user.id:
+            raise PermissionDenied("Vous ne pouvez pas révoquer votre propre accès actif.")
+        if utilisateur.est_super_admin_plateforme:
+            raise PermissionDenied("Impossible de supprimer l'affiliation d'un Super-administrateur plateforme.")
+
+        AffiliationEtablissement.objects.filter(
+            utilisateur=utilisateur, etablissement_id=etab_id
+        ).delete()
+
+        # Nettoie uniquement les liens d'apprenants de cet établissement
+        if utilisateur.ids_apprenants_lies:
+            ids_etab = set(
+                Apprenant.objects.filter(
+                    id_etablissement_id=etab_id, id__in=utilisateur.ids_apprenants_lies
+                ).values_list("id", flat=True)
+            )
+            utilisateur.ids_apprenants_lies = [x for x in utilisateur.ids_apprenants_lies if x not in ids_etab]
+            utilisateur.save(update_fields=["ids_apprenants_lies"])
+
+        restantes = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).count()
+        if restantes == 0 and not utilisateur.est_super_admin_plateforme:
+            utilisateur.est_actif = False
+            utilisateur.save(update_fields=["est_actif", "is_active"])
+
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action="Révocation affiliation établissement",
+            cible=utilisateur.courriel,
+            categorie="RBAC",
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 def _envoyer_courriel_invitation(request, invitation: InvitationUtilisateur) -> dict:
@@ -288,10 +618,12 @@ def _envoyer_courriel_invitation(request, invitation: InvitationUtilisateur) -> 
         recipient_list=[invitation.courriel],
         fail_silently=True,
     )
-    return {"sujet": sujet, "corps": corps, "lien_activation": lien_activation}
+    if settings.DEBUG:
+        return {"sujet": sujet, "corps": corps, "lien_activation": lien_activation}
+    return {"sujet": sujet}
 
 
-class InvitationsTenantViewSet(viewsets.ModelViewSet):
+class InvitationsTenantViewSet(_TenantVerificationMixin, viewsets.ModelViewSet):
     """Gestion complète des invitations (individuelle, groupe multi-lignes / Excel, renvoi 48h, révocation)."""
 
     serializer_class = InvitationUtilisateurSerializer
@@ -315,9 +647,7 @@ class InvitationsTenantViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         etab_id = self.obtenir_id_etablissement_courant()
-        etablissement = Etablissement.objects.filter(id=etab_id).first()
-        if not etablissement:
-            return Response({"detail": "Établissement introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        etablissement = self._etablissement_courant
 
         serializer = CreationInvitationIndividuelleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -361,31 +691,39 @@ class InvitationsTenantViewSet(viewsets.ModelViewSet):
             invite_par_nom=getattr(request.user, "nom_complet", request.user.courriel),
         )
         apercu = _envoyer_courriel_invitation(request, invitation)
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action=f"Invitation envoyée ({d['id_role']})",
+            cible=courriel_norm,
+            categorie="RBAC",
+        )
         donnees = InvitationUtilisateurSerializer(invitation).data
-        donnees["apercu_local"] = apercu
+        if settings.DEBUG:
+            donnees["apercu_local"] = apercu
         return Response(donnees, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=["post"], url_path="groupe")
     def creer_groupe(self, request, *args, **kwargs):
         etab_id = self.obtenir_id_etablissement_courant()
-        etablissement = Etablissement.objects.filter(id=etab_id).first()
-        if not etablissement:
-            return Response({"detail": "Établissement introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        etablissement = self._etablissement_courant
 
         serializer = CreationInvitationsGroupeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
 
         maintenant = timezone.now()
-        membres_existants = set(
-            Utilisateur.objects.filter(affiliations__etablissement_id=etab_id).values_list(
+        membres_existants = {
+            c.lower()
+            for c in Utilisateur.objects.filter(affiliations__etablissement_id=etab_id).values_list(
                 "courriel", flat=True
             )
-        )
-        membres_existants = {c.lower() for c in membres_existants}
+        }
 
         vus: set[str] = set()
         creees: list[InvitationUtilisateur] = []
+        apercus: list[dict] = []
         ignorees = 0
 
         for idx, ligne in enumerate(d["lignes"]):
@@ -423,20 +761,33 @@ class InvitationsTenantViewSet(viewsets.ModelViewSet):
                 invite_par=request.user,
                 invite_par_nom=getattr(request.user, "nom_complet", request.user.courriel),
             )
-            _envoyer_courriel_invitation(request, invitation)
+            apercu = _envoyer_courriel_invitation(request, invitation)
             creees.append(invitation)
+            item_serialise = InvitationUtilisateurSerializer(invitation).data
+            if settings.DEBUG:
+                item_serialise["apercu_local"] = apercu
+            apercus.append(item_serialise)
 
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action=f"Invitations groupées ({len(creees)} envoyées, {ignorees} ignorées)",
+            cible=d["origine"],
+            categorie="RBAC",
+        )
         return Response(
             {
                 "creees": len(creees),
                 "ignorees": ignorees,
-                "invitations": InvitationUtilisateurSerializer(creees, many=True).data,
+                "invitations": apercus,
             },
             status=status.HTTP_201_CREATED,
         )
 
     @action(detail=True, methods=["post"], url_path="renvoyer")
     def renvoyer(self, request, *args, **kwargs):
+        etab_id = self.obtenir_id_etablissement_courant()
         invitation: InvitationUtilisateur = self.get_object()
         if invitation.statut == "ACCEPTEE":
             return Response({"detail": "Invitation déjà acceptée."}, status=status.HTTP_400_BAD_REQUEST)
@@ -450,23 +801,42 @@ class InvitationsTenantViewSet(viewsets.ModelViewSet):
         invitation.nombre_envois += 1
         invitation.save()
         apercu = _envoyer_courriel_invitation(request, invitation)
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action="Renvoi invitation (48h)",
+            cible=invitation.courriel,
+            categorie="RBAC",
+        )
         donnees = InvitationUtilisateurSerializer(invitation).data
-        donnees["apercu_local"] = apercu
+        if settings.DEBUG:
+            donnees["apercu_local"] = apercu
         return Response(donnees)
 
     @action(detail=True, methods=["post"], url_path="revoquer")
     def revoquer(self, request, *args, **kwargs):
+        etab_id = self.obtenir_id_etablissement_courant()
         invitation: InvitationUtilisateur = self.get_object()
         if invitation.statut == "ACCEPTEE":
             return Response({"detail": "Invitation déjà activée."}, status=status.HTTP_400_BAD_REQUEST)
         invitation.statut = "REVOQUEE"
         invitation.revoquee_le = timezone.now()
         invitation.save(update_fields=["statut", "revoquee_le"])
+        enregistrer_audit(
+            etablissement_id=etab_id,
+            utilisateur=request.user,
+            role="comptes:gerer",
+            action="Révocation invitation",
+            cible=invitation.courriel,
+            categorie="RBAC",
+        )
         return Response(InvitationUtilisateurSerializer(invitation).data)
 
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
+@throttle_classes([ThrottleInvitationPublique])
 def verifier_invitation_publique_vue(request, jeton: str):
     invitation = (
         InvitationUtilisateur.objects.select_related("etablissement")
@@ -478,7 +848,12 @@ def verifier_invitation_publique_vue(request, jeton: str):
     return Response(
         {
             "invitation": InvitationUtilisateurSerializer(invitation).data,
-            "etablissement": EtablissementSerializer(invitation.etablissement).data,
+            "etablissement": {
+                "id": invitation.etablissement.id,
+                "nom": invitation.etablissement.nom,
+                "nom_court": invitation.etablissement.nom_court,
+                "type": invitation.etablissement.type,
+            },
             "utilisateur_existant": Utilisateur.objects.filter(
                 courriel__iexact=invitation.courriel
             ).exists(),
@@ -488,9 +863,12 @@ def verifier_invitation_publique_vue(request, jeton: str):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([ThrottleInvitationPublique])
+@transaction.atomic
 def activer_invitation_publique_vue(request, jeton: str):
     invitation = (
         InvitationUtilisateur.objects.select_related("etablissement")
+        .select_for_update()
         .filter(jeton=jeton.strip())
         .first()
     )
@@ -504,24 +882,49 @@ def activer_invitation_publique_vue(request, jeton: str):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    if invitation.id_role == "SUPER_ADMIN":
+        raise PermissionDenied("Rôle SUPER_ADMIN interdit via invitation.")
+
     serializer = ActivationInvitationSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    mot_de_passe = serializer.validated_data["mot_de_passe"].strip()
+    mot_de_passe = str(serializer.validated_data.get("mot_de_passe") or "").strip()
+    mot_de_passe_actuel = str(serializer.validated_data.get("mot_de_passe_actuel") or "").strip()
 
     courriel_norm = invitation.courriel.strip().lower()
     utilisateur = Utilisateur.objects.filter(courriel__iexact=courriel_norm).first()
     maintenant = timezone.now()
 
     if utilisateur:
-        utilisateur.set_password(mot_de_passe)
-        utilisateur.est_actif = True
-        utilisateur.doit_changer_mot_de_passe = False
-        utilisateur.mot_de_passe_mis_a_jour_le = maintenant
-        utilisateur.double_facteur_actif = (
-            utilisateur.double_facteur_actif or invitation.double_facteur_actif
+        if not utilisateur.est_actif:
+            return Response(
+                {"detail": "Ce compte existant est désactivé. Contactez un administrateur."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        session_correspondante = bool(
+            request.user and request.user.is_authenticated and request.user.id == utilisateur.id
         )
-        utilisateur.save()
+        if not session_correspondante:
+            if not mot_de_passe_actuel or not utilisateur.check_password(mot_de_passe_actuel):
+                return Response(
+                    {
+                        "detail": "Ce courriel possède déjà un compte : saisissez votre mot de passe actuel pour rattacher cet établissement."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        if invitation.double_facteur_actif and not utilisateur.double_facteur_actif:
+            utilisateur.double_facteur_actif = True
+            utilisateur.save(update_fields=["double_facteur_actif"])
     else:
+        if len(mot_de_passe) < 8:
+            return Response(
+                {"mot_de_passe": ["Un mot de passe d'au moins 8 caractères est requis."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            validate_password(mot_de_passe)
+        except DjangoValidationError as exc:
+            return Response({"mot_de_passe": list(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
         initiales = "".join(p[0].upper() for p in invitation.nom_complet.split()[:2]) or "UT"
         utilisateur = Utilisateur.objects.create_user(
             courriel=courriel_norm,
@@ -546,10 +949,18 @@ def activer_invitation_publique_vue(request, jeton: str):
     invitation.acceptee_le = maintenant
     invitation.save(update_fields=["statut", "acceptee_le"])
 
+    enregistrer_audit(
+        etablissement_id=invitation.etablissement_id,
+        utilisateur=utilisateur,
+        role=invitation.id_role,
+        action=f"Activation invitation ({invitation.id_role})",
+        cible=courriel_norm,
+        categorie="RBAC",
+    )
+
     refresh = RefreshToken.for_user(utilisateur)
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
     _attacher_cookies_jwt(reponse, refresh)
     return reponse
-

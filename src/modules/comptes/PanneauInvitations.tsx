@@ -254,10 +254,10 @@ export const PanneauInvitations: React.FC = () => {
     });
   }, [invitations_source, recherche_suivi, filtre_statut]);
 
-  const gerer_envoi_individuel = (e: React.FormEvent) => {
+  const gerer_envoi_individuel = async (e: React.FormEvent) => {
     e.preventDefault();
     definir_erreur_individuelle(null);
-    const resultat = creer_invitation_individuelle({
+    const resultat = await creer_invitation_individuelle({
       id_etablissement: etablissement_cible.id,
       nom_complet,
       courriel,
@@ -278,10 +278,10 @@ export const PanneauInvitations: React.FC = () => {
     }
   };
 
-  const gerer_envoi_groupe_texte = () => {
+  const gerer_envoi_groupe_texte = async () => {
     const valides = lignes_multilignes_analysees.filter((l) => l.valide);
     if (valides.length === 0) return;
-    const resultat = creer_invitations_groupe({
+    const resultat = await creer_invitations_groupe({
       id_etablissement: etablissement_cible.id,
       origine: 'GROUPE_TEXTE',
       double_facteur_actif,
@@ -327,10 +327,10 @@ export const PanneauInvitations: React.FC = () => {
     }
   };
 
-  const gerer_envoi_groupe_excel = () => {
+  const gerer_envoi_groupe_excel = async () => {
     const valides = lignes_excel.filter((l) => l.valide);
     if (valides.length === 0) return;
-    const resultat = creer_invitations_groupe({
+    const resultat = await creer_invitations_groupe({
       id_etablissement: etablissement_cible.id,
       origine: 'GROUPE_EXCEL',
       double_facteur_actif,
@@ -353,6 +353,14 @@ export const PanneauInvitations: React.FC = () => {
   };
 
   const gerer_copie_lien = async (inv: InvitationUtilisateur) => {
+    if (!inv.jeton || !inv.jeton.trim()) {
+      ajouter_toast({
+        titre: t_ui("Lien masqué après rechargement"),
+        description: t_ui("Cliquez sur « Renvoyer » pour générer un nouveau lien copiable (+48h)."),
+        variante: 'warning',
+      });
+      return;
+    }
     const lien = construire_lien_invitation(inv.jeton);
     try {
       await navigator.clipboard.writeText(lien);
@@ -961,7 +969,7 @@ export const PanneauInvitations: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {statut_eff === 'EN_ATTENTE' && (
+                    {statut_eff === 'EN_ATTENTE' && Boolean(inv.jeton && inv.jeton.trim()) && (
                       <Bouton
                         type="button"
                         variante="secondaire"
@@ -988,7 +996,9 @@ export const PanneauInvitations: React.FC = () => {
                         type="button"
                         variante="secondaire"
                         taille="sm"
-                        onClick={() => renvoyer_invitation(inv.id)}
+                        onClick={async () => {
+                          await renvoyer_invitation(inv.id);
+                        }}
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>{t_ui("Renvoyer")}</span>
@@ -1000,7 +1010,9 @@ export const PanneauInvitations: React.FC = () => {
                         type="button"
                         variante="danger"
                         taille="sm"
-                        onClick={() => revoquer_invitation(inv.id)}
+                        onClick={async () => {
+                          await revoquer_invitation(inv.id);
+                        }}
                       >
                         <Ban className="w-3.5 h-3.5" />
                         <span>{t_ui("Révoquer")}</span>

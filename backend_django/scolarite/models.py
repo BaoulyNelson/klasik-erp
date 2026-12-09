@@ -134,6 +134,14 @@ class InscriptionApprenant(models.Model):
     cree_le = models.DateTimeField(auto_now_add=True)
     modifie_le = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["id_etablissement", "numero_inscription"],
+                name="unique_inscription_numero_par_etablissement",
+            )
+        ]
+
     def __str__(self) -> str:
         return f"{self.numero_inscription} ({self.statut_inscription})"
 
@@ -195,7 +203,7 @@ class SoutenanceMemoire(models.Model):
         on_delete=models.CASCADE,
         related_name="soutenances",
     )
-    id_apprenant = models.ForeignKey(Apprenant, on_delete=models.CASCADE, related_name="soutenances")
+    id_apprenant = models.ForeignKey(Apprenant, on_delete=models.PROTECT, related_name="soutenances")
     titre = models.CharField(max_length=240)
     nom_directeur_memoire = models.CharField(max_length=160)
     membres_jury = models.TextField()
@@ -218,7 +226,7 @@ class AttributionBadge(models.Model):
         on_delete=models.CASCADE,
         related_name="badges_attribues",
     )
-    id_apprenant = models.ForeignKey(Apprenant, on_delete=models.CASCADE, related_name="badges")
+    id_apprenant = models.ForeignKey(Apprenant, on_delete=models.PROTECT, related_name="badges")
     titre_badge = models.CharField(max_length=160)
     categorie = models.CharField(max_length=32, choices=CATEGORIES)
     attribue_le = models.DateField()

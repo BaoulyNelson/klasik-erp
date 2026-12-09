@@ -330,7 +330,7 @@ export const VueAdmissions: React.FC = () => {
     etablissement_actif.taux_change_usd
   );
 
-  const gerer_confirmation_inscription = () => {
+  const gerer_confirmation_inscription = async () => {
     if (!unite_selectionnee) return;
     const dossier_complet =
       pieces_cochees.length >= terminologie.pieces_admission_requises.length;
@@ -408,7 +408,7 @@ export const VueAdmissions: React.FC = () => {
       pieces_manquantes,
     };
 
-    const ok = inscrire_apprenant(
+    const ok = await inscrire_apprenant(
       nouvel_apprenant,
       paye > 0
         ? {
@@ -487,7 +487,7 @@ export const VueAdmissions: React.FC = () => {
     }
   };
 
-  const gerer_validation_reinscription = (e: React.FormEvent) => {
+  const gerer_validation_reinscription = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!apprenant_reinscription) return;
     const unite =
@@ -496,7 +496,7 @@ export const VueAdmissions: React.FC = () => {
     const brut = unite.frais_inscription_htg + unite.frais_scolarite_htg;
     const remise = Math.round((unite.frais_scolarite_htg * re_bourse) / 100);
     const net = Math.max(0, brut - remise);
-    const creee = reinscrire_apprenant({
+    const creee = await reinscrire_apprenant({
       id_apprenant: apprenant_reinscription.id,
       id_unite: unite.id,
       libelle_niveau: re_niveau.trim() || etablissement_actif.libelle_periode_courante,

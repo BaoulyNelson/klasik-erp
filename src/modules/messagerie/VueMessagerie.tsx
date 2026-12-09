@@ -69,16 +69,17 @@ export const VueMessagerie: React.FC = () => {
     definir_texte_reponse('');
   };
 
-  const gerer_creation_fil = (evenement: React.FormEvent) => {
+  const gerer_creation_fil = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
     if (!sujet.trim() || !nom_interlocuteur.trim() || !message_initial.trim()) return;
-    const nouvel_id = creer_fil_discussion({
+    const nouvel_id = await creer_fil_discussion({
       sujet,
       nom_interlocuteur,
       role_interlocuteur: role_interlocuteur || categorie,
       categorie,
       message_initial,
     });
+    if (!nouvel_id) return;
     definir_sujet('');
     definir_nom_interlocuteur('');
     definir_role_interlocuteur('');

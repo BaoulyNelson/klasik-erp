@@ -27,6 +27,7 @@ import { obtenir_libelle_role_etablissement, ROLES } from '../../configuration/r
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { CompteUtilisateur, IdentifiantRole } from '../../modeles/erp';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
+import { EST_MODE_DEMO } from '../../configuration/mode_demo';
 import { calculer_statut_effectif_invitation } from '../../services/service_invitations';
 import { PanneauInvitations } from './PanneauInvitations';
 
@@ -58,12 +59,16 @@ export const VueComptes: React.FC = () => {
   const [telephone, definir_telephone] = useState('');
   const [id_role, definir_id_role] = useState<IdentifiantRole>('SCOLARITE');
   const [fonction_locale, definir_fonction_locale] = useState('');
-  const [mot_de_passe_demo, definir_mot_de_passe_demo] = useState('Demo2026!');
+  const [mot_de_passe_demo, definir_mot_de_passe_demo] = useState(
+    EST_MODE_DEMO ? 'Demo2026!' : ''
+  );
   const [double_facteur_actif, definir_double_facteur_actif] = useState(true);
   const [changement_obligatoire_creation, definir_changement_obligatoire_creation] = useState(true);
 
   const [id_utilisateur_edition_mdp, definir_id_utilisateur_edition_mdp] = useState<string | null>(null);
-  const [nouveau_mot_de_passe, definir_nouveau_mot_de_passe] = useState('Demo2026!');
+  const [nouveau_mot_de_passe, definir_nouveau_mot_de_passe] = useState(
+    EST_MODE_DEMO ? 'Demo2026!' : ''
+  );
   const [changement_obligatoire_reinit, definir_changement_obligatoire_reinit] = useState(true);
 
   const [utilisateur_en_edition, definir_utilisateur_en_edition] = useState<CompteUtilisateur | null>(null);
@@ -565,8 +570,8 @@ export const VueComptes: React.FC = () => {
                           variante="principal"
                           taille="sm"
                           classe_accent={theme_etab.bouton_principal}
-                          onClick={() => {
-                            const succes = reinitialiser_mot_de_passe_utilisateur(
+                          onClick={async () => {
+                            const succes = await reinitialiser_mot_de_passe_utilisateur(
                               utilisateur.id,
                               nouveau_mot_de_passe,
                               { doit_changer_mot_de_passe: changement_obligatoire_reinit }

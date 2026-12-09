@@ -6,6 +6,7 @@ from comptes.views import (
     InvitationsTenantViewSet,
     UtilisateursTenantViewSet,
     activer_invitation_publique_vue,
+    changer_mot_de_passe_vue,
     connexion_google_vue,
     connexion_token_vue,
     deconnexion_vue,
@@ -26,13 +27,17 @@ router_comptes.register(
     basename="tenant-invitations",
 )
 
+urlpatterns_tenant = [
+    path("", include(router_comptes.urls)),
+]
+
 urlpatterns = [
     path("token/", connexion_token_vue, name="auth-token"),
     path("refresh/", rafraichir_token_vue, name="auth-refresh"),
     path("logout/", deconnexion_vue, name="auth-logout"),
     path("me/", profil_courant_vue, name="auth-me"),
+    path("password/change/", changer_mot_de_passe_vue, name="auth-password-change"),
     path("google/", connexion_google_vue, name="auth-google"),
     path("invitations/<str:jeton>/", verifier_invitation_publique_vue, name="invitation-verify"),
     path("invitations/<str:jeton>/activer/", activer_invitation_publique_vue, name="invitation-activate"),
-    path("", include(router_comptes.urls)),
 ]

@@ -196,17 +196,41 @@ export const VueBibliothequeMateriels: React.FC = () => {
   const [etat_retour_mat, definir_etat_retour_mat] = useState<EtatMateriel>('Bon état');
   const [remarque_retour_mat, definir_remarque_retour_mat] = useState('');
 
-  // Identification éventuelle de l'apprenant connecté
-  const apprenant_courant = useMemo(() => {
-    if (id_role_actif !== 'APPRENANT') return null;
-    return (
-      apprenants_etablissement.find(
-        (a) => (a.courriel ?? '').toLowerCase() === utilisateur_actif.courriel.toLowerCase()
-      ) ?? apprenants_etablissement[0] ?? null
-    );
-  }, [id_role_actif, apprenants_etablissement, utilisateur_actif.courriel]);
+  // Apprenants liés autorisés pour les comptes APPRENANT / PARENT (jamais de repli sur [0] ni sur tout l'établissement)
+  const ids_apprenants_autorises = useMemo(() => {
+    if (id_role_actif !== 'APPRENANT' && id_role_actif !== 'PARENT') return null;
+    const ids = new Set<string>(utilisateur_actif.ids_apprenants_lies ?? []);
+    const courriel = utilisateur_actif.courriel.trim().toLowerCase();
+    if (id_role_actif === 'APPRENANT' && courriel) {
+      apprenants_etablissement.forEach((a) => {
+        if ((a.courriel ?? '').trim().toLowerCase() === courriel) {
+          ids.add(a.id);
+        }
+      });
+    }
+    return ids;
+  }, [
+    id_role_actif,
+    apprenants_etablissement,
+    utilisateur_actif.ids_apprenants_lies,
+    utilisateur_actif.courriel,
+  ]);
 
-  // Statistiques globales
+  const emprunts_visibles = useMemo(() => {
+    if (ids_apprenants_autorises === null) return emprunts_bibliotheque_etablissement;
+    return emprunts_bibliotheque_etablissement.filter((e) =>
+      ids_apprenants_autorises.has(e.id_apprenant)
+    );
+  }, [emprunts_bibliotheque_etablissement, ids_apprenants_autorises]);
+
+  const prets_visibles = useMemo(() => {
+    if (ids_apprenants_autorises === null) return prets_materiels_etablissement;
+    return prets_materiels_etablissement.filter(
+      (p) => Boolean(p.id_apprenant && ids_apprenants_autorises.has(p.id_apprenant))
+    );
+  }, [prets_materiels_etablissement, ids_apprenants_autorises]);
+
+  // Statistiques globales (emprunts & prêts bornés au périmètre visible de l'utilisateur)
   const stats = useMemo(() => {
     const total_exemplaires_livres = livres_bibliotheque_etablissement.reduce(
       (acc, l) => acc + l.exemplaires_totaux,
@@ -216,7 +240,7 @@ export const VueBibliothequeMateriels: React.FC = () => {
       (acc, l) => acc + l.exemplaires_disponibles,
       0
     );
-    const emprunts_actifs = emprunts_bibliotheque_etablissement.filter((e) => !e.retourne_le);
+    const emprunts_actifs = emprunts_visibles.filter((e) => !e.retourne_le);
     const emprunts_en_retard = emprunts_actifs.filter((e) => e.retour_prevu_le < aujourdhui);
 
     const total_unites_materiel = inventaire_etablissement.reduce((acc, i) => acc + i.quantite, 0);
@@ -232,7 +256,7 @@ export const VueBibliothequeMateriels: React.FC = () => {
         dispo <= (i.seuil_alerte ?? 2)
       );
     });
-    const prets_mat_actifs = prets_materiels_etablissement.filter((p) => !p.retourne_le);
+    const prets_mat_actifs = prets_visibles.filter((p) => !p.retourne_le);
     const prets_mat_retard = prets_mat_actifs.filter((p) => p.retour_prevu_le < aujourdhui);
 
     return {
@@ -248,9 +272,9 @@ export const VueBibliothequeMateriels: React.FC = () => {
     };
   }, [
     livres_bibliotheque_etablissement,
-    emprunts_bibliotheque_etablissement,
+    emprunts_visibles,
     inventaire_etablissement,
-    prets_materiels_etablissement,
+    prets_visibles,
     aujourdhui,
   ]);
 
@@ -284,16 +308,12 @@ export const VueBibliothequeMateriels: React.FC = () => {
   ]);
 
   const emprunts_filtres = useMemo(() => {
-    const base =
-      id_role_actif === 'APPRENANT' && apprenant_courant
-        ? emprunts_bibliotheque_etablissement.filter((e) => e.id_apprenant === apprenant_courant.id)
-        : emprunts_bibliotheque_etablissement;
-    return base.filter((e) => {
+    return emprunts_visibles.filter((e) => {
       if (filtre_emprunts === 'HISTORIQUE') return Boolean(e.retourne_le);
       if (filtre_emprunts === 'RETARD') return !e.retourne_le && e.retour_prevu_le < aujourdhui;
       return !e.retourne_le;
     });
-  }, [emprunts_bibliotheque_etablissement, filtre_emprunts, aujourdhui, id_role_actif, apprenant_courant]);
+  }, [emprunts_visibles, filtre_emprunts, aujourdhui]);
 
   const materiels_filtres = useMemo(() => {
     const q = recherche_materiel.trim().toLowerCase();
@@ -324,23 +344,13 @@ export const VueBibliothequeMateriels: React.FC = () => {
   ]);
 
   const prets_materiels_filtres = useMemo(() => {
-    const base =
-      id_role_actif === 'APPRENANT' && apprenant_courant
-        ? prets_materiels_etablissement.filter((p) => p.id_apprenant === apprenant_courant.id)
-        : prets_materiels_etablissement;
-    return base.filter((p) => {
+    return prets_visibles.filter((p) => {
       if (filtre_prets_materiel === 'HISTORIQUE') return Boolean(p.retourne_le);
       if (filtre_prets_materiel === 'RETARD')
         return !p.retourne_le && p.retour_prevu_le < aujourdhui;
       return !p.retourne_le;
     });
-  }, [
-    prets_materiels_etablissement,
-    filtre_prets_materiel,
-    aujourdhui,
-    id_role_actif,
-    apprenant_courant,
-  ]);
+  }, [prets_visibles, filtre_prets_materiel, aujourdhui]);
 
   const ouvrir_creation_livre = () => {
     definir_livre_en_edition(null);
@@ -380,7 +390,7 @@ export const VueBibliothequeMateriels: React.FC = () => {
 
   const valider_formulaire_livre = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form_livre.titre.trim() || !form_livre.auteur.trim()) return;
+    if (!peut_gerer || !form_livre.titre.trim() || !form_livre.auteur.trim()) return;
     const charge = {
       isbn: form_livre.isbn.trim() || `978-2-${Math.floor(100000 + Math.random() * 899999)}`,
       titre: form_livre.titre.trim(),
@@ -443,7 +453,7 @@ export const VueBibliothequeMateriels: React.FC = () => {
 
   const valider_formulaire_materiel = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form_materiel.nom.trim() || !form_materiel.code.trim()) return;
+    if (!peut_gerer || !form_materiel.nom.trim() || !form_materiel.code.trim()) return;
     const charge = {
       code: form_materiel.code.trim().toUpperCase(),
       nom: form_materiel.nom.trim(),
@@ -469,9 +479,9 @@ export const VueBibliothequeMateriels: React.FC = () => {
     definir_modale_materiel_ouverte(false);
   };
 
-  const valider_pret_materiel = (e: React.FormEvent) => {
+  const valider_pret_materiel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!materiel_a_preter) return;
+    if (!peut_gerer || !materiel_a_preter) return;
     let emprunteur_nom = pret_mat_salle.trim();
     let id_apprenant: string | undefined;
     let id_enseignant: string | undefined;
@@ -488,7 +498,7 @@ export const VueBibliothequeMateriels: React.FC = () => {
     } else if (!emprunteur_nom) {
       return;
     }
-    const ok = preter_materiel({
+    const ok = await preter_materiel({
       id_article: materiel_a_preter.id,
       quantite: Math.max(1, pret_mat_quantite),
       type_emprunteur: pret_mat_type,

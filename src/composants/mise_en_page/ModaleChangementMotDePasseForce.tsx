@@ -23,13 +23,13 @@ export const ModaleChangementMotDePasseForce: React.FC = () => {
   const est_ouverte =
     mode_affichage === 'espace_travail' && utilisateur_actif.doit_changer_mot_de_passe === true;
 
-  const gerer_soumission = (evenement: React.FormEvent) => {
+  const gerer_soumission = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
     if (nouveau_mot_de_passe !== confirmation_mot_de_passe) {
       definir_erreur('Les deux mots de passe saisis ne correspondent pas.');
       return;
     }
-    const resultat = finaliser_changement_mot_de_passe_obligatoire(nouveau_mot_de_passe);
+    const resultat = await finaliser_changement_mot_de_passe_obligatoire(nouveau_mot_de_passe);
     if (!resultat.ok) {
       definir_erreur(resultat.erreur ?? 'Mot de passe non valide.');
       return;

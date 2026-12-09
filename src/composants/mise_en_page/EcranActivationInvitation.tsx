@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -18,7 +18,13 @@ import {
 } from '../../configuration/internationalisation';
 import { obtenir_role_localise } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
+import { ConfigurationEtablissement, InvitationUtilisateur, StatutInvitation } from '../../modeles/erp';
 import {
+  est_mode_backend_actif,
+  verifier_invitation_api,
+} from '../../services/client_api_django';
+import {
+  calculer_statut_effectif_invitation,
   formater_date_heure_invitation,
   formater_delai_restant_invitation,
 } from '../../services/service_invitations';
@@ -42,16 +48,76 @@ export const EcranActivationInvitation: React.FC = () => {
     configuration_plateforme,
   } = utiliserErp();
 
+  const [mot_de_passe_actuel, definir_mot_de_passe_actuel] = useState('');
   const [mot_de_passe, definir_mot_de_passe] = useState('');
   const [confirmation_mot_de_passe, definir_confirmation_mot_de_passe] = useState('');
   const [erreur, definir_erreur] = useState<string | null>(null);
+  const [activation_en_cours, definir_activation_en_cours] = useState(false);
+  const [chargement_backend, definir_chargement_backend] = useState(false);
+  const [resolution_backend, definir_resolution_backend] = useState<{
+    trouve: boolean;
+    statut_effectif?: StatutInvitation;
+    invitation?: InvitationUtilisateur;
+    etablissement?: Pick<ConfigurationEtablissement, 'id' | 'nom' | 'nom_court' | 'type'>;
+    utilisateur_existant?: boolean;
+  } | null>(null);
 
-  const resolution = useMemo(() => {
-    if (!jeton_invitation_actif) return null;
+  const mode_backend = est_mode_backend_actif();
+
+  useEffect(() => {
+    if (!mode_backend || !jeton_invitation_actif) {
+      definir_resolution_backend(null);
+      definir_chargement_backend(false);
+      return;
+    }
+    let annule = false;
+    definir_chargement_backend(true);
+    verifier_invitation_api(jeton_invitation_actif)
+      .then((donnees) => {
+        if (annule) return;
+        definir_resolution_backend({
+          trouve: true,
+          statut_effectif: calculer_statut_effectif_invitation(donnees.invitation),
+          invitation: donnees.invitation,
+          etablissement: donnees.etablissement,
+          utilisateur_existant: donnees.utilisateur_existant,
+        });
+      })
+      .catch(() => {
+        if (annule) return;
+        definir_resolution_backend({ trouve: false });
+      })
+      .finally(() => {
+        if (!annule) definir_chargement_backend(false);
+      });
+    return () => {
+      annule = true;
+    };
+  }, [mode_backend, jeton_invitation_actif]);
+
+  const resolution_locale = useMemo(() => {
+    if (mode_backend || !jeton_invitation_actif) return null;
     return resoudre_invitation_par_jeton(jeton_invitation_actif);
-  }, [jeton_invitation_actif, resoudre_invitation_par_jeton]);
+  }, [mode_backend, jeton_invitation_actif, resoudre_invitation_par_jeton]);
 
-  if (!jeton_invitation_actif || !resolution) return null;
+  const resolution = mode_backend ? resolution_backend : resolution_locale;
+
+  if (!jeton_invitation_actif) return null;
+
+  if (mode_backend && (chargement_backend || !resolution)) {
+    return (
+      <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-8 text-center space-y-2">
+          <div className="text-sm font-display font-bold">{t_ui("Vérification du lien d’invitation...")}</div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t_ui("Validation cryptographique du jeton auprès du serveur en cours.")}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!resolution) return null;
 
   const { trouve, statut_effectif, invitation, etablissement, utilisateur_existant } = resolution;
   const theme_etab = obtenir_theme_etablissement(etablissement?.type ?? 'PRO');
@@ -59,20 +125,35 @@ export const EcranActivationInvitation: React.FC = () => {
     ? obtenir_role_localise(invitation.id_role, langue_active).libelle
     : '';
 
-  const gerer_activation = (evenement: React.FormEvent) => {
+  const gerer_activation = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
+    if (activation_en_cours) return;
     definir_erreur(null);
+    if (utilisateur_existant && !mot_de_passe_actuel.trim()) {
+      definir_erreur(t_ui("Veuillez saisir votre mot de passe actuel pour confirmer votre identité."));
+      return;
+    }
     if (mot_de_passe !== confirmation_mot_de_passe) {
       definir_erreur(t_ui("Les deux mots de passe saisis ne correspondent pas."));
       return;
     }
-    const resultat = activer_invitation_avec_mot_de_passe(jeton_invitation_actif, mot_de_passe);
-    if (!resultat.ok) {
-      definir_erreur(resultat.erreur ?? t_ui("Activation impossible."));
-      return;
+    definir_activation_en_cours(true);
+    try {
+      const resultat = await activer_invitation_avec_mot_de_passe(
+        jeton_invitation_actif,
+        mot_de_passe,
+        utilisateur_existant ? mot_de_passe_actuel : undefined
+      );
+      if (!resultat.ok) {
+        definir_erreur(resultat.erreur ?? t_ui("Activation impossible."));
+        return;
+      }
+      definir_mot_de_passe_actuel('');
+      definir_mot_de_passe('');
+      definir_confirmation_mot_de_passe('');
+    } finally {
+      definir_activation_en_cours(false);
     }
-    definir_mot_de_passe('');
-    definir_confirmation_mot_de_passe('');
   };
 
   const quitter_vers_connexion = () => {
@@ -311,13 +392,28 @@ export const EcranActivationInvitation: React.FC = () => {
 
                 {utilisateur_existant && (
                   <p className="text-[11px] text-indigo-700 dark:text-indigo-300 pt-1 border-t border-slate-200 dark:border-slate-800">
-                    {t_ui("Un compte existe déjà avec ce courriel : la validation associera cet établissement à votre profil et mettra à jour votre mot de passe.")}
+                    {t_ui("Un compte existe déjà avec ce courriel : saisissez votre mot de passe actuel pour associer cet établissement en toute sécurité et définir votre nouveau mot de passe.")}
                   </p>
                 )}
               </div>
 
               {/* Formulaire de définition du mot de passe */}
               <form onSubmit={gerer_activation} className="space-y-4 text-xs">
+                {utilisateur_existant && (
+                  <div>
+                    <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                      {t_ui("Mot de passe actuel du compte *")}
+                    </label>
+                    <ChampMotDePasse
+                      required
+                      icone_gauche={<Lock className="w-4 h-4" />}
+                      value={mot_de_passe_actuel}
+                      onChange={(e) => definir_mot_de_passe_actuel(e.target.value)}
+                      placeholder={t_ui("Confirmez votre mot de passe actuel")}
+                      className="w-full py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block font-semibold mb-1 text-slate-700 dark:text-slate-300">
                     {t_ui("Nouveau mot de passe personnel *")}
@@ -365,9 +461,14 @@ export const EcranActivationInvitation: React.FC = () => {
                   taille="md"
                   classe_accent={theme_etab.bouton_principal}
                   className="w-full"
+                  disabled={activation_en_cours}
                 >
                   <KeyRound className="w-4 h-4" />
-                  <span>{t_ui("Activer mon compte et accéder à l’établissement")}</span>
+                  <span>
+                    {activation_en_cours
+                      ? t_ui("Activation en cours...")
+                      : t_ui("Activer mon compte et accéder à l’établissement")}
+                  </span>
                 </Bouton>
               </form>
             </>
