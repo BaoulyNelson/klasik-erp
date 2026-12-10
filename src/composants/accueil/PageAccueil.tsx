@@ -273,7 +273,7 @@ export const PageAccueil: React.FC = () => {
                     </span>
                   )
                 )}
-                <BoutonInstallationPwa variante="secondaire" taille="sm" icone_uniquement toujours_afficher />
+                <BoutonInstallationPwa variante="secondaire" taille="sm" icone_uniquement />
                 <Bouton
                   variante="fantome"
                   taille="sm"
@@ -296,7 +296,7 @@ export const PageAccueil: React.FC = () => {
                 >
                   {textes.btn_connexion}
                 </Bouton>
-                <BoutonInstallationPwa variante="secondaire" taille="sm" icone_uniquement toujours_afficher />
+                <BoutonInstallationPwa variante="secondaire" taille="sm" icone_uniquement />
                 {configuration_plateforme.autoriser_creation_autonome && (
                   <span className="hidden sm:inline-flex">
                     <Bouton

@@ -11,7 +11,6 @@ interface ProprietesBoutonInstallationPwa {
   taille?: 'sm' | 'md';
   toujours_libelle?: boolean;
   icone_uniquement?: boolean;
-  toujours_afficher?: boolean;
   className?: string;
 }
 
@@ -20,7 +19,6 @@ export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = 
   taille = 'sm',
   toujours_libelle = false,
   icone_uniquement = false,
-  toujours_afficher = false,
   className = '',
 }) => {
   utiliserTraduction();
@@ -29,7 +27,7 @@ export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = 
   const [afficher_guide_installation, definir_afficher_guide_installation] = useState(false);
 
   if (est_installe) return null;
-  if (!est_installable && !est_ios && !toujours_afficher) return null;
+  if (!est_installable && !est_ios) return null;
 
   const libelle = est_ios ? t_ui("Installer (iOS)") : t_ui("Installer l’application");
 
@@ -47,7 +45,7 @@ export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = 
       void installer();
       return;
     }
-    definir_afficher_guide_installation(true);
+    if (est_ios) definir_afficher_guide_installation(true);
   };
 
   return (
@@ -92,60 +90,27 @@ export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = 
                 p0: configuration_plateforme.nom_plateforme,
               })
         }
-        classe_largeur_max="max-w-md"
+        classe_largeur_max="max-w-sm"
         pied_page={
           <Bouton variante="secondaire" onClick={() => definir_afficher_guide_installation(false)}>
             {t_ui("Fermer")}
           </Bouton>
         }
       >
-        {est_ios ? (
-          <ol className="space-y-2 text-sm text-slate-600 dark:text-slate-300 list-decimal pl-4">
-            <li>
-              {t_ui("Appuyez sur le bouton")}{' '}
-              <strong className="inline-flex items-center gap-1">
-                <Share className="w-3.5 h-3.5" />
-                {t_ui("Partager")}
-              </strong>{' '}
-              {t_ui("dans la barre Safari.")}
-            </li>
-            <li>
-              {t_ui("Faites défiler vers le bas et choisissez")}{' '}
-              <strong>{t_ui("Sur l’écran d’accueil")}</strong>.
-            </li>
-          </ol>
-        ) : (
-          <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
-            <p>
-              {t_ui(
-                "Installez l’application sur votre appareil pour y accéder en fenêtre dédiée et profiter du mode hors-ligne."
-              )}
-            </p>
-            <ul className="space-y-2 list-disc pl-4">
-              <li>
-                <strong>{t_ui("Ordinateur (Chrome / Edge)")} :</strong>{' '}
-                {t_ui(
-                  "cliquez sur l’icône d’installation dans la barre d’adresse ou ouvrez le menu ⋮ puis « Installer l’application »."
-                )}
-              </li>
-              <li>
-                <strong>{t_ui("Android (Chrome)")} :</strong>{' '}
-                {t_ui(
-                  "ouvrez le menu ⋮ du navigateur puis appuyez sur « Installer l’application » ou « Ajouter à l’écran d’accueil »."
-                )}
-              </li>
-              <li>
-                <strong>{t_ui("iPhone / iPad (Safari)")} :</strong>{' '}
-                {t_ui("appuyez sur Partager puis sur « Sur l’écran d’accueil ».")}
-              </li>
-            </ul>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {t_ui(
-                "Astuce : si vous consultez l’application dans un aperçu intégré, ouvrez-la d’abord dans son propre onglet pour activer l’installation en un clic."
-              )}
-            </p>
-          </div>
-        )}
+        <ol className="space-y-2 text-sm text-slate-600 dark:text-slate-300 list-decimal pl-4">
+          <li>
+            {t_ui("Appuyez sur le bouton")}{' '}
+            <strong className="inline-flex items-center gap-1">
+              <Share className="w-3.5 h-3.5" />
+              {t_ui("Partager")}
+            </strong>{' '}
+            {t_ui("dans la barre Safari.")}
+          </li>
+          <li>
+            {t_ui("Faites défiler vers le bas et choisissez")}{' '}
+            <strong>{t_ui("Sur l’écran d’accueil")}</strong>.
+          </li>
+        </ol>
       </Modale>
     </>
   );
