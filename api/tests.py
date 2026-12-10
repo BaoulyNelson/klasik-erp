@@ -6,6 +6,7 @@ import tempfile
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.contrib.staticfiles import finders
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -116,6 +117,21 @@ class TestsConfigurationBaseDeDonnees(SimpleTestCase):
             "DB_ENGINE=mysql est obligatoire",
         ):
             _construire_configuration_base_de_donnees({})
+
+
+class TestsFichiersStatiquesPaiement(SimpleTestCase):
+    def test_logos_des_moyens_de_paiement_sont_collectables(self):
+        for nom_fichier in (
+            "moncash.png",
+            "natcash.png",
+            "sogebank-gds.png",
+            "sogebank-usd.png",
+            "unibank-usd.png",
+            "unibank-gds.png",
+            "zelle-usd.png",
+        ):
+            with self.subTest(nom_fichier=nom_fichier):
+                self.assertIsNotNone(finders.find(f"images/{nom_fichier}"))
 
 
 class TestsValidateursInternationaux(TestCase):

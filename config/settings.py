@@ -194,7 +194,7 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STATICFILES_DIRS = [BASE_DIR / "public"]
+STATICFILES_DIRS = [BASE_DIR / "public", BASE_DIR / "static"]
 if SERVE_FRONTEND:
     frontend_dist_dir = BASE_DIR / "dist"
     if not frontend_dist_dir.is_dir():
