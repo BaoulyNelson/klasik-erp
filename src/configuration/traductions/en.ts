@@ -3501,6 +3501,18 @@ export const TRADUCTIONS_EN: Record<string, string> = {
   "Rédaction de la réponse...": "Writing response...",
   "Suggestions pour {p0}": "Suggestions for {p0}",
   "Synthèse rapide de {p0} pour mon rôle ({p1})": "Quick overview of {p0} for my role ({p1})",
-  "Voir les tarifs": "View pricing"
+  "Voir les tarifs": "View pricing",
+  "Accès rapide sur Android et ordinateur, avec mode hors ligne.": "Quick access on Android and desktop, with offline support.",
+  "Action impossible hors ligne": "Action unavailable offline",
+  "Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.": "Action unavailable offline. Restore your internet connection and try again.",
+  "Application installable (PWA)": "Installable app (PWA)",
+  "Application prête pour une utilisation hors ligne": "App ready for offline use",
+  "Appuyez sur Partager puis « Sur l’écran d’accueil ».": "Tap Share then \"Add to Home Screen\".",
+  "Connexion rétablie": "Connection restored",
+  "Installer {p0}": "Install {p0}",
+  "Installer l’application": "Install app",
+  "Plus tard": "Later",
+  "Une nouvelle version est disponible": "A new version is available",
+  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "You are offline. Some features are unavailable"
 };
 

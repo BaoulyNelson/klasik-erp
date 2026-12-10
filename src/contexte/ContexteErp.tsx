@@ -57,6 +57,7 @@ import {
   demander_reinitialisation_api,
   ErreurApiDjango,
   est_mode_backend_actif,
+  garantir_csrf_api,
   hydrater_donnees_etablissement_api,
   lister_tout_api,
   normaliser_utilisateur_api,
@@ -1969,6 +1970,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         definir_langue_globale(langue_url);
         definir_langue_active_interne(langue_url);
       }
+
+      await garantir_csrf_api();
 
       try {
         const cfg = await requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {

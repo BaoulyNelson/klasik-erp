@@ -23,6 +23,7 @@ import {
 import { formater_montant } from '../../services/service_donnees';
 import { LogoEtablissement } from '../interface/LogoEtablissement';
 import { obtenir_theme_etablissement } from '../interface/theme_etablissement';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 
 function construire_cle_stockage_etab(id_etablissement: string, id_utilisateur: string): string {
   return `klasik_assistant_etab_v1_${id_etablissement}_${id_utilisateur}`;
@@ -62,6 +63,7 @@ export const AssistantEtablissement: React.FC = () => {
   } = utiliserErp();
 
   const cle_fil = construire_cle_stockage_etab(etablissement_actif.id, utilisateur_actif.id);
+  const est_en_ligne = useOnlineStatus();
 
   const [ouvert, definir_ouvert] = useState(false);
   const [etat_fil, definir_etat_fil] = useState<{
@@ -229,6 +231,10 @@ export const AssistantEtablissement: React.FC = () => {
   const soumettre = async (texte_manuel?: string, depuis_reessai = false) => {
     const contenu = (texte_manuel ?? saisie).trim();
     if (!contenu || chargement) return;
+    if (!est_en_ligne) {
+      definir_erreur(t_ui("Action impossible hors ligne. Rétablissez la connexion internet puis réessayez."));
+      return;
+    }
 
     definir_erreur(null);
     definir_dernier_prompt_echoue(null);
@@ -489,15 +495,20 @@ export const AssistantEtablissement: React.FC = () => {
               type="text"
               value={saisie}
               onChange={(e) => definir_saisie(e.target.value)}
-              placeholder={t_ui("Question pour {p0}...", { p0: etablissement_actif.nom_court })}
-              disabled={chargement}
+              placeholder={
+                est_en_ligne
+                  ? t_ui("Question pour {p0}...", { p0: etablissement_actif.nom_court })
+                  : t_ui("Action impossible hors ligne")
+              }
+              disabled={chargement || !est_en_ligne}
               maxLength={1500}
-              className="flex-1 min-w-0 px-3 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-500 border border-transparent focus:border-slate-400 dark:focus:border-slate-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none transition-colors"
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-500 border border-transparent focus:border-slate-400 dark:focus:border-slate-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none transition-colors disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={chargement || !saisie.trim()}
+              disabled={chargement || !saisie.trim() || !est_en_ligne}
               aria-label={t_ui("Envoyer")}
+              title={!est_en_ligne ? t_ui("Action impossible hors ligne") : undefined}
               className={`p-2.5 rounded-xl disabled:opacity-45 disabled:pointer-events-none transition-colors cursor-pointer shrink-0 ${jetons_theme.bouton_principal}`}
             >
               <Send className="w-4 h-4" />

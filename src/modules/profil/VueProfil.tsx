@@ -34,6 +34,7 @@ import { obtenir_libelle_role_etablissement } from '../../configuration/roles_pe
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { CompteUtilisateur, PreferencesNotificationsUtilisateur } from '../../modeles/erp';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
+import { BoutonInstallationPwa } from '../../composants/pwa/ControlesPwa';
 
 const DEGRADES_BANNIERE = {
   amber:
@@ -892,6 +893,16 @@ export const VueProfil: React.FC = () => {
                     </>
                   )}
                 </Bouton>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                <div>
+                  <div className="font-semibold">{t_ui("Application installable (PWA)")}</div>
+                  <div className="text-[11px] text-slate-400">
+                    {t_ui("Accès rapide sur Android et ordinateur, avec mode hors ligne.")}
+                  </div>
+                </div>
+                <BoutonInstallationPwa variante="secondaire" taille="sm" toujours_libelle />
               </div>
 
               {(

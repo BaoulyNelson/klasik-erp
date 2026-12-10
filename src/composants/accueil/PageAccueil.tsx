@@ -50,6 +50,7 @@ import { Bouton } from '../interface/Bouton';
 import { LogoPlateforme } from '../interface/LogoPlateforme';
 import { ModaleConfirmationAction } from '../interface/ModaleConfirmationAction';
 import { AssistantGlobalAccueil } from '../assistant/AssistantGlobalAccueil';
+import { BoutonInstallationPwa } from '../pwa/ControlesPwa';
 
 const DONNEES_APERCU_MOBILE: Record<
   TypeEtablissement,
@@ -359,6 +360,12 @@ export const PageAccueil: React.FC = () => {
                       <span>{textes.hero_cta_superadmin}</span>
                     </Bouton>
                   )}
+
+                  <BoutonInstallationPwa
+                    variante="fantome"
+                    taille="md"
+                    toujours_libelle
+                  />
                 </div>
 
                 <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
@@ -1133,6 +1140,14 @@ export const PageAccueil: React.FC = () => {
                     </button>
                   </li>
                 )}
+                <li className="pt-1">
+                  <BoutonInstallationPwa
+                    variante="secondaire"
+                    taille="sm"
+                    toujours_libelle
+                    className="!bg-slate-800 !border-slate-700 !text-slate-100 hover:!bg-slate-700"
+                  />
+                </li>
               </ul>
             </div>
 

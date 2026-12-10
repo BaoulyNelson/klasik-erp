@@ -338,13 +338,22 @@ class TestsSecuriteEtIsolationApi(TestCase):
             f"{settings.FRONTEND_URL}/?source=admin",
         )
 
-    def test_frontend_spa_sert_les_routes_react_sur_le_domaine_django(self):
+    def test_frontend_spa_sert_les_routes_react_et_fichiers_pwa_sur_le_domaine_django(self):
+        resp_csrf = self.client.get("/api/csrf/")
+        self.assertEqual(resp_csrf.status_code, 200)
+        self.assertIn("csrftoken", resp_csrf.cookies)
+
         with tempfile.TemporaryDirectory() as dossier:
             repertoire_dist = Path(dossier) / "dist"
             repertoire_dist.mkdir()
             (repertoire_dist / "index.html").write_text(
                 "<main>Klasik ERP</main>", encoding="utf-8"
             )
+            (repertoire_dist / "sw.js").write_text("self.skipWaiting();", encoding="utf-8")
+            (repertoire_dist / "manifest.webmanifest").write_text(
+                '{"name": "Klasik ERP"}', encoding="utf-8"
+            )
+            (repertoire_dist / "offline.html").write_text("<h1>Hors ligne</h1>", encoding="utf-8")
             with override_settings(SERVE_FRONTEND=True, BASE_DIR=Path(dossier)):
                 response = self.client.get("/profil/")
                 self.assertEqual(response.status_code, 200)
@@ -353,6 +362,20 @@ class TestsSecuriteEtIsolationApi(TestCase):
                     self.client.get("/api/route-inconnue/").status_code,
                     404,
                 )
+
+                resp_sw = self.client.get("/sw.js")
+                self.assertEqual(resp_sw.status_code, 200)
+                self.assertIn("application/javascript", resp_sw["Content-Type"])
+                self.assertIn("no-cache", resp_sw["Cache-Control"])
+
+                resp_manifest = self.client.get("/manifest.webmanifest")
+                self.assertEqual(resp_manifest.status_code, 200)
+                self.assertIn("application/manifest+json", resp_manifest["Content-Type"])
+                self.assertIn("no-cache", resp_manifest["Cache-Control"])
+
+                resp_offline = self.client.get("/offline.html")
+                self.assertEqual(resp_offline.status_code, 200)
+                self.assertIn("text/html", resp_offline["Content-Type"])
 
     def test_entete_coop_popups_google_et_sante(self):
         resp = self.client.get("/api/sante/")

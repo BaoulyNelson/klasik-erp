@@ -1,68 +1,43 @@
-import React, { useEffect, useState } from 'react';
-import { CloudOff, Download, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import React, { useState } from 'react';
+import { CloudOff, Download, RefreshCw, Share, Wifi, WifiOff } from 'lucide-react';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import { Bouton } from '../interface/Bouton';
 import { Modale } from '../interface/Modale';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
 
-// Interface technique de l'événement navigateur beforeinstallprompt
-interface EvenementInstallationPwa extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+interface ProprietesBoutonInstallationPwa {
+  variante?: 'principal' | 'secondaire' | 'fantome';
+  taille?: 'sm' | 'md';
+  toujours_libelle?: boolean;
+  className?: string;
 }
 
-export const BoutonInstallationPwa: React.FC = () => {
+export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = ({
+  variante = 'secondaire',
+  taille = 'sm',
+  toujours_libelle = false,
+  className = '',
+}) => {
   utiliserTraduction();
   const { configuration_plateforme } = utiliserErp();
-  const [invite_differee, definir_invite_differee] =
-    useState<EvenementInstallationPwa | null>(null);
-  const [est_installe, definir_est_installe] = useState(false);
-  const [est_ios, definir_est_ios] = useState(false);
+  const { est_installable, est_installe, est_ios, installer } = usePWAInstall();
   const [afficher_guide_ios, definir_afficher_guide_ios] = useState(false);
-
-  useEffect(() => {
-    const mode_autonome =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    definir_est_installe(mode_autonome);
-
-    const agent_utilisateur = window.navigator.userAgent.toLowerCase();
-    definir_est_ios(/iphone|ipad|ipod/.test(agent_utilisateur));
-
-    const avant_installation = (evenement: Event) => {
-      evenement.preventDefault();
-      definir_invite_differee(evenement as EvenementInstallationPwa);
-    };
-    const apres_installation = () => {
-      definir_est_installe(true);
-      definir_invite_differee(null);
-    };
-    window.addEventListener('beforeinstallprompt', avant_installation);
-    window.addEventListener('appinstalled', apres_installation);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', avant_installation);
-      window.removeEventListener('appinstalled', apres_installation);
-    };
-  }, []);
 
   if (est_installe) return null;
 
-  if (invite_differee) {
+  if (est_installable) {
     return (
       <Bouton
-        variante="secondaire"
-        taille="sm"
-        onClick={async () => {
-          await invite_differee.prompt();
-          const { outcome } = await invite_differee.userChoice;
-          if (outcome === 'accepted') {
-            definir_est_installe(true);
-            definir_invite_differee(null);
-          }
-        }}
+        variante={variante}
+        taille={taille}
+        className={className}
+        onClick={() => void installer()}
       >
         <Download className="w-3.5 h-3.5" />
-        <span className="hidden xl:inline">{t_ui("Installer l’app")}</span>
+        <span className={toujours_libelle ? '' : 'hidden xl:inline'}>
+          {t_ui("Installer l’application")}
+        </span>
       </Bouton>
     );
   }
@@ -71,17 +46,22 @@ export const BoutonInstallationPwa: React.FC = () => {
     return (
       <>
         <Bouton
-          variante="secondaire"
-          taille="sm"
+          variante={variante}
+          taille={taille}
+          className={className}
           onClick={() => definir_afficher_guide_ios(true)}
         >
           <Download className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">{t_ui("Installer (iOS)")}</span>
+          <span className={toujours_libelle ? '' : 'hidden sm:inline'}>
+            {t_ui("Installer (iOS)")}
+          </span>
         </Bouton>
         <Modale
           ouverte={afficher_guide_ios}
           sur_fermeture={() => definir_afficher_guide_ios(false)}
-          titre={t_ui("Installer {p0} sur iPhone / iPad", { p0: configuration_plateforme.nom_plateforme })}
+          titre={t_ui("Installer {p0} sur iPhone / iPad", {
+            p0: configuration_plateforme.nom_plateforme,
+          })}
           classe_largeur_max="max-w-sm"
           pied_page={
             <Bouton variante="secondaire" onClick={() => definir_afficher_guide_ios(false)}>
@@ -91,10 +71,16 @@ export const BoutonInstallationPwa: React.FC = () => {
         >
           <ol className="space-y-2 text-sm text-slate-600 dark:text-slate-300 list-decimal pl-4">
             <li>
-              {t_ui("Appuyez sur le bouton")} <strong>{t_ui("Partager")}</strong> {t_ui("dans la barre Safari.")}
+              {t_ui("Appuyez sur le bouton")}{' '}
+              <strong className="inline-flex items-center gap-1">
+                <Share className="w-3.5 h-3.5" />
+                {t_ui("Partager")}
+              </strong>{' '}
+              {t_ui("dans la barre Safari.")}
             </li>
             <li>
-              {t_ui("Faites défiler vers le bas et choisissez")} <strong>{t_ui("Sur l’écran d’accueil")}</strong>.
+              {t_ui("Faites défiler vers le bas et choisissez")}{' '}
+              <strong>{t_ui("Sur l’écran d’accueil")}</strong>.
             </li>
           </ol>
         </Modale>
@@ -155,7 +141,10 @@ export const ControleSynchroHorsLigne: React.FC = () => {
           ) : (
             <CloudOff className="w-3.5 h-3.5" />
           )}
-          <span className="font-mono tabular-nums">{t_ui("Synchro (")}{file_hors_ligne.length})</span>
+          <span className="font-mono tabular-nums">
+            {t_ui("Synchro (")}
+            {file_hors_ligne.length})
+          </span>
         </button>
       )}
     </div>

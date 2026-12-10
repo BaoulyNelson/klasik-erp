@@ -22,6 +22,7 @@ import { Bouton } from '../interface/Bouton';
 import { ChampMotDePasse } from '../interface/ChampMotDePasse';
 import { JaugeForceMotDePasse } from '../interface/JaugeForceMotDePasse';
 import { Modale } from '../interface/Modale';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 
 const TEXTES_CONNEXION: Record<
   LangueSupportee,
@@ -158,6 +159,7 @@ export const EcranConnexion: React.FC = () => {
   } = utiliserErp();
 
   const txt = TEXTES_CONNEXION[langue_active] ?? TEXTES_CONNEXION.fr;
+  const est_en_ligne = useOnlineStatus();
 
   const [courriel_saisi, definir_courriel_saisi] = useState(
     EST_MODE_DEMO ? 'superadmin@klasik-erp.org' : ''
@@ -348,7 +350,18 @@ export const EcranConnexion: React.FC = () => {
                       </p>
                     )}
 
-                    <Bouton type="submit" variante="principal" className="w-full" disabled={chargement_connexion}>
+                    {!est_en_ligne && (
+                      <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg p-2.5">
+                        {t_ui("Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.")}
+                      </p>
+                    )}
+
+                    <Bouton
+                      type="submit"
+                      variante="principal"
+                      className="w-full"
+                      disabled={chargement_connexion || !est_en_ligne}
+                    >
                       <span>{chargement_connexion ? t_ui("Connexion...") : txt.se_connecter}</span>
                       <ArrowRight className="w-4 h-4" />
                     </Bouton>
@@ -362,7 +375,7 @@ export const EcranConnexion: React.FC = () => {
 
                   <button
                     type="button"
-                    disabled={chargement_google}
+                    disabled={chargement_google || !est_en_ligne}
                     onClick={gerer_connexion_google}
                     className="w-full min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white hover:bg-slate-50 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs"
                   >
@@ -447,7 +460,12 @@ export const EcranConnexion: React.FC = () => {
                       </p>
                     )}
 
-                    <Bouton type="submit" variante="principal" className="w-full" disabled={chargement_reinit}>
+                    <Bouton
+                      type="submit"
+                      variante="principal"
+                      className="w-full"
+                      disabled={chargement_reinit || !est_en_ligne}
+                    >
                       <span>{chargement_reinit ? t_ui("Envoi en cours...") : t_ui("Envoyer le code de vérification")}</span>
                       <ArrowRight className="w-4 h-4" />
                     </Bouton>
@@ -544,7 +562,12 @@ export const EcranConnexion: React.FC = () => {
                       </p>
                     )}
 
-                    <Bouton type="submit" variante="principal" className="w-full" disabled={chargement_reinit}>
+                    <Bouton
+                      type="submit"
+                      variante="principal"
+                      className="w-full"
+                      disabled={chargement_reinit || !est_en_ligne}
+                    >
                       <span>{chargement_reinit ? t_ui("Validation...") : t_ui("Valider le nouveau mot de passe")}</span>
                     </Bouton>
                   </form>

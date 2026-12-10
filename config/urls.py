@@ -4,7 +4,7 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib import admin
 from django.http import Http404, HttpResponse, HttpResponseRedirect
-from django.urls import include, path
+from django.urls import include, path, re_path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
@@ -35,6 +35,37 @@ def redirection_accueil_frontend(request):
     return HttpResponseRedirect(cible)
 
 
+TYPES_MIME_PWA = {
+    ".js": "application/javascript; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+}
+
+FICHIERS_PWA_SANS_CACHE = {"sw.js", "registerSW.js", "manifest.webmanifest"}
+
+
+def servir_fichier_racine_pwa(_request, nom_fichier: str):
+    if not settings.SERVE_FRONTEND:
+        raise Http404
+
+    nom_propre = Path(nom_fichier).name
+    cibles = [settings.BASE_DIR / "dist" / nom_propre, settings.BASE_DIR / "public" / nom_propre]
+    fichier = next((p for p in cibles if p.is_file()), None)
+    if fichier is None:
+        raise Http404("Fichier PWA introuvable.")
+
+    type_mime = TYPES_MIME_PWA.get(fichier.suffix.lower(), "application/octet-stream")
+    reponse = HttpResponse(fichier.read_bytes(), content_type=type_mime)
+    if nom_propre in FICHIERS_PWA_SANS_CACHE:
+        reponse["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    elif nom_propre.startswith("workbox-"):
+        reponse["Cache-Control"] = "public, max-age=31536000, immutable"
+    return reponse
+
+
 def servir_frontend_vue(_request, chemin=""):
     if not settings.SERVE_FRONTEND:
         raise Http404
@@ -50,7 +81,9 @@ def servir_frontend_vue(_request, chemin=""):
     index = settings.BASE_DIR / "dist" / "index.html"
     if not index.is_file():
         raise Http404("Le build frontend dist/index.html est introuvable.")
-    return HttpResponse(index.read_bytes(), content_type="text/html; charset=utf-8")
+    reponse = HttpResponse(index.read_bytes(), content_type="text/html; charset=utf-8")
+    reponse["Cache-Control"] = "no-cache"
+    return reponse
 
 
 def deconnexion_admin_synchronisee_vue(request):
@@ -79,5 +112,10 @@ urlpatterns = [
         name="swagger-ui",
     ),
     path("api/", include("api.urls")),
+    re_path(
+        r"^(?P<nom_fichier>(?:sw\.js|registerSW\.js|manifest\.webmanifest|workbox-[A-Za-z0-9_-]+\.js|offline\.html|favicon\.ico|icon\.svg|apple-touch-icon\.png|pwa-192x192\.png|pwa-512x512\.png|pwa-maskable-512x512\.png|screenshot-wide\.png|screenshot-narrow\.png))$",
+        servir_fichier_racine_pwa,
+        name="pwa-root-file",
+    ),
     path("<path:chemin>", servir_frontend_vue, name="frontend-spa"),
 ]

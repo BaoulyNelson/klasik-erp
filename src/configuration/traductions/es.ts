@@ -3501,6 +3501,19 @@ export const TRADUCTIONS_ES: Record<string, string> = {
   "Rédaction de la réponse...": "Redactando respuesta...",
   "Suggestions pour {p0}": "Sugerencias para {p0}",
   "Synthèse rapide de {p0} pour mon rôle ({p1})": "Resumen rápido de {p0} para mi rol ({p1})",
-  "Voir les tarifs": "Ver precios"
+  "Voir les tarifs": "Ver precios",
+  "Accès rapide sur Android et ordinateur, avec mode hors ligne.": "Acceso rápido en Android y computadora, con modo sin conexión.",
+  "Action impossible hors ligne": "Acción no disponible sin conexión",
+  "Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.": "Acción no disponible sin conexión. Restablezca su conexión a internet e intente de nuevo.",
+  "Application installable (PWA)": "Aplicación instalable (PWA)",
+  "Application prête pour une utilisation hors ligne": "Aplicación lista para uso sin conexión",
+  "Appuyez sur Partager puis « Sur l’écran d’accueil ».": "Toque Compartir y luego «Añadir a la pantalla de inicio».",
+  "Connexion rétablie": "Conexión restablecida",
+  "Installer {p0}": "Instalar {p0}",
+  "Installer l’application": "Instalar la aplicación",
+  "Plus tard": "Más tarde",
+  "Une nouvelle version est disponible": "Hay una nueva versión disponible",
+  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "Estás sin conexión. Algunas funciones no están disponibles"
 };
+
 

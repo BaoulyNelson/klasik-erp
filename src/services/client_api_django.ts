@@ -142,14 +142,68 @@ export function extraire_message_erreur_drf(donnees: unknown, statut: number): s
   return `Erreur serveur (${statut}).`;
 }
 
+const DELAI_REQUETE_MS = 20000;
+
+async function fetch_avec_delai(
+  url: string,
+  init: RequestInit,
+  delai_ms = DELAI_REQUETE_MS
+): Promise<Response> {
+  const controleur = new AbortController();
+  const minuteur =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => controleur.abort(), delai_ms)
+      : setTimeout(() => controleur.abort(), delai_ms);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controleur.signal,
+    });
+  } catch (erreur) {
+    if (erreur instanceof DOMException && erreur.name === 'AbortError') {
+      throw new ErreurApiDjango(
+        'Délai d’attente dépassé lors de la connexion au serveur.',
+        0
+      );
+    }
+    const hors_ligne = typeof navigator !== 'undefined' && navigator.onLine === false;
+    throw new ErreurApiDjango(
+      hors_ligne
+        ? 'Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.'
+        : 'Impossible de joindre le serveur. Vérifiez votre connexion internet.',
+      0
+    );
+  } finally {
+    clearTimeout(minuteur);
+  }
+}
+
+export async function garantir_csrf_api(): Promise<void> {
+  if (!est_mode_backend_actif()) return;
+  try {
+    await fetch_avec_delai(
+      construire_url_api('/api/csrf/'),
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      },
+      10000
+    );
+  } catch {
+    // Non bloquant si l'utilisateur démarre hors-ligne
+  }
+}
+
 async function rafraichir_jeton_api(): Promise<boolean> {
   if (!est_mode_backend_actif()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   if (promesse_rafraichissement) return promesse_rafraichissement;
 
   promesse_rafraichissement = (async () => {
     try {
       const csrf = lire_cookie('csrftoken');
-      const reponse = await fetch(construire_url_api('/api/auth/refresh/'), {
+      const reponse = await fetch_avec_delai(construire_url_api('/api/auth/refresh/'), {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -184,6 +238,7 @@ export interface OptionsRequeteApi {
   id_etablissement?: string;
   sans_reessai_auth?: boolean;
   keepalive?: boolean;
+  delai_ms?: number;
 }
 
 export async function requete_api<T>(
@@ -195,6 +250,18 @@ export async function requete_api<T>(
   }
 
   const methode = options.methode ?? 'GET';
+  if (
+    methode !== 'GET' &&
+    !options.keepalive &&
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false
+  ) {
+    throw new ErreurApiDjango(
+      'Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.',
+      0
+    );
+  }
+
   const entetes: Record<string, string> = {
     Accept: 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -214,13 +281,17 @@ export async function requete_api<T>(
   }
 
   const executer = () =>
-    fetch(construire_url_api(chemin), {
-      method: methode,
-      credentials: 'include',
-      keepalive: options.keepalive,
-      headers: entetes,
-      body: options.corps !== undefined ? JSON.stringify(options.corps) : undefined,
-    });
+    fetch_avec_delai(
+      construire_url_api(chemin),
+      {
+        method: methode,
+        credentials: 'include',
+        keepalive: options.keepalive,
+        headers: entetes,
+        body: options.corps !== undefined ? JSON.stringify(options.corps) : undefined,
+      },
+      options.delai_ms ?? DELAI_REQUETE_MS
+    );
 
   let reponse = await executer();
 
@@ -247,6 +318,13 @@ export async function requete_api<T>(
   }
 
   if (!reponse.ok) {
+    if (reponse.status === 401 && !chemin.includes('/auth/token') && !chemin.includes('/auth/me')) {
+      throw new ErreurApiDjango(
+        'Votre session a expiré. Veuillez vous reconnecter.',
+        401,
+        donnees
+      );
+    }
     throw new ErreurApiDjango(extraire_message_erreur_drf(donnees, reponse.status), reponse.status, donnees);
   }
 
@@ -407,6 +485,12 @@ export async function televerser_fichier_api(
   if (!est_mode_backend_actif()) {
     throw new ErreurApiDjango('Backend API non configuré.', 0);
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new ErreurApiDjango(
+      'Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.',
+      0
+    );
+  }
   const formulaire = new FormData();
   formulaire.append('fichier', fichier);
 
@@ -419,14 +503,15 @@ export async function televerser_fichier_api(
     const csrf = lire_cookie('csrftoken');
     if (csrf) entetes['X-CSRFToken'] = csrf;
 
-    return fetch(
+    return fetch_avec_delai(
       construire_url_api(`/api/etablissements/${encodeURIComponent(id_etablissement)}/fichiers/`),
       {
         method: 'POST',
         credentials: 'include',
         headers: entetes,
         body: formulaire,
-      }
+      },
+      60000
     );
   };
 
@@ -461,11 +546,15 @@ export async function telecharger_blob_fichier_api(
   const executer = () => {
     const entetes: Record<string, string> = {};
     if (jeton_acces_memoire) entetes.Authorization = `Bearer ${jeton_acces_memoire}`;
-    return fetch(url, {
-      method: 'GET',
-      credentials: 'include',
-      headers: entetes,
-    });
+    return fetch_avec_delai(
+      url,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: entetes,
+      },
+      45000
+    );
   };
 
   let reponse = await executer();

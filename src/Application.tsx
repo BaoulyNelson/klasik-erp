@@ -15,6 +15,9 @@ import { NavigationMobileBasse } from './composants/mise_en_page/NavigationMobil
 import { PaletteCommandes } from './composants/mise_en_page/PaletteCommandes';
 import { ModaleDon } from './composants/paiements/ModaleDon';
 import { AssistantEtablissement } from './composants/assistant/AssistantEtablissement';
+import { InstallPrompt } from './composants/pwa/InstallPrompt';
+import { OfflineBanner } from './composants/pwa/OfflineBanner';
+import { UpdateNotification } from './composants/pwa/UpdateNotification';
 import { resoudre_statut_abonnement_saas } from './configuration/forfaits_saas';
 import { DICTIONNAIRE_I18N, t_ui, utiliserTraduction } from './configuration/internationalisation';
 import { obtenir_libelle_role_etablissement, PERMISSIONS_PAR_ROUTE } from './configuration/roles_permissions';
@@ -461,6 +464,7 @@ const RouteurPrincipal: React.FC = () => {
 
   return (
     <>
+      <OfflineBanner />
       {chargement_session_backend ? (
         <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300">
           <Loader2 className="w-6 h-6 animate-spin text-indigo-600 dark:text-indigo-400" />
@@ -476,6 +480,8 @@ const RouteurPrincipal: React.FC = () => {
       <EcranConnexion />
       {jeton_invitation_actif && <EcranActivationInvitation />}
       <ModaleChangementMotDePasseForce />
+      <UpdateNotification />
+      <InstallPrompt />
       <ConteneurNotificationsToast />
     </>
   );

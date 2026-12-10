@@ -3501,6 +3501,18 @@ export const TRADUCTIONS_HT: Record<string, string> = {
   "Rédaction de la réponse...": "Ap ekri repons lan...",
   "Suggestions pour {p0}": "Sijesyon pou {p0}",
   "Synthèse rapide de {p0} pour mon rôle ({p1})": "Rezime rapid sou {p0} pou wòl mwen ({p1})",
-  "Voir les tarifs": "Wè tarif yo"
+  "Voir les tarifs": "Wè tarif yo",
+  "Accès rapide sur Android et ordinateur, avec mode hors ligne.": "Aksè rapid sou Android ak òdinatè, ak mòd san entènèt.",
+  "Action impossible hors ligne": "Aksyon sa a pa posib san entènèt",
+  "Action impossible hors ligne. Rétablissez la connexion internet puis réessayez.": "Aksyon sa a pa posib san entènèt. Rekonekte entènèt la epi eseye ankò.",
+  "Application installable (PWA)": "Aplikasyon enstalab (PWA)",
+  "Application prête pour une utilisation hors ligne": "Aplikasyon an pare pou fonksyone san entènèt",
+  "Appuyez sur Partager puis « Sur l’écran d’accueil ».": "Peze Pataje epi chwazi « Sou ekran dakèy la ».",
+  "Connexion rétablie": "Koneksyon an retabli",
+  "Installer {p0}": "Enstale {p0}",
+  "Installer l’application": "Enstale aplikasyon an",
+  "Plus tard": "Pita",
+  "Une nouvelle version est disponible": "Gen yon nouvo vèsyon ki disponib",
+  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "Ou pa konekte sou entènèt. Gen kèk fonksyonalite ki pa disponib"
 };
 

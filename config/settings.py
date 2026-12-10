@@ -73,9 +73,9 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
-    "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -196,6 +196,13 @@ USE_TZ = True
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "public", BASE_DIR / "static"]
+def whitenoise_headers_pwa(headers, path, _url):
+    nom = Path(path).name
+    if nom in {"sw.js", "registerSW.js", "manifest.webmanifest"}:
+        headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+
+
+WHITENOISE_ADD_HEADERS_FUNCTION = whitenoise_headers_pwa
 if SERVE_FRONTEND:
     frontend_dist_dir = BASE_DIR / "dist"
     if not frontend_dist_dir.is_dir():
@@ -237,11 +244,15 @@ CSRF_TRUSTED_ORIGINS = _env_list(
 )
 SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin-allow-popups"
 
-# Durcissement HTTPS / Proxy inverse
+# Durcissement HTTPS / Proxy inverse & compatibilité PWA standalone
 SECURE_COOKIES = _env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
+SESSION_COOKIE_AGE = int(os.getenv("DJANGO_SESSION_COOKIE_AGE", str(30 * 86400)) or 30 * 86400)
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = SECURE_COOKIES
+SESSION_COOKIE_SAMESITE = os.getenv("DJANGO_SESSION_COOKIE_SAMESITE", "Lax")
 CSRF_COOKIE_SECURE = SECURE_COOKIES
+CSRF_COOKIE_SAMESITE = os.getenv("DJANGO_CSRF_COOKIE_SAMESITE", "Lax")
+JWT_COOKIE_SAMESITE = os.getenv("DJANGO_JWT_COOKIE_SAMESITE", "Lax")
 SECURE_CONTENT_TYPE_NOSNIFF = True
 USE_X_FORWARDED_HOST = _env_bool("DJANGO_USE_X_FORWARDED_HOST", not DEBUG)
 if _env_bool("DJANGO_SECURE_PROXY_SSL_HEADER", not DEBUG):

@@ -108,7 +108,7 @@ def _masquer_identifiant(valeur: str) -> str:
 
 def _attacher_cookies_jwt(reponse: Response, refresh: RefreshToken) -> None:
     secure = settings.SECURE_COOKIES
-    samesite = "None" if secure else "Lax"
+    samesite = getattr(settings, "JWT_COOKIE_SAMESITE", "Lax")
     reponse.set_cookie(
         key=settings.JWT_COOKIE_ACCESS,
         value=str(refresh.access_token),
@@ -140,7 +140,7 @@ def revoquer_jeton_rafraichissement(request) -> None:
 
 def supprimer_cookies_jwt(reponse) -> None:
     secure = settings.SECURE_COOKIES
-    samesite = "None" if secure else "Lax"
+    samesite = getattr(settings, "JWT_COOKIE_SAMESITE", "Lax")
     for cle_cookie in (settings.JWT_COOKIE_ACCESS, settings.JWT_COOKIE_REFRESH):
         reponse.set_cookie(
             key=cle_cookie,
@@ -311,7 +311,7 @@ def ouvrir_session_admin_vue(request):
         value=code_langue,
         httponly=False,
         secure=settings.SECURE_COOKIES,
-        samesite="None" if settings.SECURE_COOKIES else "Lax",
+        samesite=getattr(settings, "JWT_COOKIE_SAMESITE", "Lax"),
         max_age=365 * 86400,
     )
     return reponse
