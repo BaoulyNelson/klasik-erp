@@ -43,7 +43,10 @@ import {
   VisiteInfirmerie,
 } from '../modeles/erp';
 
-const URL_BASE_API_RAW = (import.meta.env.VITE_API_URL as string | undefined)?.trim() ?? '';
+const URL_BASE_API_CONFIGUREE = (import.meta.env.VITE_API_URL as string | undefined)?.trim() ?? '';
+const URL_BASE_API_RAW =
+  URL_BASE_API_CONFIGUREE ||
+  (import.meta.env.PROD && import.meta.env.VITE_MODE_DEMO !== 'true' ? '/api' : '');
 const URL_BASE_API = URL_BASE_API_RAW.replace(/\/+$/, '');
 
 export function est_mode_backend_actif(): boolean {
