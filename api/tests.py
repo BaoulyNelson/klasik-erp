@@ -253,6 +253,21 @@ class TestsDiagnosticAssistantApi(SimpleTestCase):
         self.assertNotIn("API key not valid", response.data["detail"])
 
 
+class TestsConfigurationGoogleAuth(SimpleTestCase):
+    @override_settings(DJANGO_GOOGLE_CLIENT_ID="client-public-id")
+    def test_configuration_google_expose_le_client_id_public(self):
+        response = APIClient().get("/api/auth/google/config/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"client_id": "client-public-id"})
+
+    @override_settings(DJANGO_GOOGLE_CLIENT_ID="")
+    def test_configuration_google_signale_un_client_id_manquant(self):
+        response = APIClient().get("/api/auth/google/config/")
+
+        self.assertEqual(response.status_code, 503)
+
+
 class TestsSecuriteEtIsolationApi(TestCase):
     def setUp(self):
         cache.clear()
@@ -1549,5 +1564,27 @@ class TestsSecuriteEtIsolationApi(TestCase):
                 format="json",
             )
             self.assertEqual(resp_sans_cle.status_code, 503)
+
+    @override_settings(DJANGO_GOOGLE_CLIENT_ID="client-public-id")
+    @patch("comptes.views.google_id_token.verify_oauth2_token")
+    def test_connexion_google_verifie_le_jeton_id_et_cree_la_session(
+        self, verifier_jeton
+    ):
+        verifier_jeton.return_value = {
+            "email": self.super_admin.courriel,
+            "email_verified": True,
+            "name": self.super_admin.nom_complet,
+        }
+
+        response = self.client.post(
+            "/api/auth/google/",
+            {"id_token": "credential-gis"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["utilisateur"]["id"], self.super_admin.id)
+        self.assertIn("access", response.data)
+        verifier_jeton.assert_called_once()
 
 

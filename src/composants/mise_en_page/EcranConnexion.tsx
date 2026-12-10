@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -23,6 +23,8 @@ import { ChampMotDePasse } from '../interface/ChampMotDePasse';
 import { JaugeForceMotDePasse } from '../interface/JaugeForceMotDePasse';
 import { Modale } from '../interface/Modale';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { est_mode_backend_actif, obtenir_client_id_google_api } from '../../services/client_api_django';
+import { afficher_bouton_google } from '../../services/service_google_identity';
 
 const TEXTES_CONNEXION: Record<
   LangueSupportee,
@@ -160,6 +162,9 @@ export const EcranConnexion: React.FC = () => {
 
   const txt = TEXTES_CONNEXION[langue_active] ?? TEXTES_CONNEXION.fr;
   const est_en_ligne = useOnlineStatus();
+  const connexion_google_active = est_mode_backend_actif();
+  const bouton_google_ref = useRef<HTMLDivElement | null>(null);
+  const traiter_credential_google_ref = useRef<(credential: string) => void>(() => undefined);
 
   const [courriel_saisi, definir_courriel_saisi] = useState(
     EST_MODE_DEMO ? 'superadmin@klasik-erp.org' : ''
@@ -208,18 +213,60 @@ export const EcranConnexion: React.FC = () => {
     }
   };
 
-  const gerer_connexion_google = async () => {
+  const gerer_connexion_google = useCallback(async (credential: string) => {
     definir_message_erreur(null);
     definir_chargement_google(true);
     try {
-      const resultat = await connecter_avec_google();
+      const resultat = await connecter_avec_google(credential);
       if (!resultat.ok) {
         definir_message_erreur(resultat.erreur ?? 'Connexion Google impossible.');
       }
     } finally {
       definir_chargement_google(false);
     }
-  };
+  }, [connecter_avec_google]);
+
+  useEffect(() => {
+    traiter_credential_google_ref.current = (credential) => {
+      void gerer_connexion_google(credential);
+    };
+  }, [gerer_connexion_google]);
+
+  useEffect(() => {
+    const conteneur = bouton_google_ref.current;
+    if (!connexion_google_active || !ecran_connexion_ouvert || !conteneur) return;
+
+    let annuler = false;
+    let nettoyer_bouton: (() => void) | undefined;
+
+    const initialiser_bouton_google = async () => {
+      try {
+        const client_id = await obtenir_client_id_google_api();
+        if (annuler) return;
+        nettoyer_bouton = await afficher_bouton_google(
+          conteneur,
+          client_id,
+          (credential) => traiter_credential_google_ref.current(credential),
+          langue_active
+        );
+        if (annuler) nettoyer_bouton();
+      } catch (erreur: unknown) {
+        if (!annuler) {
+          definir_message_erreur(
+            erreur instanceof Error
+              ? erreur.message
+              : t_ui("Impossible de charger le service de connexion Google.")
+          );
+        }
+      }
+    };
+
+    void initialiser_bouton_google();
+    return () => {
+      annuler = true;
+      nettoyer_bouton?.();
+    };
+  }, [connexion_google_active, ecran_connexion_ouvert, langue_active]);
 
   const gerer_demande_reinitialisation = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
@@ -367,40 +414,29 @@ export const EcranConnexion: React.FC = () => {
                     </Bouton>
                   </form>
 
-                  <div className="my-4 flex items-center gap-3 text-[11px] text-slate-400">
-                    <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                    <span>{txt.ou}</span>
-                    <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                  </div>
+                  {connexion_google_active && (
+                    <>
+                      <div className="my-4 flex items-center gap-3 text-[11px] text-slate-400">
+                        <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                        <span>{txt.ou}</span>
+                        <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                      </div>
 
-                  <button
-                    type="button"
-                    disabled={chargement_google || !est_en_ligne}
-                    onClick={gerer_connexion_google}
-                    className="w-full min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white hover:bg-slate-50 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs"
-                  >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                      <div
+                        ref={bouton_google_ref}
+                        aria-label={txt.google_continuer}
+                        aria-busy={chargement_google}
+                        className={`flex min-h-[40px] justify-center transition-opacity ${
+                          chargement_google || !est_en_ligne ? 'pointer-events-none opacity-60' : ''
+                        }`}
                       />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                    </svg>
-                    <span>
-                      {chargement_google ? txt.google_chargement : txt.google_continuer}
-                    </span>
-                  </button>
+                      {chargement_google && (
+                        <p role="status" className="mt-2 text-center text-xs text-slate-500">
+                          {txt.google_chargement}
+                        </p>
+                      )}
+                    </>
+                  )}
 
                   {EST_MODE_DEMO && (
                     <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1">

@@ -407,6 +407,16 @@ export async function connexion_google_api(id_token: string): Promise<ReponseSes
   };
 }
 
+export async function obtenir_client_id_google_api(): Promise<string> {
+  const res = await requete_api<{ client_id?: unknown }>('/api/auth/google/config/', {
+    sans_reessai_auth: true,
+  });
+  if (typeof res.client_id !== 'string' || !res.client_id.trim()) {
+    throw new ErreurApiDjango('Configuration du client Google invalide.', 500, res);
+  }
+  return res.client_id.trim();
+}
+
 export async function charger_profil_api(): Promise<ReponseSessionApi> {
   const res = await requete_api<ReponseSessionApi>('/api/auth/me/');
   return {

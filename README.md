@@ -6,7 +6,7 @@ Architecture Django / Django REST Framework alignée sur les modèles TypeScript
 
 - `config/` : Paramètres Django, JWT (`SimpleJWT`), CORS/CSRF, COOP (`same-origin-allow-popups` pour les popups Google), routage principal.
 - `api/` : Socle multi-tenant (`TenantScopedViewSetMixin`), permissions RBAC (`PermissionTenantRBAC`), validateurs ISO (`pycountry`, `phonenumbers`, `zoneinfo`) et tests.
-- `comptes/` : Modèle utilisateur personnalisé (`courriel` unique), affiliations par établissement, connexion JWT / Google OAuth.
+- `comptes/` : Modèle utilisateur personnalisé (`courriel` unique), affiliations par établissement, connexion JWT et Google Identity Services (jeton vérifié par Django).
 - `etablissements/` : Configuration plateforme marque blanche, établissements multi-pays (`PRO` / `SCOLAIRE` / `UNIVERSITE`), création atomique.
 - `scolarite/` : Unités académiques, apprenants, tuteurs, échéanciers, inscriptions (modification/annulation/archivage), enseignants, stages, soutenances, badges.
 - `pedagogie/` : Éléments pédagogiques, évaluations/notes verrouillables, présences, emplois du temps, cahier de textes, calendrier académique.
@@ -75,6 +75,8 @@ npm run dev
 ```
 
 Pour servir le frontend et l’API Django sur le même domaine en production, activez `DJANGO_SERVE_FRONTEND=true` et construisez les assets avec `VITE_API_URL=/api npm run build` avant `python manage.py collectstatic --noinput`. Django sert les routes React, WhiteNoise sert les fichiers compilés depuis `dist`, et les routes `/api/` et `/admin/` restent gérées par Django.
+
+La connexion Google utilise Google Identity Services, sans Firebase Auth. Configurez `DJANGO_GOOGLE_CLIENT_ID` avec l’identifiant OAuth de type **Application Web** dans l’environnement privé de Django, puis ajoutez l’origine exacte de l’application (par exemple `https://erp.clairlivre.com`) aux **Origines JavaScript autorisées** de ce client dans Google Cloud Console. Le frontend récupère cet identifiant public via `/api/auth/google/config/`; Django vérifie ensuite le jeton Google avant d’émettre ses propres cookies JWT.
 
 L’administration du backend utilise le nom et l’icône Klasik ERP (`public/icon.svg`) dans son en-tête et l’onglet du navigateur.
 

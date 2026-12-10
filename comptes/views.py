@@ -609,6 +609,17 @@ def confirmer_reinitialisation_vue(request):
 
 
 
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def configuration_google_vue(_request):
+    if not settings.DJANGO_GOOGLE_CLIENT_ID:
+        return Response(
+            {"detail": "Authentification Google non configurée sur le serveur (DJANGO_GOOGLE_CLIENT_ID manquant)."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    return Response({"client_id": settings.DJANGO_GOOGLE_CLIENT_ID})
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 @throttle_classes([ThrottleConnexion])

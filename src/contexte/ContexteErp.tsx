@@ -45,7 +45,6 @@ import {
   construire_echeancier_defaut,
   recalculer_repartition_echeancier,
 } from '../utilitaires/echeancier';
-import { connecter_avec_popup_google, deconnecter_firebase } from '../services/service_firebase';
 import {
   activer_invitation_api,
   changer_mot_de_passe_api,
@@ -829,7 +828,9 @@ interface ValeurContexteErp {
   ) => Promise<boolean>;
   supprimer_etablissement: (id_etablissement: string) => boolean;
   connecter_utilisateur: (id_utilisateur: string, id_etablissement_prefere?: string) => void;
-  connecter_avec_google: () => Promise<{ ok: boolean; besoin_etablissement?: boolean; erreur?: string }>;
+  connecter_avec_google: (
+    id_token_google: string
+  ) => Promise<{ ok: boolean; besoin_etablissement?: boolean; erreur?: string }>;
   authentifier_par_identifiants: (
     identifiant: string,
     mot_de_passe: string
@@ -3328,179 +3329,79 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [est_authentifie, utilisateur_actif.est_super_admin_plateforme, _etablir_session_utilisateur, ajouter_toast]
   );
 
-  const connecter_avec_google = useCallback(async (): Promise<{
+  const connecter_avec_google = useCallback(async (id_token_google: string): Promise<{
     ok: boolean;
     besoin_etablissement?: boolean;
     erreur?: string;
   }> => {
-    try {
-      const utilisateur_google = await connecter_avec_popup_google();
-
-      if (EST_MODE_BACKEND) {
-        if (!utilisateur_google.id_token_google) {
-          return {
-            ok: false,
-            erreur: t_ui("Jeton Google introuvable après validation."),
-          };
-        }
-        const session_api = await connexion_google_api(utilisateur_google.id_token_google);
-        const utilisateur = session_api.utilisateur;
-        const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
-
-        definir_etat((precedent) => ({
-          ...precedent,
-          utilisateurs: [utilisateur],
-          etablissements: etabs,
-        }));
-        definir_id_utilisateur_actif(utilisateur.id);
-        definir_surcharge_role(null);
-        definir_id_apprenant_selectionne(null);
-        definir_ecran_connexion_ouvert(false);
-        definir_est_authentifie(true);
-
-        if (session_api.besoin_etablissement) {
-          definir_id_etablissement_actif('__aucun__');
-          definir_mode_affichage('accueil');
-          definir_modale_nouvel_etablissement_ouverte(true);
-          ajouter_toast({
-            titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur.courriel }),
-            description:
-              t_ui("Aucun établissement rattaché pour le moment : créez votre propre école isolée."),
-            variante: 'info',
-          });
-          return { ok: true, besoin_etablissement: true };
-        }
-
-        const etab_cible =
-          etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ?? etabs[0];
-        if (etab_cible) {
-          definir_id_etablissement_actif(etab_cible.id);
-          definir_devise_active(etab_cible.devise_defaut);
-        } else if (utilisateur.est_super_admin_plateforme) {
-          definir_id_etablissement_actif('__aucun__');
-        }
-        definir_mode_affichage('espace_travail');
-        const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
-          ? 'SUPER_ADMIN'
-          : utilisateur.affiliations[0]?.id_role ?? 'AUDITEUR';
-        if (utilisateur.est_super_admin_plateforme) {
-          definir_route_active_interne('plateforme');
-        } else if (id_role === 'PARENT') {
-          definir_route_active_interne('portail_parent');
-        } else if (id_role === 'APPRENANT') {
-          definir_route_active_interne('portail_apprenant');
-        } else if (id_role === 'ENSEIGNANT') {
-          definir_route_active_interne('portail_enseignant');
-        } else {
-          definir_route_active_interne('tableau_de_bord');
-        }
-        ajouter_toast({
-          titre: t_ui('Connecté : {p0}', { p0: utilisateur.nom_complet }),
-          description: t_ui('Rôle actif : {p0}', {
-            p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle,
-          }),
-          variante: 'success',
-        });
-        return { ok: true };
-      }
-
-      const courriel_normalise = utilisateur_google.courriel.trim().toLowerCase();
-      const existant = etat.utilisateurs.find(
-        (u) => u.courriel.trim().toLowerCase() === courriel_normalise
-      );
-
-      if (existant) {
-        if (existant.est_actif === false) {
-          await deconnecter_firebase();
-          return {
-            ok: false,
-            erreur:
-              t_ui("Ce compte utilisateur est actuellement suspendu par un administrateur. Contactez la direction."),
-          };
-        }
-
-        if (utilisateur_google.url_photo && !existant.url_avatar) {
-          definir_etat((precedent) => ({
-            ...precedent,
-            utilisateurs: precedent.utilisateurs.map((u) =>
-              u.id === existant.id ? { ...u, url_avatar: utilisateur_google.url_photo } : u
-            ),
-          }));
-        }
-
-        if (!existant.est_super_admin_plateforme && existant.affiliations.length === 0) {
-          definir_id_utilisateur_actif(existant.id);
-          definir_surcharge_role(null);
-          definir_id_apprenant_selectionne(null);
-          definir_ecran_connexion_ouvert(false);
-          definir_est_authentifie(true);
-          definir_mode_affichage('accueil');
-          definir_modale_nouvel_etablissement_ouverte(true);
-          ajouter_toast({
-            titre: t_ui("Bienvenue {p0}", { p0: existant.nom_complet }),
-            description:
-              t_ui("Compte Google vérifié. Créez votre établissement pour ouvrir votre espace isolé."),
-            variante: 'info',
-          });
-          return { ok: true, besoin_etablissement: true };
-        }
-
-        _etablir_session_utilisateur(existant.id);
-        return { ok: true };
-      }
-
-      const initiales =
-        utilisateur_google.nom_affiche
-          .split(/\s+/)
-          .filter(Boolean)
-          .slice(0, 2)
-          .map((m) => m[0]?.toUpperCase() ?? '')
-          .join('') || 'UG';
-
-      const nouvel_utilisateur: CompteUtilisateur = {
-        id: `usr-google-${utilisateur_google.uid.slice(0, 12)}`,
-        nom_complet: utilisateur_google.nom_affiche,
-        courriel: utilisateur_google.courriel,
-        telephone: '',
-        mot_de_passe_demo: '',
-        initiales_avatar: initiales,
-        url_avatar: utilisateur_google.url_photo,
-        est_actif: true,
-        mot_de_passe_mis_a_jour_le: new Date().toISOString(),
-        affiliations: [],
+    if (!EST_MODE_BACKEND) {
+      return {
+        ok: false,
+        erreur: t_ui("La connexion Google nécessite le serveur d’authentification."),
       };
+    }
+
+    try {
+      const session_api = await connexion_google_api(id_token_google);
+      const utilisateur = session_api.utilisateur;
+      const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
 
       definir_etat((precedent) => ({
         ...precedent,
-        utilisateurs: [...precedent.utilisateurs, nouvel_utilisateur],
+        utilisateurs: [utilisateur],
+        etablissements: etabs,
       }));
-      definir_id_utilisateur_actif(nouvel_utilisateur.id);
+      definir_id_utilisateur_actif(utilisateur.id);
       definir_surcharge_role(null);
       definir_id_apprenant_selectionne(null);
       definir_ecran_connexion_ouvert(false);
       definir_est_authentifie(true);
-      definir_mode_affichage('accueil');
-      definir_modale_nouvel_etablissement_ouverte(true);
 
+      if (session_api.besoin_etablissement) {
+        definir_id_etablissement_actif('__aucun__');
+        definir_mode_affichage('accueil');
+        definir_modale_nouvel_etablissement_ouverte(true);
+        ajouter_toast({
+          titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur.courriel }),
+          description:
+            t_ui("Aucun établissement rattaché pour le moment : créez votre propre école isolée."),
+          variante: 'info',
+        });
+        return { ok: true, besoin_etablissement: true };
+      }
+
+      const etab_cible =
+        etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ?? etabs[0];
+      if (etab_cible) {
+        definir_id_etablissement_actif(etab_cible.id);
+        definir_devise_active(etab_cible.devise_defaut);
+      } else if (utilisateur.est_super_admin_plateforme) {
+        definir_id_etablissement_actif('__aucun__');
+      }
+      definir_mode_affichage('espace_travail');
+      const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
+        ? 'SUPER_ADMIN'
+        : utilisateur.affiliations[0]?.id_role ?? 'AUDITEUR';
+      if (utilisateur.est_super_admin_plateforme) {
+        definir_route_active_interne('plateforme');
+      } else if (id_role === 'PARENT') {
+        definir_route_active_interne('portail_parent');
+      } else if (id_role === 'APPRENANT') {
+        definir_route_active_interne('portail_apprenant');
+      } else if (id_role === 'ENSEIGNANT') {
+        definir_route_active_interne('portail_enseignant');
+      } else {
+        definir_route_active_interne('tableau_de_bord');
+      }
       ajouter_toast({
-        titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur_google.courriel }),
-        description:
-          t_ui("Aucun établissement rattaché pour le moment : créez votre propre école isolée."),
-        variante: 'info',
+        titre: t_ui('Connecté : {p0}', { p0: utilisateur.nom_complet }),
+        description: t_ui('Rôle actif : {p0}', {
+          p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle,
+        }),
+        variante: 'success',
       });
-      return { ok: true, besoin_etablissement: true };
+      return { ok: true };
     } catch (erreur: unknown) {
-      const code = (erreur as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return { ok: false, erreur: t_ui("Fenêtre de connexion Google fermée avant validation.") };
-      }
-      if (code === 'auth/popup-blocked') {
-        return {
-          ok: false,
-          erreur:
-            t_ui("La fenêtre contextuelle Google a été bloquée par le navigateur. Autorisez les popups pour ce site."),
-        };
-      }
       return {
         ok: false,
         erreur:
@@ -3509,7 +3410,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             : t_ui("Impossible de finaliser la connexion avec Google."),
       };
     }
-  }, [etat.utilisateurs, _etablir_session_utilisateur, definir_modale_nouvel_etablissement_ouverte, ajouter_toast]);
+  }, [definir_modale_nouvel_etablissement_ouverte, ajouter_toast]);
 
   const trouver_utilisateur_par_identifiant = useCallback(
     (identifiant: string): CompteUtilisateur | undefined => {
@@ -3906,7 +3807,6 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const deconnecter = useCallback(() => {
-    void deconnecter_firebase();
     if (EST_MODE_BACKEND) {
       void deconnexion_api();
       definir_etat((precedent) => ({
