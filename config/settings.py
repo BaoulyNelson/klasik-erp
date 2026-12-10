@@ -1,5 +1,4 @@
 """Configuration principale Django / DRF de Klasik ERP."""
-import mimetypes
 import os
 from collections.abc import Mapping
 from datetime import timedelta
@@ -10,8 +9,6 @@ from urllib.parse import unquote, urlparse
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
-
-mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -206,6 +203,7 @@ def whitenoise_headers_pwa(headers, path, _url):
 
 
 WHITENOISE_ADD_HEADERS_FUNCTION = whitenoise_headers_pwa
+WHITENOISE_MIMETYPES = {".webmanifest": "application/manifest+json"}
 if SERVE_FRONTEND:
     frontend_dist_dir = BASE_DIR / "dist"
     if not frontend_dist_dir.is_dir():
