@@ -31,9 +31,10 @@ def _env_list(nom: str, defaut: list[str]) -> list[str]:
 DEBUG = _env_bool("DJANGO_DEBUG", True)
 SERVE_FRONTEND = _env_bool("DJANGO_SERVE_FRONTEND", False)
 FRONTEND_URL = (
-    os.getenv("FRONTEND_URL", "http://127.0.0.1:3000").strip().rstrip("/")
+    os.getenv("FRONTEND_URL", "").strip()
+    or os.getenv("APP_URL", "").strip()
     or "http://127.0.0.1:3000"
-)
+).rstrip("/")
 
 _secret_env = os.getenv("DJANGO_SECRET_KEY", "").strip()
 if _secret_env:
@@ -262,7 +263,17 @@ EMAIL_PORT = int(os.getenv("DJANGO_EMAIL_PORT", "587") or 587)
 EMAIL_HOST_USER = os.getenv("DJANGO_EMAIL_HOST_USER", "").strip()
 EMAIL_HOST_PASSWORD = os.getenv("DJANGO_EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = _env_bool("DJANGO_EMAIL_USE_TLS", True)
-DEFAULT_FROM_EMAIL = os.getenv("DJANGO_DEFAULT_FROM_EMAIL", "noreply@klasik-erp.org").strip()
+EMAIL_USE_SSL = _env_bool("DJANGO_EMAIL_USE_SSL", False)
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured(
+        "DJANGO_EMAIL_USE_TLS et DJANGO_EMAIL_USE_SSL ne peuvent pas être activés simultanément."
+    )
+DEFAULT_FROM_EMAIL = (
+    os.getenv("DJANGO_DEFAULT_FROM_EMAIL", "").strip()
+    or os.getenv("DEFAULT_FROM_EMAIL", "").strip()
+    or "noreply@klasik-erp.org"
+)
+SERVER_EMAIL = os.getenv("SERVER_EMAIL", "").strip() or DEFAULT_FROM_EMAIL
 
 DJANGO_GOOGLE_CLIENT_ID = os.getenv("DJANGO_GOOGLE_CLIENT_ID", "").strip()
 EXPOSE_API_DOCS = _env_bool("DJANGO_EXPOSE_API_DOCS", False)
