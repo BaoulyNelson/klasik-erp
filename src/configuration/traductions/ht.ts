@@ -3508,9 +3508,12 @@ export const TRADUCTIONS_HT: Record<string, string> = {
   "Application installable (PWA)": "Aplikasyon enstalab (PWA)",
   "Application prête pour une utilisation hors ligne": "Aplikasyon an pare pou fonksyone san entènèt",
   "Appuyez sur Partager puis « Sur l’écran d’accueil ».": "Peze Pataje epi chwazi « Sou ekran dakèy la ».",
+  "Dans le menu du navigateur, choisissez « Installer l’application » ou « Ajouter à l’écran d’accueil ».": "Nan meni navigatè a, chwazi « Enstale aplikasyon an » oswa « Ajoute sou ekran dakèy la ».",
   "Connexion rétablie": "Koneksyon an retabli",
   "Installer {p0}": "Enstale {p0}",
   "Installer l’application": "Enstale aplikasyon an",
+  "Utilisez le menu du navigateur pour installer l’application.": "Sèvi ak meni navigatè a pou enstale aplikasyon an.",
+  "Voir les instructions d’installation": "Gade enstriksyon pou enstalasyon",
   "Plus tard": "Pita",
   "Une nouvelle version est disponible": "Gen yon nouvo vèsyon ki disponib",
   "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "Ou pa konekte sou entènèt. Gen kèk fonksyonalite ki pa disponib"

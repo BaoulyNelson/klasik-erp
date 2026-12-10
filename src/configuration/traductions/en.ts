@@ -3508,9 +3508,12 @@ export const TRADUCTIONS_EN: Record<string, string> = {
   "Application installable (PWA)": "Installable app (PWA)",
   "Application prête pour une utilisation hors ligne": "App ready for offline use",
   "Appuyez sur Partager puis « Sur l’écran d’accueil ».": "Tap Share then \"Add to Home Screen\".",
+  "Dans le menu du navigateur, choisissez « Installer l’application » ou « Ajouter à l’écran d’accueil ».": "In your browser menu, choose \"Install app\" or \"Add to Home screen\".",
   "Connexion rétablie": "Connection restored",
   "Installer {p0}": "Install {p0}",
   "Installer l’application": "Install app",
+  "Utilisez le menu du navigateur pour installer l’application.": "Use your browser menu to install the app.",
+  "Voir les instructions d’installation": "See installation instructions",
   "Plus tard": "Later",
   "Une nouvelle version est disponible": "A new version is available",
   "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "You are offline. Some features are unavailable"

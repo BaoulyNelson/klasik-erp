@@ -12,6 +12,7 @@ interface EtatPwaPartage {
   invite_differee: EvenementInstallationPwa | null;
   est_installe: boolean;
   est_ios: boolean;
+  est_installation_manuelle: boolean;
   banniere_reportee: boolean;
 }
 
@@ -34,6 +35,13 @@ function detecter_ios(): boolean {
   return est_appareil_apple || est_ipad_os;
 }
 
+function detecter_installation_manuelle(): boolean {
+  if (typeof window === 'undefined' || !window.isSecureContext || !('serviceWorker' in navigator)) {
+    return false;
+  }
+  return /(?:Chrome|Chromium|Edg(?:A)?|OPR)\//.test(window.navigator.userAgent);
+}
+
 function lire_report_banniere(): boolean {
   try {
     const brut = localStorage.getItem(CLE_REFUS_BANNIERE_PWA);
@@ -49,6 +57,7 @@ let etat_global: EtatPwaPartage = {
   invite_differee: null,
   est_installe: detecter_mode_autonome(),
   est_ios: detecter_ios(),
+  est_installation_manuelle: detecter_installation_manuelle(),
   banniere_reportee: typeof window !== 'undefined' ? lire_report_banniere() : false,
 };
 
@@ -67,6 +76,7 @@ function initialiser_ecouteurs_pwa() {
     invite_differee: etat_global.invite_differee,
     est_installe: detecter_mode_autonome(),
     est_ios: detecter_ios(),
+    est_installation_manuelle: detecter_installation_manuelle(),
     banniere_reportee: lire_report_banniere(),
   };
 
@@ -84,6 +94,7 @@ function initialiser_ecouteurs_pwa() {
       ...etat_global,
       est_installe: true,
       invite_differee: null,
+      est_installation_manuelle: false,
     };
     notifier_ecouteurs();
   });
@@ -92,18 +103,24 @@ function initialiser_ecouteurs_pwa() {
   if (media && typeof media.addEventListener === 'function') {
     media.addEventListener('change', (e) => {
       if (e.matches) {
-        etat_global = { ...etat_global, est_installe: true, invite_differee: null };
+        etat_global = {
+          ...etat_global,
+          est_installe: true,
+          invite_differee: null,
+          est_installation_manuelle: false,
+        };
         notifier_ecouteurs();
       }
     });
   }
 }
 
+initialiser_ecouteurs_pwa();
+
 export function usePWAInstall() {
   const [, forcer_rendu] = useState(0);
 
   useEffect(() => {
-    initialiser_ecouteurs_pwa();
     const maj = () => forcer_rendu((n) => n + 1);
     ecouteurs.add(maj);
     maj();
@@ -145,6 +162,7 @@ export function usePWAInstall() {
     est_installable: !!etat_global.invite_differee,
     est_installe: etat_global.est_installe,
     est_ios: etat_global.est_ios,
+    est_installation_manuelle: etat_global.est_installation_manuelle,
     banniere_reportee: etat_global.banniere_reportee,
     installer,
     reporter_banniere,
