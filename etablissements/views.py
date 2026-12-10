@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -220,12 +220,15 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
 
     serializer_class = EtablissementParametresTenantSerializer
     permission_classes = [IsAuthenticated]
-    http_method_names = ["get", "patch", "head", "options"]
+    http_method_names = ["get", "post", "patch", "head", "options"]
 
     def get_queryset(self):
         return Etablissement.objects.filter(
             affiliations_utilisateurs__utilisateur=self.request.user
         ).distinct()
+
+    def create(self, request, *args, **kwargs):
+        raise MethodNotAllowed(request.method)
 
     @transaction.atomic
     def partial_update(self, request, *args, **kwargs):

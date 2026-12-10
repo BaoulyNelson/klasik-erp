@@ -127,7 +127,7 @@ class Etablissement(models.Model):
         ordering = ["nom"]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(taux_change_usd__gt=0),
+                check=models.Q(taux_change_usd__gt=0),
                 name="etablissement_taux_change_positif",
             ),
         ]

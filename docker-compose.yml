@@ -1,23 +1,24 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: mysql:8.4
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-klasik_erp}
-      POSTGRES_USER: ${POSTGRES_USER:-klasik}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définissez POSTGRES_PASSWORD dans votre fichier .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-klasik_erp}
+      MYSQL_USER: ${MYSQL_USER:-klasik}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Définissez MYSQL_PASSWORD dans votre fichier .env.docker}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Définissez MYSQL_ROOT_PASSWORD dans votre fichier .env.docker}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mysqldata:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-klasik} -d ${POSTGRES_DB:-klasik_erp}"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   backend:
     build:
-      context: ./backend_django
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: Dockerfile.backend
     restart: unless-stopped
     depends_on:
       db:
@@ -39,9 +40,14 @@ services:
       DJANGO_EMAIL_HOST_USER: ${DJANGO_EMAIL_HOST_USER:-}
       DJANGO_EMAIL_HOST_PASSWORD: ${DJANGO_EMAIL_HOST_PASSWORD:-}
       DJANGO_DEFAULT_FROM_EMAIL: ${DJANGO_DEFAULT_FROM_EMAIL:-noreply@klasik-erp.org}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-klasik}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-klasik_erp}
+      DB_ENGINE: mysql
+      DB_NAME: ${MYSQL_DATABASE:-klasik_erp}
+      DB_USER: ${MYSQL_USER:-klasik}
+      DB_PASSWORD: ${MYSQL_PASSWORD:?Définissez MYSQL_PASSWORD dans votre fichier .env.docker}
+      DB_HOST: db
+      DB_PORT: "3306"
     volumes:
-      - media_data:/app/backend_django/media
+      - media_data:/app/media
 
   frontend:
     build:
@@ -57,5 +63,5 @@ services:
       - "${FRONTEND_PORT:-8080}:80"
 
 volumes:
-  pgdata:
+  mysqldata:
   media_data:

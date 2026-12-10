@@ -23,11 +23,11 @@ class UniteAcademique(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(frais_scolarite_htg__gte=0) & models.Q(frais_inscription_htg__gte=0),
+                check=models.Q(frais_scolarite_htg__gte=0) & models.Q(frais_inscription_htg__gte=0),
                 name="unite_frais_non_negatifs",
             ),
             models.CheckConstraint(
-                condition=models.Q(capacite__gte=1),
+                check=models.Q(capacite__gte=1),
                 name="unite_capacite_positive",
             ),
         ]

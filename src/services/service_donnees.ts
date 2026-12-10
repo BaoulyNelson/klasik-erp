@@ -39,8 +39,8 @@ import {
 
 /**
  * Couche d'accès aux données (Data Access Layer).
- * Toutes les requêtes filtrent strictement par `id_etablissement` afin de reproduire
- * l'isolation multi-établissements d'une base PostgreSQL (RLS / `WHERE id_etablissement = $1`).
+ * Toutes les requêtes filtrent strictement par `id_etablissement` pour préserver
+ * l'isolation multi-établissements.
  */
 export const service_donnees = {
   obtenir_etablissements(): ConfigurationEtablissement[] {

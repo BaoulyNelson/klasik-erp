@@ -30,7 +30,9 @@ python manage.py runserver 8000
 
 ## Configuration de la base de données
 
-Le backend exige MySQL; PostgreSQL et SQLite ne sont pas utilisés. Configurez MySQL via `DATABASE_URL` ou les variables `DB_ENGINE`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` et `DB_PORT`. PyMySQL est inclus dans `requirements.txt`.
+Le backend exige MySQL. Configurez-le via `DATABASE_URL` ou les variables `DB_ENGINE`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` et `DB_PORT`. PyMySQL est inclus dans `requirements.txt`.
+
+Le serveur local MariaDB 10.4 nécessite Django 4.2. Cette version de Django n'est plus maintenue et ne prend pas officiellement en charge Python 3.13; cette configuration ne doit pas être déployée en production. Pour un déploiement sécurisé, mettez MariaDB à niveau vers 10.5 ou supérieur avant de revenir à une version Django maintenue.
 
 Pour le MySQL local, utilisez les identifiants de votre serveur MySQL. Pour PythonAnywhere, récupérez l'hôte et le mot de passe dans l'onglet **Databases**, créez une base, puis définissez dans le `.env` privé de l'application :
 
@@ -84,24 +86,23 @@ L’administration du backend utilise le nom et l’icône Klasik ERP (`public/i
 ## Provisionnement rapide d'un compte de test
 
 ```bash
-cd backend_django
 python manage.py creer_compte_test --courriel admin@ecole.org --nom "Directeur Test" --role DIRECTEUR --etablissement etab-epm
 # Ou compte Super-Admin plateforme :
 python manage.py creer_compte_test --courriel super@klasik-erp.org --super-admin
 ```
 
-## Déploiement Docker Compose (PostgreSQL + Gunicorn + Nginx) & sauvegarde
+## Déploiement Docker Compose (MySQL + Gunicorn + Nginx) et sauvegarde
 
-À la racine du dépôt, créez un fichier `.env` contenant `POSTGRES_PASSWORD` et `DJANGO_SECRET_KEY`, puis lancez :
+À la racine du dépôt, créez un fichier privé `.env.docker` contenant `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD` et `DJANGO_SECRET_KEY`, puis lancez :
 
 ```bash
-docker compose up -d --build
+docker compose --env-file .env.docker up -d --build
 ```
 
-Sauvegarde PostgreSQL compressée avec rétention automatique (par défaut 14 jours) :
+Sauvegarde MySQL compressée avec rétention automatique (par défaut 14 jours). Exécutez-la dans l'environnement qui contient `mysqldump` et le `.env` de l'application :
 
 ```bash
-DATABASE_URL="postgresql://klasik:motdepasse@localhost:5432/klasik_erp" python3 scripts/backup_postgresql.py --output-dir backups --keep-days 14
+python scripts/backup_mysql.py --output-dir backups --keep-days 14
 ```
 
 ## Vérification de la suite de tests backend

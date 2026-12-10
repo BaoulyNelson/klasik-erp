@@ -76,6 +76,11 @@ class NoteEvaluationViewSet(TenantScopedViewSetMixin):
     permission_ecriture = "pedagogie:noter"
     cloisonner_par_apprenant = True
 
+    def obtenir_permission_requise(self, request) -> str:
+        if getattr(self, "action", None) == "verrouiller":
+            return "pedagogie:verrouiller"
+        return super().obtenir_permission_requise(request)
+
     @transaction.atomic
     def perform_create(self, serializer):
         etab_id = self.obtenir_id_etablissement_courant()

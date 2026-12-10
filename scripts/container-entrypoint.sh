@@ -1,13 +1,12 @@
 #!/bin/sh
 set -eu
 
-cd /app/backend_django
+cd /app
 
-python manage.py makemigrations --noinput
 python manage.py migrate --noinput
 
 if [ "${DJANGO_CACHE_BACKEND:-locmem}" = "database" ]; then
-  python manage.py createcachetable --verbosity=0 || true
+  python manage.py createcachetable --verbosity=0
 fi
 
 python manage.py collectstatic --noinput

@@ -10,9 +10,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "backend:check": "python3 backend_django/manage.py check",
-    "backend:migrate": "python3 backend_django/manage.py makemigrations && python3 backend_django/manage.py migrate",
-    "backend:test": "python3 backend_django/manage.py test api --dir=backend_django"
+    "backend:check": "python manage.py check",
+    "backend:migrate": "python manage.py migrate",
+    "backend:test": "python manage.py test api"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -74,6 +74,8 @@ class TenantScopedViewSetMixin(viewsets.ModelViewSet):
         return str(etab_id).strip()
 
     def obtenir_permission_requise(self, request) -> str:
+        if request.method.lower() not in self.http_method_names:
+            return self.permission_lecture
         if request.method in {"GET", "HEAD", "OPTIONS"}:
             return self.permission_lecture
         return self.permission_ecriture

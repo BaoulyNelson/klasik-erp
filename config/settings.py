@@ -127,26 +127,37 @@ def _construire_configuration_base_de_donnees(
         moteur_saisi = variables.get("DB_ENGINE", "").strip().lower()
         if moteur_saisi != "mysql":
             raise ImproperlyConfigured(
-                "DB_ENGINE=mysql est obligatoire; PostgreSQL et SQLite sont désactivés."
+                "DB_ENGINE=mysql est obligatoire."
             )
 
         variables_db_requises = ("DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST")
         variables_db_manquantes = [
             variable
             for variable in variables_db_requises
-            if not variables.get(variable, "").strip()
+            if variable not in variables
+            or (
+                variable != "DB_PASSWORD"
+                and not variables.get(variable, "").strip()
+            )
         ]
         if variables_db_manquantes:
             raise ImproperlyConfigured(
                 f"Variables de base de données manquantes : {', '.join(variables_db_manquantes)}."
             )
 
+        hote = variables["DB_HOST"].strip()
+        mot_de_passe = variables["DB_PASSWORD"]
+        if not mot_de_passe and hote.lower() not in {"localhost", "127.0.0.1", "::1"}:
+            raise ImproperlyConfigured(
+                "DB_PASSWORD ne peut être vide que pour un serveur MySQL local."
+            )
+
         configuration = {
             "ENGINE": "django.db.backends.mysql",
             "NAME": variables["DB_NAME"].strip(),
             "USER": variables["DB_USER"].strip(),
-            "PASSWORD": variables["DB_PASSWORD"],
-            "HOST": variables["DB_HOST"].strip(),
+            "PASSWORD": mot_de_passe,
+            "HOST": hote,
             "PORT": variables.get("DB_PORT", "").strip() or "3306",
         }
 

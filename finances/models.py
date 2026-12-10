@@ -38,7 +38,7 @@ class PaiementEnregistre(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(montant_htg__gt=0),
+                check=models.Q(montant_htg__gt=0),
                 name="paiement_montant_positif",
             ),
             models.UniqueConstraint(
@@ -74,7 +74,7 @@ class DepenseEnregistree(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(montant_htg__gt=0),
+                check=models.Q(montant_htg__gt=0),
                 name="depense_montant_positif",
             )
         ]

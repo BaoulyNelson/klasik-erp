@@ -2,12 +2,13 @@
 node_modules
 dist
 .venv
+venv
 __pycache__
 *.pyc
 *.pyo
 .env
 .env.local
-backend_django/.env
-backend_django/db.sqlite3
-backend_django/media
-backend_django/staticfiles
+.env.docker
+media
+staticfiles
+backups

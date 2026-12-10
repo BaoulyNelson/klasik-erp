@@ -61,6 +61,34 @@ class TestsConfigurationBaseDeDonnees(SimpleTestCase):
         )
         self.assertEqual(configuration["PORT"], "3306")
 
+    def test_mysql_local_accepte_un_mot_de_passe_vide(self):
+        configuration = _construire_configuration_base_de_donnees(
+            {
+                "DB_ENGINE": "mysql",
+                "DB_NAME": "klasik_erp",
+                "DB_USER": "root",
+                "DB_PASSWORD": "",
+                "DB_HOST": "127.0.0.1",
+            }
+        )["default"]
+
+        self.assertEqual(configuration["PASSWORD"], "")
+
+    def test_mysql_refuse_un_mot_de_passe_vide_sur_un_hote_distant(self):
+        with self.assertRaisesMessage(
+            ImproperlyConfigured,
+            "DB_PASSWORD ne peut être vide que pour un serveur MySQL local.",
+        ):
+            _construire_configuration_base_de_donnees(
+                {
+                    "DB_ENGINE": "mysql",
+                    "DB_NAME": "klasik_erp",
+                    "DB_USER": "erp",
+                    "DB_PASSWORD": "",
+                    "DB_HOST": "db.example",
+                }
+            )
+
     def test_mysql_refuse_une_configuration_incomplete(self):
         with self.assertRaisesMessage(
             ImproperlyConfigured,
@@ -68,13 +96,13 @@ class TestsConfigurationBaseDeDonnees(SimpleTestCase):
         ):
             _construire_configuration_base_de_donnees({"DB_ENGINE": "mysql"})
 
-    def test_postgresql_est_refuse(self):
+    def test_url_de_base_non_mysql_est_refusee(self):
         with self.assertRaisesMessage(ImproperlyConfigured, "Seule une base MySQL"):
             _construire_configuration_base_de_donnees(
-                {"DATABASE_URL": "postgresql://user:password@localhost/klasik"}
+                {"DATABASE_URL": "unsupported://user:password@localhost/klasik"}
             )
 
-    def test_sqlite_est_refuse_si_aucune_base_mysql_n_est_configuree(self):
+    def test_moteur_mysql_est_obligatoire(self):
         with self.assertRaisesMessage(
             ImproperlyConfigured,
             "DB_ENGINE=mysql est obligatoire",
@@ -319,7 +347,9 @@ class TestsSecuriteEtIsolationApi(TestCase):
         self.client.force_authenticate(user=self.super_admin)
         response = self.client.get("/api/plateforme/utilisateurs/")
         self.assertEqual(response.status_code, 200)
-        utilisateur = next(item for item in response.data if item["id"] == self.directeur_a.id)
+        utilisateur = next(
+            item for item in response.data["results"] if item["id"] == self.directeur_a.id
+        )
         self.assertEqual(utilisateur["courriel"], self.directeur_a.courriel)
         self.assertNotIn("biographie", utilisateur)
         self.assertNotIn("ids_apprenants_lies", utilisateur)
@@ -450,7 +480,19 @@ class TestsSecuriteEtIsolationApi(TestCase):
         self.assertIn("quota", response.data)
 
     def test_rejet_injection_fk_cross_tenant(self):
-        self.client.force_authenticate(user=self.directeur_a)
+        dir_etudes = Utilisateur.objects.create_user(
+            id="usr-det-cross-a",
+            courriel="etudes-cross@testmonde.org",
+            password=self.mot_de_passe,
+            nom_complet="Direction des études",
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=dir_etudes,
+            etablissement=self.etab,
+            id_role="DIR_ETUDES",
+            fonction_locale="Directeur des études",
+        )
+        self.client.force_authenticate(user=dir_etudes)
 
         resp_note = self.client.post(
             f"/api/etablissements/{self.etab.id}/notes/",
@@ -482,6 +524,19 @@ class TestsSecuriteEtIsolationApi(TestCase):
         )
         self.assertEqual(resp_note_elem.status_code, 400)
 
+        econome = Utilisateur.objects.create_user(
+            id="usr-eco-cross-a",
+            courriel="econome-cross@testmonde.org",
+            password=self.mot_de_passe,
+            nom_complet="Économat",
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=econome,
+            etablissement=self.etab,
+            id_role="ECONOME",
+            fonction_locale="Économe",
+        )
+        self.client.force_authenticate(user=econome)
         resp_paiement = self.client.post(
             f"/api/etablissements/{self.etab.id}/paiements/",
             {
@@ -495,6 +550,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
         )
         self.assertEqual(resp_paiement.status_code, 400)
 
+        self.client.force_authenticate(user=self.directeur_a)
         resp_doc = self.client.post(
             f"/api/etablissements/{self.etab.id}/documents/",
             {
@@ -1133,17 +1189,21 @@ class TestsSecuriteEtIsolationApi(TestCase):
             resp_dl_a = self.client.get(f"/api/fichiers/{fichier_id}/")
             self.assertEqual(resp_dl_a.status_code, 200)
             self.assertEqual(resp_dl_a.headers.get("X-Content-Type-Options"), "nosniff")
-            resp_dl_a.close()
 
             # Directeur de l'établissement B reçoit 404 (isolation stricte cross-tenant)
-            self.client.force_authenticate(user=directeur_b)
-            resp_dl_b = self.client.get(f"/api/fichiers/{fichier_id}/")
-            self.assertEqual(resp_dl_b.status_code, 404)
+            try:
+                self.client.force_authenticate(user=directeur_b)
+                resp_dl_b = self.client.get(f"/api/fichiers/{fichier_id}/")
+                self.assertEqual(resp_dl_b.status_code, 404)
+            finally:
+                # Close the file only; HttpResponse.close() closes DB connections inside TestCase's transaction.
+                resp_dl_a._resource_closers[0]()
 
     def test_paiement_saas_multi_methodes_taux_et_simulation_protegee(self):
         from django.test import override_settings
 
         self.client.force_authenticate(user=self.directeur_a)
+        self.assertEqual(self.client.post("/api/etablissements/", {}, format="json").status_code, 405)
 
         # 1. Rejet si forfait Gratuit
         resp_gratuit = self.client.post(

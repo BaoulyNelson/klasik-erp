@@ -50,7 +50,10 @@ class PaiementViewSet(TenantScopedViewSetMixin):
 
     def obtenir_permission_requise(self, request) -> str:
         if getattr(self, "action", None) == "declarer_portail":
-            return "tableau_de_bord:voir"
+            role = self.obtenir_role_actif(request)
+            if role in {"APPRENANT", "PARENT"}:
+                return f"portail:{role.lower()}"
+            return "finances:voir"
         return super().obtenir_permission_requise(request)
 
     @transaction.atomic
