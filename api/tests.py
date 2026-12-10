@@ -498,6 +498,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
         resp = self.client.get("/api/sante/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers.get("Cross-Origin-Opener-Policy"), "same-origin-allow-popups")
+        self.assertEqual(resp.headers.get("Referrer-Policy"), "strict-origin-when-cross-origin")
 
     def test_apprenant_refuse_sur_plateforme_et_finances(self):
         self.client.force_authenticate(user=self.apprenant)

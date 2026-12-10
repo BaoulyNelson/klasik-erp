@@ -244,6 +244,7 @@ CSRF_TRUSTED_ORIGINS = _env_list(
     ["http://localhost:3000", "http://127.0.0.1:3000"],
 )
 SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin-allow-popups"
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
 # Durcissement HTTPS / Proxy inverse & compatibilité PWA standalone
 SECURE_COOKIES = _env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
