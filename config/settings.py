@@ -1,8 +1,10 @@
 """Configuration principale Django / DRF de Klasik ERP."""
 import os
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
@@ -102,54 +104,64 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-# Base de données : PostgreSQL via DATABASE_URL ou variables DB_*, SQLite sinon
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-if DATABASE_URL:
-    parsed = urlparse(DATABASE_URL)
-    if parsed.scheme not in {"postgres", "postgresql"}:
-        raise ImproperlyConfigured("DATABASE_URL doit utiliser le schéma postgresql://")
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": parsed.path.lstrip("/"),
-            "USER": parsed.username or "",
-            "PASSWORD": parsed.password or "",
+def _construire_configuration_base_de_donnees(
+    variables: Mapping[str, str],
+) -> dict[str, dict[str, Any]]:
+    database_url = variables.get("DATABASE_URL", "").strip()
+    if database_url:
+        parsed = urlparse(database_url)
+        if parsed.scheme.lower() != "mysql":
+            raise ImproperlyConfigured(
+                "Seule une base MySQL est prise en charge : DATABASE_URL doit utiliser mysql://."
+            )
+
+        configuration: dict[str, Any] = {
+            "ENGINE": "django.db.backends.mysql",
+            "NAME": unquote(parsed.path.lstrip("/")),
+            "USER": unquote(parsed.username or ""),
+            "PASSWORD": unquote(parsed.password or ""),
             "HOST": parsed.hostname or "localhost",
-            "PORT": str(parsed.port or 5432),
-            "CONN_MAX_AGE": 600,
+            "PORT": str(parsed.port or 3306),
         }
-    }
-elif os.getenv("DB_ENGINE", "").strip().lower() in {"postgres", "postgresql"}:
-    variables_db_requises = ("DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST")
-    variables_db_manquantes = [
-        variable for variable in variables_db_requises if not os.getenv(variable, "").strip()
-    ]
-    if variables_db_manquantes:
-        raise ImproperlyConfigured(
-            f"Variables PostgreSQL manquantes : {', '.join(variables_db_manquantes)}."
-        )
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": os.environ["DB_NAME"],
-            "USER": os.environ["DB_USER"],
-            "PASSWORD": os.environ["DB_PASSWORD"],
-            "HOST": os.environ["DB_HOST"],
-            "PORT": os.getenv("DB_PORT", "5432").strip() or "5432",
-            "CONN_MAX_AGE": 600,
+    else:
+        moteur_saisi = variables.get("DB_ENGINE", "").strip().lower()
+        if moteur_saisi != "mysql":
+            raise ImproperlyConfigured(
+                "DB_ENGINE=mysql est obligatoire; PostgreSQL et SQLite sont désactivés."
+            )
+
+        variables_db_requises = ("DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST")
+        variables_db_manquantes = [
+            variable
+            for variable in variables_db_requises
+            if not variables.get(variable, "").strip()
+        ]
+        if variables_db_manquantes:
+            raise ImproperlyConfigured(
+                f"Variables de base de données manquantes : {', '.join(variables_db_manquantes)}."
+            )
+
+        configuration = {
+            "ENGINE": "django.db.backends.mysql",
+            "NAME": variables["DB_NAME"].strip(),
+            "USER": variables["DB_USER"].strip(),
+            "PASSWORD": variables["DB_PASSWORD"],
+            "HOST": variables["DB_HOST"].strip(),
+            "PORT": variables.get("DB_PORT", "").strip() or "3306",
         }
-    }
-elif os.getenv("DB_ENGINE", "").strip():
-    raise ImproperlyConfigured(
-        "DB_ENGINE doit être postgresql ou vide pour utiliser SQLite."
+
+    configuration.update(
+        {
+            "OPTIONS": {"charset": "utf8mb4"},
+            "CONN_MAX_AGE": 240,
+            "CONN_HEALTH_CHECKS": True,
+        }
     )
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
-        }
-    }
+
+    return {"default": configuration}
+
+
+DATABASES = _construire_configuration_base_de_donnees(os.environ)
 
 AUTH_USER_MODEL = "comptes.Utilisateur"
 

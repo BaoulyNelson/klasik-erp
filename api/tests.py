@@ -3,7 +3,8 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.core.cache import cache
-from django.test import TestCase
+from django.core.exceptions import ImproperlyConfigured
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -17,9 +18,68 @@ from api.validators import (
 from campus_numerique.models import DevoirLms
 from communication.models import FilDiscussionDirecte, NotificationSysteme
 from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
+from config.settings import _construire_configuration_base_de_donnees
 from etablissements.models import ConfigurationPlateforme, Etablissement
 from pedagogie.models import ElementPedagogique, NoteEvaluation
 from scolarite.models import Apprenant, UniteAcademique
+
+
+class TestsConfigurationBaseDeDonnees(SimpleTestCase):
+    def test_mysql_url_decode_le_nom_de_base_et_utilise_les_parametres_adaptes(self):
+        configuration = _construire_configuration_base_de_donnees(
+            {
+                "DATABASE_URL": (
+                    "mysql://erp_user:mot%40de%3Dpasse@db.example/"
+                    "baoulynelson%24klasik_erp"
+                )
+            }
+        )["default"]
+
+        self.assertEqual(configuration["ENGINE"], "django.db.backends.mysql")
+        self.assertEqual(configuration["NAME"], "baoulynelson$klasik_erp")
+        self.assertEqual(configuration["PASSWORD"], "mot@de=passe")
+        self.assertEqual(configuration["PORT"], "3306")
+        self.assertEqual(configuration["OPTIONS"], {"charset": "utf8mb4"})
+        self.assertEqual(configuration["CONN_MAX_AGE"], 240)
+        self.assertTrue(configuration["CONN_HEALTH_CHECKS"])
+
+    def test_mysql_variables_acceptent_le_nom_pythonanywhere_avec_dollar(self):
+        configuration = _construire_configuration_base_de_donnees(
+            {
+                "DB_ENGINE": "mysql",
+                "DB_NAME": "baoulynelson$klasik_erp",
+                "DB_USER": "baoulynelson",
+                "DB_PASSWORD": "mot-de-passe",
+                "DB_HOST": "baoulynelson.mysql.pythonanywhere-services.com",
+            }
+        )["default"]
+
+        self.assertEqual(configuration["NAME"], "baoulynelson$klasik_erp")
+        self.assertEqual(
+            configuration["HOST"],
+            "baoulynelson.mysql.pythonanywhere-services.com",
+        )
+        self.assertEqual(configuration["PORT"], "3306")
+
+    def test_mysql_refuse_une_configuration_incomplete(self):
+        with self.assertRaisesMessage(
+            ImproperlyConfigured,
+            "Variables de base de données manquantes : DB_NAME, DB_USER, DB_PASSWORD, DB_HOST.",
+        ):
+            _construire_configuration_base_de_donnees({"DB_ENGINE": "mysql"})
+
+    def test_postgresql_est_refuse(self):
+        with self.assertRaisesMessage(ImproperlyConfigured, "Seule une base MySQL"):
+            _construire_configuration_base_de_donnees(
+                {"DATABASE_URL": "postgresql://user:password@localhost/klasik"}
+            )
+
+    def test_sqlite_est_refuse_si_aucune_base_mysql_n_est_configuree(self):
+        with self.assertRaisesMessage(
+            ImproperlyConfigured,
+            "DB_ENGINE=mysql est obligatoire",
+        ):
+            _construire_configuration_base_de_donnees({})
 
 
 class TestsValidateursInternationaux(TestCase):

@@ -20,16 +20,30 @@ Architecture Django / Django REST Framework alignée sur les modèles TypeScript
 ## Démarrage local (Windows / macOS / Linux)
 
 ```bash
-cd backend_django
 python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env
-python manage.py makemigrations
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver 8000
 ```
+
+## Configuration de la base de données
+
+Le backend exige MySQL; PostgreSQL et SQLite ne sont pas utilisés. Configurez MySQL via `DATABASE_URL` ou les variables `DB_ENGINE`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` et `DB_PORT`. PyMySQL est inclus dans `requirements.txt`.
+
+Pour le MySQL local, utilisez les identifiants de votre serveur MySQL. Pour PythonAnywhere, récupérez l'hôte et le mot de passe dans l'onglet **Databases**, créez une base, puis définissez dans le `.env` privé de l'application :
+
+```env
+DB_ENGINE=mysql
+DB_NAME=yourusername$klasik_erp
+DB_USER=yourusername
+DB_PASSWORD=your_mysql_password
+DB_HOST=yourusername.mysql.pythonanywhere-services.com
+DB_PORT=3306
+```
+
+Remplacez les valeurs d'exemple par celles fournies dans **Databases**. Le nom complet de la base PythonAnywhere inclut le nom d'utilisateur suivi de `$`. Ne commitez jamais le `.env`. Après configuration, exécutez `python manage.py migrate` sur la base de production seulement après avoir vérifié son nom et effectué une sauvegarde.
 
 ## Branchement avec le frontend React / Vite
 
@@ -46,7 +60,7 @@ python manage.py runserver 8000
    ```env
    VITE_API_URL="http://127.0.0.1:8000"
    ```
-   En production HTTPS, configurez `DJANGO_CORS_ALLOWED_ORIGINS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `DJANGO_ALLOWED_HOSTS` et `DJANGO_SECURE_COOKIES=true` dans `backend_django/.env`.
+   En production HTTPS, configurez `DJANGO_CORS_ALLOWED_ORIGINS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, `DJANGO_ALLOWED_HOSTS` et `DJANGO_SECURE_COOKIES=true` dans le `.env` privé à la racine.
 
 3. **Mode aperçu autonome (sans backend)** :
    Laissez `VITE_API_URL=""` (valeur par défaut). Le frontend utilise alors le stockage local du navigateur avec les données de démonstration.
