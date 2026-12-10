@@ -1,5 +1,6 @@
 """Vues utilitaires de santé, métadonnées et assistant IA multi-tenant de l'API."""
 import json
+import logging
 import os
 import urllib.error
 import urllib.request
@@ -20,6 +21,7 @@ LIBELLES_LANGUES_ASSISTANT = {
     "en": "anglais (English)",
     "es": "espagnol (Español)",
 }
+logger = logging.getLogger(__name__)
 
 
 def _nettoyer_str(val, limite: int = 1800) -> str:
@@ -224,7 +226,23 @@ def assistant_discuter_api(request):
     try:
         with urllib.request.urlopen(req_gemini, timeout=30) as resp:
             charge = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError):
+    except urllib.error.HTTPError as erreur:
+        corps_erreur = erreur.read().decode("utf-8", errors="replace")
+        try:
+            detail_fournisseur = json.loads(corps_erreur).get("error", {}).get("message", "")
+        except (AttributeError, json.JSONDecodeError):
+            detail_fournisseur = ""
+        logger.error(
+            "Gemini API a répondu HTTP %s : %s",
+            erreur.code,
+            _nettoyer_str(detail_fournisseur, 500) or erreur.reason,
+        )
+        return Response(
+            {"detail": "Impossible de joindre l’assistant IA pour le moment. Réessayez."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+    except (urllib.error.URLError, TimeoutError, ValueError) as erreur:
+        logger.warning("Échec de la requête Gemini API : %s", _nettoyer_str(str(erreur), 500))
         return Response(
             {"detail": "Impossible de joindre l’assistant IA pour le moment. Réessayez."},
             status=status.HTTP_502_BAD_GATEWAY,

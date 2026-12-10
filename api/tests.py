@@ -1,10 +1,14 @@
 """Tests automatisés de validation ISO, RBAC multi-tenant, isolation BOLA/FK, verrouillages et sécurité SaaS."""
 import base64
 from datetime import date, timedelta
+import io
 import json
+import os
 from pathlib import Path
 import struct
 import tempfile
+import urllib.error
+from unittest.mock import patch
 import zlib
 
 from django.conf import settings
@@ -215,6 +219,38 @@ class TestsManifestePwa(TestCase):
                 self.assertEqual(response_icone["Content-Type"], "image/svg+xml; charset=utf-8")
                 self.assertIn(b'width="512" height="512"', response_icone.content)
                 self.assertIn(logo_base64.encode("ascii"), response_icone.content)
+
+
+class TestsDiagnosticAssistantApi(SimpleTestCase):
+    def test_erreurs_fournisseur_sont_journalisees_sans_exposer_le_detail_au_client(self):
+        erreur_fournisseur = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent",
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(b'{"error":{"message":"API key not valid"}}'),
+        )
+        client = APIClient()
+
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "cle-de-test"}),
+            patch("api.views.urllib.request.urlopen", side_effect=erreur_fournisseur),
+            self.assertLogs("api.views", level="ERROR") as journal,
+        ):
+            response = client.post(
+                "/api/assistant/discuter/",
+                {
+                    "mode": "global",
+                    "langue": "fr",
+                    "messages": [{"role": "user", "texte": "Test"}],
+                    "contexte": {},
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("API key not valid", journal.output[0])
+        self.assertNotIn("API key not valid", response.data["detail"])
 
 
 class TestsSecuriteEtIsolationApi(TestCase):
