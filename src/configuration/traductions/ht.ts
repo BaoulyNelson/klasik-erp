@@ -3516,6 +3516,11 @@ export const TRADUCTIONS_HT: Record<string, string> = {
   "Voir les instructions d’installation": "Gade enstriksyon pou enstalasyon",
   "Plus tard": "Pita",
   "Une nouvelle version est disponible": "Gen yon nouvo vèsyon ki disponib",
-  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "Ou pa konekte sou entènèt. Gen kèk fonksyonalite ki pa disponib"
+  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "Ou pa konekte sou entènèt. Gen kèk fonksyonalite ki pa disponib",
+  "Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.": "Aksè rapid nan yon fenèt apa sou Android, Windows, macOS oswa Linux.",
+  "Dans la barre d’adresse ou le menu (⋮) du navigateur, cliquez sur « Installer l’application ».": "Nan ba adrès la oswa nan meni (⋮) navigatè a, klike sou « Enstale aplikasyon an ».",
+  "Installer": "Enstale",
+  "Mise à jour...": "Ap mete ajou...",
+  "Une mise à jour de l’application est prête à être appliquée.": "Gen yon mizajou aplikasyon an ki pare pou aplike."
 };
 

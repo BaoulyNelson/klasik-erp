@@ -3516,6 +3516,11 @@ export const TRADUCTIONS_EN: Record<string, string> = {
   "Voir les instructions d’installation": "See installation instructions",
   "Plus tard": "Later",
   "Une nouvelle version est disponible": "A new version is available",
-  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "You are offline. Some features are unavailable"
+  "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "You are offline. Some features are unavailable",
+  "Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.": "Quick access in a dedicated window on Android, Windows, macOS, or Linux.",
+  "Dans la barre d’adresse ou le menu (⋮) du navigateur, cliquez sur « Installer l’application ».": "In the address bar or browser menu (⋮), click “Install app”.",
+  "Installer": "Install",
+  "Mise à jour...": "Updating...",
+  "Une mise à jour de l’application est prête à être appliquée.": "An application update is ready to be applied."
 };
 

@@ -5,9 +5,6 @@ export interface EvenementInstallationPwa extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-const CLE_REFUS_BANNIERE_PWA = 'klasik_pwa_install_snooze_until';
-const DUREE_REPORT_MS = 7 * 24 * 60 * 60 * 1000;
-
 interface EtatPwaPartage {
   invite_differee: EvenementInstallationPwa | null;
   est_installe: boolean;
@@ -36,21 +33,9 @@ function detecter_ios(): boolean {
 }
 
 function detecter_installation_manuelle(): boolean {
-  if (typeof window === 'undefined' || !window.isSecureContext || !('serviceWorker' in navigator)) {
-    return false;
-  }
-  return /(?:Chrome|Chromium|Edg(?:A)?|OPR)\//.test(window.navigator.userAgent);
-}
-
-function lire_report_banniere(): boolean {
-  try {
-    const brut = localStorage.getItem(CLE_REFUS_BANNIERE_PWA);
-    if (!brut) return false;
-    const jusqua = Number(brut);
-    return Number.isFinite(jusqua) && Date.now() < jusqua;
-  } catch {
-    return false;
-  }
+  if (typeof window === 'undefined') return false;
+  if (detecter_mode_autonome() || detecter_ios()) return false;
+  return true;
 }
 
 let etat_global: EtatPwaPartage = {
@@ -58,7 +43,7 @@ let etat_global: EtatPwaPartage = {
   est_installe: detecter_mode_autonome(),
   est_ios: detecter_ios(),
   est_installation_manuelle: detecter_installation_manuelle(),
-  banniere_reportee: typeof window !== 'undefined' ? lire_report_banniere() : false,
+  banniere_reportee: false,
 };
 
 const ecouteurs = new Set<() => void>();
@@ -77,7 +62,7 @@ function initialiser_ecouteurs_pwa() {
     est_installe: detecter_mode_autonome(),
     est_ios: detecter_ios(),
     est_installation_manuelle: detecter_installation_manuelle(),
-    banniere_reportee: lire_report_banniere(),
+    banniere_reportee: false,
   };
 
   window.addEventListener('beforeinstallprompt', (evenement: Event) => {
@@ -95,6 +80,7 @@ function initialiser_ecouteurs_pwa() {
       est_installe: true,
       invite_differee: null,
       est_installation_manuelle: false,
+      banniere_reportee: true,
     };
     notifier_ecouteurs();
   });
@@ -108,6 +94,7 @@ function initialiser_ecouteurs_pwa() {
           est_installe: true,
           invite_differee: null,
           est_installation_manuelle: false,
+          banniere_reportee: true,
         };
         notifier_ecouteurs();
       }
@@ -129,12 +116,8 @@ export function usePWAInstall() {
     };
   }, []);
 
+  // Masque uniquement pour l'affichage courant : réapparaît automatiquement au prochain rafraîchissement (refresh)
   const reporter_banniere = useCallback(() => {
-    try {
-      localStorage.setItem(CLE_REFUS_BANNIERE_PWA, String(Date.now() + DUREE_REPORT_MS));
-    } catch {
-      // ignorer si stockage indisponible
-    }
     etat_global = { ...etat_global, banniere_reportee: true };
     notifier_ecouteurs();
   }, []);
@@ -150,6 +133,7 @@ export function usePWAInstall() {
         ...etat_global,
         est_installe: true,
         invite_differee: null,
+        banniere_reportee: true,
       };
       notifier_ecouteurs();
       return 'accepted';
