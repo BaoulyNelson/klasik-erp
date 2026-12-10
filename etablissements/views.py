@@ -509,8 +509,40 @@ def creer_etablissement_complet_vue(request):
         )
     )
 
-    if rattache_courant:
+    if rattache_courant and utilisateur_connecte is not None:
         proprietaire = utilisateur_connecte
+        champs_maj_proprio: list[str] = []
+        nom_fondateur_maj = str(
+            donnees_fondateur.get("nom_complet") or donnees_etab.get("nom_direction") or ""
+        ).strip()[:160]
+        if len(nom_fondateur_maj) >= 2 and nom_fondateur_maj != proprietaire.nom_complet:
+            proprietaire.nom_complet = nom_fondateur_maj
+            proprietaire.initiales_avatar = (
+                "".join(part[0].upper() for part in nom_fondateur_maj.split()[:2])
+                or proprietaire.initiales_avatar
+            )
+            champs_maj_proprio.extend(["nom_complet", "initiales_avatar"])
+
+        tel_fondateur_saisi = str(donnees_fondateur.get("telephone") or "").strip()[:40]
+        tel_etab_valide = str(serializer_etab.validated_data.get("telephone") or "").strip()[:40]
+        tel_cible = tel_fondateur_saisi or (tel_etab_valide if not proprietaire.telephone else "")
+        if tel_cible and (not proprietaire.telephone or tel_fondateur_saisi):
+            if proprietaire.telephone != tel_cible:
+                proprietaire.telephone = tel_cible
+                champs_maj_proprio.append("telephone")
+
+        ville_etab = str(serializer_etab.validated_data.get("ville") or "").strip()[:120]
+        if ville_etab and not proprietaire.ville:
+            proprietaire.ville = ville_etab
+            champs_maj_proprio.append("ville")
+
+        pays_etab = str(serializer_etab.validated_data.get("nom_pays") or "").strip()[:120]
+        if pays_etab and not proprietaire.pays:
+            proprietaire.pays = pays_etab
+            champs_maj_proprio.append("pays")
+
+        if champs_maj_proprio:
+            proprietaire.save(update_fields=list(dict.fromkeys(champs_maj_proprio)))
     else:
         if Utilisateur.objects.filter(courriel__iexact=courriel_lower).exists():
             return Response(
@@ -542,6 +574,8 @@ def creer_etablissement_complet_vue(request):
             password=mot_de_passe,
             nom_complet=nom_fondateur,
             telephone=str(donnees_fondateur.get("telephone") or serializer_etab.validated_data["telephone"]),
+            ville=str(serializer_etab.validated_data.get("ville") or "")[:120],
+            pays=str(serializer_etab.validated_data.get("nom_pays") or "")[:120],
             initiales_avatar=initiales,
         )
 

@@ -59,6 +59,7 @@ class UtilisateurPlateformeSerializer(serializers.ModelSerializer):
             "courriel",
             "telephone",
             "initiales_avatar",
+            "url_avatar",
             "poste",
             "langue_preferee",
             "est_super_admin_plateforme",

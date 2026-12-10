@@ -260,6 +260,7 @@ export interface UtilisateurPlateforme {
   courriel: string;
   telephone: string;
   initiales_avatar: string;
+  url_avatar?: string;
   est_super_admin_plateforme: boolean;
   est_actif: boolean;
   double_facteur_actif?: boolean;

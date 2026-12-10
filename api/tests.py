@@ -178,12 +178,26 @@ class TestsManifestePwa(TestCase):
         logo_base64 = base64.b64encode(image_png).decode("ascii")
         ConfigurationPlateforme.objects.create(
             pk=1,
+            nom_plateforme="Collège Test",
+            accroche_courte="Portail scolaire",
+            couleur_marque="indigo",
             url_logo=f"data:image/png;base64,{logo_base64}",
         )
 
         with tempfile.TemporaryDirectory() as dossier:
             repertoire_dist = Path(dossier) / "dist"
             repertoire_dist.mkdir()
+            (repertoire_dist / "index.html").write_text(
+                (
+                    "<html><head><title>Klasik ERP</title>"
+                    '<meta name="theme-color" content="#0f172a" />'
+                    '<meta name="apple-mobile-web-app-title" content="Klasik ERP" />'
+                    '<link rel="icon" href="/favicon.ico" />'
+                    '<link rel="manifest" href="/manifest.webmanifest" />'
+                    "</head><body>App</body></html>"
+                ),
+                encoding="utf-8",
+            )
             (repertoire_dist / "manifest.webmanifest").write_text(
                 json.dumps(
                     {
@@ -213,12 +227,25 @@ class TestsManifestePwa(TestCase):
                 self.assertEqual(icones[0]["src"], "/pwa-icon.svg")
                 self.assertEqual(icones[0]["sizes"], "any")
                 self.assertEqual(icones[1]["purpose"], "maskable")
+                self.assertEqual(json.loads(response_manifest.content)["name"], "Collège Test")
+                self.assertEqual(json.loads(response_manifest.content)["theme_color"], "#4f46e5")
 
                 response_icone = self.client.get("/pwa-icon.svg")
                 self.assertEqual(response_icone.status_code, 200)
                 self.assertEqual(response_icone["Content-Type"], "image/svg+xml; charset=utf-8")
                 self.assertIn(b'width="512" height="512"', response_icone.content)
                 self.assertIn(logo_base64.encode("ascii"), response_icone.content)
+
+                response_logo = self.client.get("/site-logo")
+                self.assertEqual(response_logo.status_code, 200)
+                self.assertEqual(response_logo["Content-Type"], "image/png")
+                self.assertEqual(response_logo.content, image_png)
+
+                response_frontend = self.client.get("/")
+                self.assertEqual(response_frontend.status_code, 200)
+                self.assertContains(response_frontend, "<title>Collège Test — Portail scolaire</title>")
+                self.assertContains(response_frontend, 'name="theme-color" content="#4f46e5"')
+                self.assertContains(response_frontend, 'rel="icon" href="/site-logo?v=')
 
 
 class TestsDiagnosticAssistantApi(SimpleTestCase):
@@ -448,7 +475,8 @@ class TestsSecuriteEtIsolationApi(TestCase):
         )
 
     def test_racine_django_redirige_vers_le_frontend_configure(self):
-        response = self.client.get("/")
+        with override_settings(SERVE_FRONTEND=False):
+            response = self.client.get("/")
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
             response["Location"],
@@ -532,6 +560,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
             item for item in response.data["results"] if item["id"] == self.directeur_a.id
         )
         self.assertEqual(utilisateur["courriel"], self.directeur_a.courriel)
+        self.assertIn("url_avatar", utilisateur)
         self.assertNotIn("biographie", utilisateur)
         self.assertNotIn("ids_apprenants_lies", utilisateur)
 
@@ -1571,10 +1600,13 @@ class TestsSecuriteEtIsolationApi(TestCase):
     def test_connexion_google_verifie_le_jeton_id_et_cree_la_session(
         self, verifier_jeton
     ):
+        self.super_admin.nom_complet = self.super_admin.courriel.split("@")[0]
+        self.super_admin.save(update_fields=["nom_complet"])
         verifier_jeton.return_value = {
             "email": self.super_admin.courriel,
             "email_verified": True,
-            "name": self.super_admin.nom_complet,
+            "name": "Super Admin",
+            "picture": "https://example.com/avatar-super.jpg",
         }
 
         response = self.client.post(
@@ -1585,7 +1617,94 @@ class TestsSecuriteEtIsolationApi(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["utilisateur"]["id"], self.super_admin.id)
+        self.assertEqual(response.data["utilisateur"]["nom_complet"], "Super Admin")
+        self.assertEqual(
+            response.data["utilisateur"]["url_avatar"],
+            "https://example.com/avatar-super.jpg",
+        )
         self.assertIn("access", response.data)
         verifier_jeton.assert_called_once()
 
+    @override_settings(DJANGO_GOOGLE_CLIENT_ID="test-client-id.apps.googleusercontent.com")
+    @patch("comptes.views.google_id_token.verify_oauth2_token")
+    def test_creation_etablissement_conserve_le_profil_google(self, verifier_jeton):
+        self.client.force_authenticate(user=None)
+        self.client.credentials()
+        verifier_jeton.return_value = {
+            "email": "jean.baptiste@ecole-test.ht",
+            "email_verified": True,
+            "given_name": "Jean",
+            "family_name": "Baptiste",
+            "picture": "https://example.com/avatar-jean.jpg",
+        }
+
+        response_google = self.client.post(
+            "/api/auth/google/",
+            {"id_token": "credential-gis"},
+            format="json",
+        )
+        self.assertEqual(response_google.status_code, 200)
+        self.assertTrue(response_google.data["besoin_etablissement"])
+        self.assertEqual(response_google.data["utilisateur"]["nom_complet"], "Jean Baptiste")
+        self.assertEqual(
+            response_google.data["utilisateur"]["url_avatar"],
+            "https://example.com/avatar-jean.jpg",
+        )
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response_google.data['access']}")
+        response_creation = self.client.post(
+            "/api/etablissements/creer-complet/",
+            {
+                "etablissement": {
+                    "code": "CJB",
+                    "nom": "Collège Jean Baptiste",
+                    "nom_court": "Collège JB",
+                    "type": "SCOLAIRE",
+                    "code_pays": "HT",
+                    "nom_pays": "Haïti",
+                    "fuseau_horaire": "America/Port-au-Prince",
+                    "autorite_tutelle": "MENFP",
+                    "ville": "Port-au-Prince",
+                    "adresse": "Port-au-Prince, Haïti",
+                    "telephone": "+509 3712 4567",
+                    "courriel": "jean.baptiste@ecole-test.ht",
+                    "annee_academique": "2026-2027",
+                    "libelle_periode_courante": "1er Trimestre",
+                    "devise_defaut": "HTG",
+                    "taux_change_usd": 132,
+                    "format_matricule": "CJB-26-{SEQ}",
+                    "echelle_notation": 10,
+                    "note_passage": 5,
+                    "couleur_accent": "blue",
+                    "titre_direction": "Directeur d’établissement",
+                    "nom_direction": "Jean Baptiste",
+                    "code_sceau": "SCEAU-CJB-HT",
+                    "offre_saas": "Gratuit",
+                },
+                "unites": [],
+                "elements": [],
+                "fondateur": {
+                    "nom_complet": "Jean Baptiste",
+                    "courriel": "jean.baptiste@ecole-test.ht",
+                    "telephone": "+509 3899 1122",
+                    "mot_de_passe": "",
+                },
+                "rattacher_compte_courant": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response_creation.status_code, 201, response_creation.data)
+        utilisateur = Utilisateur.objects.get(courriel="jean.baptiste@ecole-test.ht")
+        self.assertEqual(utilisateur.telephone, "+509 3899 1122")
+        self.assertEqual(utilisateur.ville, "Port-au-Prince")
+        self.assertEqual(utilisateur.pays, "Haïti")
+        self.assertEqual(utilisateur.url_avatar, "https://example.com/avatar-jean.jpg")
+        self.assertTrue(
+            AffiliationEtablissement.objects.filter(
+                utilisateur=utilisateur,
+                etablissement_id=response_creation.data["etablissement"]["id"],
+                id_role="DIRECTEUR",
+            ).exists()
+        )
 

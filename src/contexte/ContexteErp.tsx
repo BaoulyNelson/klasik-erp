@@ -829,7 +829,8 @@ interface ValeurContexteErp {
   supprimer_etablissement: (id_etablissement: string) => boolean;
   connecter_utilisateur: (id_utilisateur: string, id_etablissement_prefere?: string) => void;
   connecter_avec_google: (
-    id_token_google: string
+    id_token_google: string,
+    options?: { rester_dans_assistant_creation?: boolean }
   ) => Promise<{ ok: boolean; besoin_etablissement?: boolean; erreur?: string }>;
   authentifier_par_identifiants: (
     identifiant: string,
@@ -1641,24 +1642,122 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   useEffect(() => {
-    document.title = `${etat.configuration_plateforme.nom_plateforme} — ${etat.configuration_plateforme.accroche_courte}`;
-    const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (favicon) {
-      const url_logo = etat.configuration_plateforme.url_logo?.trim();
-      favicon.href = url_logo || '/icon.svg?v=2';
-      if (url_logo?.startsWith('data:image/svg+xml') || /\.svg(?:$|[?#])/i.test(url_logo ?? '')) {
-        favicon.type = 'image/svg+xml';
-      } else if (url_logo?.startsWith('data:image/png')) {
-        favicon.type = 'image/png';
-      } else if (url_logo?.startsWith('data:image/jpeg')) {
-        favicon.type = 'image/jpeg';
-      } else {
-        favicon.removeAttribute('type');
-      }
+    let url_blob_manifeste: string | null = null;
+    const nom_site = etat.configuration_plateforme.nom_plateforme.trim() || 'Klasik ERP';
+    const accroche_site =
+      etat.configuration_plateforme.accroche_courte.trim() ||
+      'Gestion éducative multi-établissements';
+    const url_logo = etat.configuration_plateforme.url_logo?.trim() || '';
+    const couleurs_theme: Record<ConfigurationPlateforme['couleur_marque'], string> = {
+      slate: '#0f172a',
+      indigo: '#4f46e5',
+      blue: '#1d4ed8',
+      emerald: '#059669',
+      amber: '#d97706',
+      violet: '#7c3aed',
+    };
+    const couleur_theme =
+      couleurs_theme[etat.configuration_plateforme.couleur_marque] ?? '#0f172a';
+    const marque = `${nom_site}|${accroche_site}|${couleur_theme}|${url_logo}`;
+    let empreinte = 2166136261;
+    for (let index = 0; index < marque.length; index += 1) {
+      empreinte ^= marque.charCodeAt(index);
+      empreinte = Math.imul(empreinte, 16777619);
     }
+    const empreinte_marque = (empreinte >>> 0).toString(36);
+
+    document.title = `${nom_site} — ${accroche_site}`;
+    const meta_theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta_theme) meta_theme.content = couleur_theme;
+    const meta_apple_titre = document.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-title"]'
+    );
+    if (meta_apple_titre) meta_apple_titre.content = nom_site;
+
+    document
+      .querySelectorAll('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]')
+      .forEach((noeud) => noeud.remove());
+
+    if (url_logo) {
+      const url_icone =
+        EST_MODE_BACKEND && url_logo.startsWith('data:image/')
+          ? `/site-logo?v=${empreinte_marque}`
+          : url_logo;
+      const lien_icone = document.createElement('link');
+      lien_icone.rel = 'icon';
+      lien_icone.href = url_icone;
+      if (url_logo.startsWith('data:image/svg+xml') || /\.svg(?:$|[?#])/i.test(url_logo)) {
+        lien_icone.type = 'image/svg+xml';
+        lien_icone.sizes = 'any';
+      } else if (url_logo.startsWith('data:image/png') || /\.png(?:$|[?#])/i.test(url_logo)) {
+        lien_icone.type = 'image/png';
+      } else if (url_logo.startsWith('data:image/jpeg') || /\.jpe?g(?:$|[?#])/i.test(url_logo)) {
+        lien_icone.type = 'image/jpeg';
+      } else if (url_logo.startsWith('data:image/webp') || /\.webp(?:$|[?#])/i.test(url_logo)) {
+        lien_icone.type = 'image/webp';
+      }
+      document.head.appendChild(lien_icone);
+
+      const lien_apple = document.createElement('link');
+      lien_apple.rel = 'apple-touch-icon';
+      lien_apple.href = url_icone;
+      document.head.appendChild(lien_apple);
+    } else {
+      const lien_apple = document.createElement('link');
+      lien_apple.rel = 'apple-touch-icon';
+      lien_apple.href = '/apple-touch-icon.png';
+      document.head.appendChild(lien_apple);
+
+      const lien_favicon = document.createElement('link');
+      lien_favicon.rel = 'icon';
+      lien_favicon.href = '/favicon.ico';
+      document.head.appendChild(lien_favicon);
+
+      const lien_svg = document.createElement('link');
+      lien_svg.rel = 'icon';
+      lien_svg.type = 'image/svg+xml';
+      lien_svg.href = '/icon.svg?v=2';
+      document.head.appendChild(lien_svg);
+    }
+
+    let lien_manifeste = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!lien_manifeste) {
+      lien_manifeste = document.createElement('link');
+      lien_manifeste.rel = 'manifest';
+      document.head.appendChild(lien_manifeste);
+    }
+
+    if (EST_MODE_BACKEND) {
+      lien_manifeste.href = `/manifest.webmanifest?v=${empreinte_marque}`;
+    } else if (url_logo) {
+      const manifeste = {
+        id: '/',
+        name: nom_site,
+        short_name: nom_site.slice(0, 12).trim() || 'Klasik ERP',
+        description: accroche_site,
+        lang: 'fr',
+        theme_color: couleur_theme,
+        background_color: '#f8fafc',
+        display: 'standalone',
+        start_url: '/',
+        scope: '/',
+        icons: [{ src: url_logo, sizes: 'any', purpose: 'any' }],
+      };
+      url_blob_manifeste = URL.createObjectURL(
+        new Blob([JSON.stringify(manifeste)], { type: 'application/manifest+json' })
+      );
+      lien_manifeste.href = url_blob_manifeste;
+    } else {
+      lien_manifeste.href = '/manifest.webmanifest';
+    }
+
+    return () => {
+      if (url_blob_manifeste) URL.revokeObjectURL(url_blob_manifeste);
+    };
   }, [
     etat.configuration_plateforme.nom_plateforme,
     etat.configuration_plateforme.accroche_courte,
+    etat.configuration_plateforme.couleur_marque,
     etat.configuration_plateforme.url_logo,
   ]);
 
@@ -3329,88 +3428,115 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [est_authentifie, utilisateur_actif.est_super_admin_plateforme, _etablir_session_utilisateur, ajouter_toast]
   );
 
-  const connecter_avec_google = useCallback(async (id_token_google: string): Promise<{
-    ok: boolean;
-    besoin_etablissement?: boolean;
-    erreur?: string;
-  }> => {
-    if (!EST_MODE_BACKEND) {
-      return {
-        ok: false,
-        erreur: t_ui("La connexion Google nécessite le serveur d’authentification."),
-      };
-    }
+  const connecter_avec_google = useCallback(
+    async (
+      id_token_google: string,
+      options?: { rester_dans_assistant_creation?: boolean }
+    ): Promise<{
+      ok: boolean;
+      besoin_etablissement?: boolean;
+      erreur?: string;
+    }> => {
+      if (!EST_MODE_BACKEND) {
+        return {
+          ok: false,
+          erreur: t_ui("La connexion Google nécessite le serveur d’authentification."),
+        };
+      }
 
-    try {
-      const session_api = await connexion_google_api(id_token_google);
-      const utilisateur = session_api.utilisateur;
-      const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
+      const jeton = id_token_google.trim();
+      if (!jeton) {
+        return { ok: false, erreur: t_ui("Jeton Google introuvable après validation.") };
+      }
 
-      definir_etat((precedent) => ({
-        ...precedent,
-        utilisateurs: [utilisateur],
-        etablissements: etabs,
-      }));
-      definir_id_utilisateur_actif(utilisateur.id);
-      definir_surcharge_role(null);
-      definir_id_apprenant_selectionne(null);
-      definir_ecran_connexion_ouvert(false);
-      definir_est_authentifie(true);
+      try {
+        const session_api = await connexion_google_api(jeton);
+        const utilisateur = session_api.utilisateur;
+        const etabs = Array.isArray(session_api.etablissements) ? session_api.etablissements : [];
 
-      if (session_api.besoin_etablissement) {
-        definir_id_etablissement_actif('__aucun__');
-        definir_mode_affichage('accueil');
-        definir_modale_nouvel_etablissement_ouverte(true);
+        definir_etat((precedent) => ({
+          ...precedent,
+          utilisateurs: [utilisateur],
+          etablissements: etabs,
+        }));
+        definir_id_utilisateur_actif(utilisateur.id);
+        definir_surcharge_role(null);
+        definir_id_apprenant_selectionne(null);
+        definir_ecran_connexion_ouvert(false);
+        definir_est_authentifie(true);
+
+        if (options?.rester_dans_assistant_creation) {
+          definir_modale_nouvel_etablissement_ouverte(true);
+          ajouter_toast({
+            titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur.courriel }),
+            description: t_ui(
+              "Vos informations Google ont été récupérées. Finalisez la création de votre établissement."
+            ),
+            variante: 'success',
+          });
+          return {
+            ok: true,
+            besoin_etablissement: Boolean(session_api.besoin_etablissement),
+          };
+        }
+
+        if (session_api.besoin_etablissement) {
+          definir_id_etablissement_actif('__aucun__');
+          definir_mode_affichage('accueil');
+          definir_modale_nouvel_etablissement_ouverte(true);
+          ajouter_toast({
+            titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur.courriel }),
+            description: t_ui(
+              "Aucun établissement rattaché pour le moment : créez votre propre école isolée."
+            ),
+            variante: 'info',
+          });
+          return { ok: true, besoin_etablissement: true };
+        }
+
+        const etab_cible =
+          etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ?? etabs[0];
+        if (etab_cible) {
+          definir_id_etablissement_actif(etab_cible.id);
+          definir_devise_active(etab_cible.devise_defaut);
+        } else if (utilisateur.est_super_admin_plateforme) {
+          definir_id_etablissement_actif('__aucun__');
+        }
+        definir_mode_affichage('espace_travail');
+        const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
+          ? 'SUPER_ADMIN'
+          : utilisateur.affiliations[0]?.id_role ?? 'AUDITEUR';
+        if (utilisateur.est_super_admin_plateforme) {
+          definir_route_active_interne('plateforme');
+        } else if (id_role === 'PARENT') {
+          definir_route_active_interne('portail_parent');
+        } else if (id_role === 'APPRENANT') {
+          definir_route_active_interne('portail_apprenant');
+        } else if (id_role === 'ENSEIGNANT') {
+          definir_route_active_interne('portail_enseignant');
+        } else {
+          definir_route_active_interne('tableau_de_bord');
+        }
         ajouter_toast({
-          titre: t_ui("Connecté avec Google ({p0})", { p0: utilisateur.courriel }),
-          description:
-            t_ui("Aucun établissement rattaché pour le moment : créez votre propre école isolée."),
-          variante: 'info',
+          titre: t_ui('Connecté : {p0}', { p0: utilisateur.nom_complet }),
+          description: t_ui('Rôle actif : {p0}', {
+            p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle,
+          }),
+          variante: 'success',
         });
-        return { ok: true, besoin_etablissement: true };
+        return { ok: true };
+      } catch (erreur: unknown) {
+        return {
+          ok: false,
+          erreur:
+            erreur instanceof Error
+              ? erreur.message
+              : t_ui("Impossible de finaliser la connexion avec Google."),
+        };
       }
-
-      const etab_cible =
-        etabs.find((e) => e.id === utilisateur.affiliations[0]?.id_etablissement) ?? etabs[0];
-      if (etab_cible) {
-        definir_id_etablissement_actif(etab_cible.id);
-        definir_devise_active(etab_cible.devise_defaut);
-      } else if (utilisateur.est_super_admin_plateforme) {
-        definir_id_etablissement_actif('__aucun__');
-      }
-      definir_mode_affichage('espace_travail');
-      const id_role: IdentifiantRole = utilisateur.est_super_admin_plateforme
-        ? 'SUPER_ADMIN'
-        : utilisateur.affiliations[0]?.id_role ?? 'AUDITEUR';
-      if (utilisateur.est_super_admin_plateforme) {
-        definir_route_active_interne('plateforme');
-      } else if (id_role === 'PARENT') {
-        definir_route_active_interne('portail_parent');
-      } else if (id_role === 'APPRENANT') {
-        definir_route_active_interne('portail_apprenant');
-      } else if (id_role === 'ENSEIGNANT') {
-        definir_route_active_interne('portail_enseignant');
-      } else {
-        definir_route_active_interne('tableau_de_bord');
-      }
-      ajouter_toast({
-        titre: t_ui('Connecté : {p0}', { p0: utilisateur.nom_complet }),
-        description: t_ui('Rôle actif : {p0}', {
-          p0: obtenir_role_localise(id_role, obtenir_langue_globale()).libelle,
-        }),
-        variante: 'success',
-      });
-      return { ok: true };
-    } catch (erreur: unknown) {
-      return {
-        ok: false,
-        erreur:
-          erreur instanceof Error
-            ? erreur.message
-            : t_ui("Impossible de finaliser la connexion avec Google."),
-      };
-    }
-  }, [definir_modale_nouvel_etablissement_ouverte, ajouter_toast]);
+    },
+    [definir_modale_nouvel_etablissement_ouverte, ajouter_toast]
+  );
 
   const trouver_utilisateur_par_identifiant = useCallback(
     (identifiant: string): CompteUtilisateur | undefined => {

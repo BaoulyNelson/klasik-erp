@@ -654,7 +654,13 @@ def connexion_google_vue(request):
     if not courriel:
         return Response({"detail": "Aucun courriel dans le jeton Google."}, status=status.HTTP_400_BAD_REQUEST)
 
-    nom_affiche = str(info.get("name") or courriel.split("@")[0])[:160]
+    nom_google_brut = str(info.get("name") or "").strip()
+    if not nom_google_brut:
+        nom_google_brut = (
+            f"{str(info.get('given_name') or '').strip()} "
+            f"{str(info.get('family_name') or '').strip()}"
+        ).strip()
+    nom_affiche = (nom_google_brut or courriel.split("@")[0])[:160]
     url_photo = str(info.get("picture") or "")[:1024]
 
     utilisateur = Utilisateur.objects.filter(courriel__iexact=courriel).first()
@@ -664,9 +670,21 @@ def connexion_google_vue(request):
                 {"detail": "Ce compte utilisateur est actuellement suspendu."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        champs_maj: list[str] = []
         if url_photo and not utilisateur.url_avatar:
             utilisateur.url_avatar = url_photo
-            utilisateur.save(update_fields=["url_avatar"])
+            champs_maj.append("url_avatar")
+        if nom_google_brut and (
+            not utilisateur.nom_complet.strip()
+            or utilisateur.nom_complet.strip().lower() == courriel.split("@")[0].lower()
+        ):
+            utilisateur.nom_complet = nom_affiche
+            utilisateur.initiales_avatar = (
+                "".join(part[0].upper() for part in nom_affiche.split()[:2]) or "UG"
+            )
+            champs_maj.extend(["nom_complet", "initiales_avatar"])
+        if champs_maj:
+            utilisateur.save(update_fields=champs_maj)
     else:
         initiales = "".join(p[0].upper() for p in nom_affiche.split()[:2]) or "UG"
         utilisateur = Utilisateur.objects.create_user(

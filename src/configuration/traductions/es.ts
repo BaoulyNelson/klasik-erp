@@ -3519,6 +3519,24 @@ export const TRADUCTIONS_ES: Record<string, string> = {
   "Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.": "Acceso rápido en ventana dedicada en Android, Windows, macOS o Linux.",
   "Installer": "Instalar",
   "Mise à jour...": "Actualizando...",
-  "Une mise à jour de l’application est prête à être appliquée.": "Hay una actualización de la aplicación lista para aplicarse."
+  "Une mise à jour de l’application est prête à être appliquée.": "Hay una actualización de la aplicación lista para aplicarse.",
+  "Vos informations Google ont été récupérées. Finalisez la création de votre établissement.": "Se han recuperado tus datos de Google. Finaliza la creación de tu institución.",
+  "Créer avec votre compte Google": "Crear con tu cuenta de Google",
+  "Récupérez votre nom, prénom, courriel et photo automatiquement, sans mot de passe à créer.": "Recupera tu nombre, apellido, correo y foto automáticamente sin crear contraseña.",
+  "Connexion Google impossible.": "No se pudo iniciar sesión con Google.",
+  "Continuer avec Google": "Continuar con Google",
+  "Vos nom, prénom et téléphone seront conservés sur votre profil après création.": "Tu nombre, apellido y teléfono se guardarán en tu perfil tras la creación.",
+  "). Vos nom, prénom et téléphone seront conservés sur votre profil lors de la création.": "). Tu nombre, apellido y teléfono se guardarán en tu perfil durante la creación.",
+  "Finaliser avec votre compte Google": "Finalizar con tu cuenta de Google",
+  "Pré-remplit votre nom, prénom et courriel sans avoir à créer de mot de passe.": "Rellena automáticamente tu nombre, apellido y correo sin crear contraseña.",
+  "Téléphone du responsable (conservé sur votre profil)": "Teléfono del responsable (guardado en tu perfil)",
+  "Laissez vide pour utiliser le téléphone officiel saisi à l’étape 2 (": "Déjalo vacío para usar el teléfono oficial ingresado en el paso 2 (",
+  "Connexion Google indisponible hors ligne": "El acceso con Google no está disponible sin conexión",
+  "Impossible de charger le service de connexion Google.": "No se pudo cargar el servicio de Google.",
+  "Connexion avec Google...": "Iniciando sesión con Google...",
+  "Chargement Google...": "Cargando Google...",
+  "Compte utilisateur": "Cuenta de usuario",
+  "Numéro de téléphone du responsable invalide": "Número de teléfono del responsable no válido",
+  "Jeton Google introuvable après validation.": "No se encontró el token de Google después de la validación."
 };
 

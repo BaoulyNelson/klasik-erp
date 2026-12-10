@@ -3519,6 +3519,24 @@ export const TRADUCTIONS_EN: Record<string, string> = {
   "Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.": "Quick access in a dedicated window on Android, Windows, macOS, or Linux.",
   "Installer": "Install",
   "Mise à jour...": "Updating...",
-  "Une mise à jour de l’application est prête à être appliquée.": "An application update is ready to be applied."
+  "Une mise à jour de l’application est prête à être appliquée.": "An application update is ready to be applied.",
+  "Vos informations Google ont été récupérées. Finalisez la création de votre établissement.": "Your Google details have been loaded. Complete your institution setup.",
+  "Créer avec votre compte Google": "Create with your Google account",
+  "Récupérez votre nom, prénom, courriel et photo automatiquement, sans mot de passe à créer.": "Automatically fill your full name, email, and profile photo with no password required.",
+  "Connexion Google impossible.": "Google sign-in failed.",
+  "Continuer avec Google": "Continue with Google",
+  "Vos nom, prénom et téléphone seront conservés sur votre profil après création.": "Your name and phone number will be saved to your profile after creation.",
+  "). Vos nom, prénom et téléphone seront conservés sur votre profil lors de la création.": "). Your name and phone number will be saved to your profile upon creation.",
+  "Finaliser avec votre compte Google": "Finish with your Google account",
+  "Pré-remplit votre nom, prénom et courriel sans avoir à créer de mot de passe.": "Pre-fills your name and email without needing to create a password.",
+  "Téléphone du responsable (conservé sur votre profil)": "Administrator phone (saved to your profile)",
+  "Laissez vide pour utiliser le téléphone officiel saisi à l’étape 2 (": "Leave blank to use the official phone entered in step 2 (",
+  "Connexion Google indisponible hors ligne": "Google Sign-In is unavailable offline",
+  "Impossible de charger le service de connexion Google.": "Unable to load Google Sign-In.",
+  "Connexion avec Google...": "Signing in with Google...",
+  "Chargement Google...": "Loading Google...",
+  "Compte utilisateur": "User account",
+  "Numéro de téléphone du responsable invalide": "Invalid administrator phone number",
+  "Jeton Google introuvable après validation.": "Google token missing after validation."
 };
 

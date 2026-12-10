@@ -33,12 +33,17 @@ import {
 } from '../../modeles/erp';
 import { traiter_image_logo } from '../../utilitaires/image_logo';
 import {
+  decomposer_telephone_pour_formulaire,
   formater_numero_local,
   obtenir_indicatif_verrouille,
   valider_courriel,
   valider_fuseau_iana,
   valider_telephone_pays,
 } from '../../utilitaires/validation_metier';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { est_mode_backend_actif } from '../../services/client_api_django';
+import { BoutonConnexionGoogle } from '../authentification/BoutonConnexionGoogle';
+import { AvatarUtilisateur } from '../interface/AvatarUtilisateur';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
 import { Bouton } from '../interface/Bouton';
 import { ChampMotDePasse } from '../interface/ChampMotDePasse';
@@ -50,12 +55,15 @@ import { PanneauPaiementSaas } from '../paiements/PanneauPaiementSaas';
 
 export const ModaleNouvelEtablissement: React.FC = () => {
   const { langue, locale } = utiliserTraduction();
+  const est_en_ligne = useOnlineStatus();
+  const connexion_google_active = est_mode_backend_actif();
   const {
     modale_nouvel_etablissement_ouverte,
     definir_modale_nouvel_etablissement_ouverte,
     offre_saas_creation_selectionnee,
     configuration_plateforme,
     creer_etablissement_complet,
+    connecter_avec_google,
     utilisateur_actif,
     est_authentifie,
     utilisateurs,
@@ -95,7 +103,10 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   const [frais_scolarite_pivot_htg, definir_frais_scolarite_pivot_htg] = useState(286000);
   const [frais_inscription_pivot_htg, definir_frais_inscription_pivot_htg] = useState(42900);
   const [courriel_admin, definir_courriel_admin] = useState('');
+  const [telephone_responsable, definir_telephone_responsable] = useState('');
   const [mot_de_passe_admin, definir_mot_de_passe_admin] = useState('');
+  const [chargement_google, definir_chargement_google] = useState(false);
+  const [erreur_google, definir_erreur_google] = useState<string | null>(null);
   const [offre_saas, definir_offre_saas] =
     useState<ConfigurationEtablissement['offre_saas']>(offre_saas_creation_selectionnee);
   const [mode_activation_saas, definir_mode_activation_saas] = useState<'ESSAI_14J' | 'PAYE'>(
@@ -119,6 +130,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       definir_reference_paiement_saas('');
       definir_simuler_paiement_dev(false);
       definir_recu_paiement_etape5(null);
+      definir_erreur_google(null);
     }
   }, [modale_nouvel_etablissement_ouverte, offre_saas_creation_selectionnee]);
 
@@ -134,10 +146,38 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       definir_courriel_admin((precedent) =>
         changement_compte || !precedent.trim() ? utilisateur_actif.courriel : precedent
       );
+      definir_telephone_responsable((precedent) =>
+        changement_compte || !precedent.trim() ? utilisateur_actif.telephone || '' : precedent
+      );
       definir_mot_de_passe_admin((precedent) => (changement_compte ? '' : precedent));
+
+      if (changement_compte && utilisateur_actif.telephone?.trim()) {
+        const decomposition = decomposer_telephone_pour_formulaire(
+          utilisateur_actif.telephone,
+          code_pays
+        );
+        if (decomposition) {
+          definir_telephone_local(decomposition.telephone_local);
+          if (decomposition.code_pays !== code_pays) {
+            const profil = PROFILS_PAYS[decomposition.code_pays];
+            definir_code_pays(decomposition.code_pays);
+            definir_devise(profil.devise_defaut);
+            if (decomposition.code_pays !== 'INTL') {
+              definir_ville((precedent) => precedent || profil.ville_defaut);
+            }
+          }
+          if (decomposition.indicatif_intl) {
+            definir_indicatif_personnalise(decomposition.indicatif_intl);
+          }
+        }
+      }
+      if (changement_compte && utilisateur_actif.ville?.trim()) {
+        definir_ville(utilisateur_actif.ville.trim());
+      }
     } else if (changement_compte) {
       definir_nom_direction('');
       definir_courriel_admin('');
+      definir_telephone_responsable('');
       definir_mot_de_passe_admin('');
     }
 
@@ -148,6 +188,9 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     utilisateur_actif.id,
     utilisateur_actif.courriel,
     utilisateur_actif.nom_complet,
+    utilisateur_actif.telephone,
+    utilisateur_actif.ville,
+    code_pays,
   ]);
 
   const terminologie_apercu = obtenir_terminologie(type);
@@ -196,11 +239,24 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   const mot_de_passe_requis = !rattache_utilisateur_courant;
   const mot_de_passe_valide =
     !mot_de_passe_requis || mot_de_passe_admin.trim().length >= 8;
+  const telephone_responsable_decomp = telephone_responsable.trim()
+    ? decomposer_telephone_pour_formulaire(telephone_responsable, code_pays)
+    : null;
+  const validation_tel_responsable = telephone_responsable.trim()
+    ? valider_telephone_pays(
+        telephone_responsable_decomp?.code_pays ?? code_pays,
+        telephone_responsable,
+        telephone_responsable_decomp?.indicatif_intl ?? indicatif_personnalise
+      )
+    : null;
+  const telephone_responsable_valide =
+    !telephone_responsable.trim() || Boolean(validation_tel_responsable?.valide);
   const etape6_valide =
     nom_direction.trim().length >= 2 &&
     courriel_admin_valide &&
     !courriel_en_conflit &&
-    mot_de_passe_valide;
+    mot_de_passe_valide &&
+    telephone_responsable_valide;
 
   const gerer_selection_pays = (c: CodePays) => {
     definir_code_pays(c);
@@ -229,6 +285,26 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       definir_nom_unite_defaut('Licence 1 — Sciences Informatiques');
       definir_frais_scolarite_pivot_htg(357500);
       definir_frais_inscription_pivot_htg(42900);
+    }
+  };
+
+  const gerer_connexion_google_assistant = async (id_token: string) => {
+    if (chargement_google || !est_en_ligne) return;
+    definir_erreur_google(null);
+    definir_chargement_google(true);
+    try {
+      const resultat = await connecter_avec_google(id_token, {
+        rester_dans_assistant_creation: true,
+      });
+      if (!resultat.ok) {
+        definir_erreur_google(resultat.erreur ?? t_ui("Connexion Google impossible."));
+      }
+    } catch (erreur: unknown) {
+      definir_erreur_google(
+        erreur instanceof Error ? erreur.message : t_ui("Connexion Google impossible.")
+      );
+    } finally {
+      definir_chargement_google(false);
     }
   };
 
@@ -303,10 +379,14 @@ export const ModaleNouvelEtablissement: React.FC = () => {
 
     if (!etape6_valide) {
       ajouter_toast({
-        titre: t_ui("Compte responsable invalide"),
-        description: courriel_en_conflit
-          ? t_ui("Ce courriel administrateur existe déjà sur la plateforme.")
-          : t_ui("Renseignez un nom de responsable, un courriel valide et un mot de passe d’au moins 8 caractères."),
+        titre: !telephone_responsable_valide
+          ? t_ui("Numéro de téléphone du responsable invalide")
+          : t_ui("Compte responsable invalide"),
+        description: !telephone_responsable_valide
+          ? validation_tel_responsable?.erreur
+          : courriel_en_conflit
+            ? t_ui("Ce courriel administrateur existe déjà sur la plateforme.")
+            : t_ui("Renseignez un nom de responsable, un courriel valide et un mot de passe d’au moins 8 caractères."),
         variante: 'error',
       });
       return;
@@ -432,6 +512,11 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       libelle_periode,
     };
 
+    const telephone_fondateur_final =
+      validation_tel_responsable?.valide
+        ? validation_tel_responsable.numero_normalise
+        : validation_telephone.numero_normalise;
+
     definir_creation_en_cours(true);
     try {
       const ok = await creer_etablissement_complet(
@@ -441,7 +526,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
         {
           nom_complet: nom_direction.trim(),
           courriel: courriel_admin.trim(),
-          telephone: validation_telephone.numero_normalise,
+          telephone: telephone_fondateur_final,
           mot_de_passe: mot_de_passe_admin.trim(),
         },
         {
@@ -455,6 +540,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       definir_telephone_local('');
       definir_nom_direction('');
       definir_courriel_admin('');
+      definir_telephone_responsable('');
       definir_mot_de_passe_admin('');
       definir_url_logo(undefined);
     } finally {
@@ -541,6 +627,40 @@ export const ModaleNouvelEtablissement: React.FC = () => {
 
       {etape === 1 && (
         <div className="space-y-3">
+          {!est_authentifie && connexion_google_active ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {t_ui("Créer avec votre compte Google")}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  {t_ui("Récupérez votre nom, prénom, courriel et photo automatiquement, sans mot de passe à créer.")}
+                </p>
+                {erreur_google && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">{erreur_google}</p>
+                )}
+              </div>
+              <BoutonConnexionGoogle
+                sur_credential={gerer_connexion_google_assistant}
+                en_cours={chargement_google}
+                hors_ligne={!est_en_ligne}
+                className="shrink-0 w-full sm:w-[250px]"
+              />
+            </div>
+          ) : est_authentifie ? (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 px-3 py-2.5 flex items-center gap-2.5 text-xs">
+              <AvatarUtilisateur utilisateur={utilisateur_actif} taille="sm" />
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-emerald-900 dark:text-emerald-200 truncate">
+                  {utilisateur_actif.nom_complet} · {utilisateur_actif.courriel}
+                </p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                  {t_ui("Vos nom, prénom et téléphone seront conservés sur votre profil après création.")}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {(['PRO', 'SCOLAIRE', 'UNIVERSITE'] as TypeEtablissement[]).map((type_cand) => {
             const dictionnaire = obtenir_terminologie(type_cand);
             const est_selectionne = type === type_cand;
@@ -1119,12 +1239,35 @@ export const ModaleNouvelEtablissement: React.FC = () => {
 
       {etape === 6 && (
         <div className="space-y-3 text-xs">
-          {est_authentifie && (
-            <div className="p-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 dark:border-indigo-900/60 dark:bg-indigo-950/30 text-indigo-900 dark:text-indigo-200 text-[11px]">
-              {t_ui("Pré-rempli avec votre profil connecté (")}<strong>{utilisateur_actif.nom_complet}</strong>
-              {t_ui("). Vous pouvez modifier librement le nom ou le courriel si vous créez cet établissement pour un autre responsable.")}
+          {est_authentifie ? (
+            <div className="p-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 dark:border-indigo-900/60 dark:bg-indigo-950/30 text-indigo-900 dark:text-indigo-200 text-[11px] flex items-center gap-2.5">
+              <AvatarUtilisateur utilisateur={utilisateur_actif} taille="sm" />
+              <div>
+                {t_ui("Pré-rempli avec votre profil connecté (")}<strong>{utilisateur_actif.nom_complet}</strong>
+                {t_ui("). Vos nom, prénom et téléphone seront conservés sur votre profil lors de la création.")}
+              </div>
             </div>
-          )}
+          ) : connexion_google_active ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {t_ui("Finaliser avec votre compte Google")}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t_ui("Pré-remplit votre nom, prénom et courriel sans avoir à créer de mot de passe.")}
+                </p>
+                {erreur_google && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">{erreur_google}</p>
+                )}
+              </div>
+              <BoutonConnexionGoogle
+                sur_credential={gerer_connexion_google_assistant}
+                en_cours={chargement_google}
+                hors_ligne={!est_en_ligne}
+                className="shrink-0 w-full sm:w-[250px]"
+              />
+            </div>
+          ) : null}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold mb-1">{t_ui("Nom du responsable / fondateur *")}</label>
@@ -1166,6 +1309,28 @@ export const ModaleNouvelEtablissement: React.FC = () => {
             </div>
             <div>
               <label className="block font-semibold mb-1">
+                {t_ui("Téléphone du responsable (conservé sur votre profil)")}
+              </label>
+              <input
+                type="tel"
+                value={telephone_responsable}
+                onChange={(evenement) => definir_telephone_responsable(evenement.target.value)}
+                placeholder={validation_telephone.numero_normalise}
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              {!telephone_responsable_valide && validation_tel_responsable?.erreur ? (
+                <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                  {validation_tel_responsable.erreur}
+                </p>
+              ) : (
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {t_ui("Laissez vide pour utiliser le téléphone officiel saisi à l’étape 2 (")}
+                  {validation_telephone.numero_normalise}).
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">
                 {t_ui("Mot de passe du compte")} {mot_de_passe_requis ? '*' : t_ui("(optionnel — compte connecté)")}
               </label>
               {rattache_utilisateur_courant ? (
@@ -1193,7 +1358,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                 </>
               )}
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <div className="flex items-center justify-between mb-1">
                 <label className="block font-semibold">{t_ui("Formule SaaS & Statut")}</label>
                 <button

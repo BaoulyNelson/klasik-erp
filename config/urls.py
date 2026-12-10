@@ -2,11 +2,13 @@
 import base64
 import binascii
 import json
+import logging
 from pathlib import Path
 import struct
 
 from django.conf import settings
 from django.contrib import admin
+from django.db.utils import OperationalError, ProgrammingError
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.urls import include, path, re_path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
@@ -14,9 +16,16 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from comptes.views import revoquer_jeton_rafraichissement, supprimer_cookies_jwt
 from config.context_processors import normaliser_code_langue_plateforme
+from config.pwa_branding import (
+    construire_manifeste_plateforme,
+    extraire_logo_plateforme,
+    injecter_marque_dans_html_frontend,
+    obtenir_configuration_plateforme,
+)
 from etablissements.models import ConfigurationPlateforme
 
 URL_FRONTEND_ACCUEIL = f"{settings.FRONTEND_URL}/?source=admin"
+logger = logging.getLogger(__name__)
 admin.site.site_url = URL_FRONTEND_ACCUEIL
 admin.site.site_header = "Klasik ERP"
 admin.site.site_title = "Klasik ERP"
@@ -50,6 +59,41 @@ TYPES_MIME_PWA = {
 }
 
 FICHIERS_PWA_SANS_CACHE = {"sw.js", "registerSW.js", "manifest.webmanifest"}
+
+
+def servir_logo_site_dynamique(_request):
+    config = obtenir_configuration_plateforme()
+    url_logo = (config.url_logo or "").strip() if config else ""
+    if url_logo.startswith(("http://", "https://", "/")):
+        return HttpResponseRedirect(url_logo)
+
+    extrait = extraire_logo_plateforme(url_logo)
+    if not extrait:
+        raise Http404("Aucun logo personnalisé valide n’est configuré.")
+
+    contenu, mime = extrait
+    reponse = HttpResponse(contenu, content_type=mime)
+    reponse["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return reponse
+
+
+def servir_manifeste_pwa(_request):
+    if not settings.SERVE_FRONTEND:
+        raise Http404
+
+    fichier = settings.BASE_DIR / "dist" / "manifest.webmanifest"
+    if not fichier.is_file():
+        raise Http404("Fichier manifest.webmanifest introuvable.")
+
+    manifeste_base = json.loads(fichier.read_text(encoding="utf-8"))
+    config = obtenir_configuration_plateforme()
+    manifeste = construire_manifeste_plateforme(manifeste_base, config)
+    reponse = HttpResponse(
+        json.dumps(manifeste, ensure_ascii=False),
+        content_type="application/manifest+json; charset=utf-8",
+    )
+    reponse["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return reponse
 
 
 def _logo_png_plateforme():
@@ -104,6 +148,9 @@ def servir_fichier_racine_pwa(_request, nom_fichier: str):
         raise Http404
 
     nom_propre = Path(nom_fichier).name
+    if nom_propre == "manifest.webmanifest":
+        return servir_manifeste_pwa(_request)
+
     cibles = [settings.BASE_DIR / "dist" / nom_propre, settings.BASE_DIR / "public" / nom_propre]
     fichier = next((p for p in cibles if p.is_file()), None)
     if fichier is None:
@@ -111,27 +158,6 @@ def servir_fichier_racine_pwa(_request, nom_fichier: str):
 
     contenu = fichier.read_bytes()
     type_mime = TYPES_MIME_PWA.get(fichier.suffix.lower(), "application/octet-stream")
-    if nom_propre == "manifest.webmanifest":
-        manifeste = json.loads(contenu)
-        logo = _logo_png_plateforme()
-        if logo:
-            icones_maskables = []
-            for icone in manifeste.get("icons", []):
-                finalites = str(icone.get("purpose", "any")).split()
-                if "maskable" in finalites:
-                    icone_maskable = dict(icone)
-                    icone_maskable["purpose"] = "maskable"
-                    icones_maskables.append(icone_maskable)
-            manifeste["icons"] = [
-                {
-                    "src": "/pwa-icon.svg",
-                    "sizes": "any",
-                    "type": "image/svg+xml",
-                    "purpose": "any",
-                },
-                *icones_maskables,
-            ]
-            contenu = json.dumps(manifeste, ensure_ascii=False).encode("utf-8")
 
     reponse = HttpResponse(contenu, content_type=type_mime)
     if nom_propre in FICHIERS_PWA_SANS_CACHE:
@@ -156,7 +182,17 @@ def servir_frontend_vue(_request, chemin=""):
     index = settings.BASE_DIR / "dist" / "index.html"
     if not index.is_file():
         raise Http404("Le build frontend dist/index.html est introuvable.")
-    reponse = HttpResponse(index.read_bytes(), content_type="text/html; charset=utf-8")
+    html_brut = index.read_text(encoding="utf-8")
+    try:
+        configuration = obtenir_configuration_plateforme()
+    except (OperationalError, ProgrammingError):
+        logger.warning(
+            "Configuration de marque indisponible; le frontend utilise sa marque par défaut.",
+            exc_info=True,
+        )
+        configuration = None
+    html_personnalise = injecter_marque_dans_html_frontend(html_brut, configuration)
+    reponse = HttpResponse(html_personnalise, content_type="text/html; charset=utf-8")
     reponse["Cache-Control"] = "no-cache"
     return reponse
 
@@ -187,6 +223,7 @@ urlpatterns = [
         name="swagger-ui",
     ),
     path("api/", include("api.urls")),
+    path("site-logo", servir_logo_site_dynamique, name="site-logo"),
     path("pwa-icon.svg", servir_icone_pwa, name="pwa-platform-icon"),
     re_path(
         r"^(?P<nom_fichier>(?:sw\.js|registerSW\.js|manifest\.webmanifest|workbox-[A-Za-z0-9_-]+\.js|offline\.html|favicon\.ico|icon\.svg|apple-touch-icon\.png|pwa-192x192\.png|pwa-512x512\.png|pwa-maskable-512x512\.png|screenshot-wide\.png|screenshot-narrow\.png))$",

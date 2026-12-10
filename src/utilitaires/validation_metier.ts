@@ -99,6 +99,60 @@ export function extraire_indicatif_et_local(
   return { indicatif: INDICATIFS_INTERNATIONAUX[0].indicatif, local: propre };
 }
 
+export function decomposer_telephone_pour_formulaire(
+  telephone_complet: string,
+  code_pays_prefere?: CodePays
+): { code_pays: CodePays; indicatif_intl?: string; telephone_local: string } | null {
+  const propre = (telephone_complet || '').trim();
+  if (!propre) return null;
+
+  const profils_tries = (Object.entries(PROFILS_PAYS) as [CodePays, (typeof PROFILS_PAYS)[CodePays]][])
+    .filter(([code]) => code !== 'INTL')
+    .sort((a, b) => b[1].indicatif_telephonique.length - a[1].indicatif_telephonique.length);
+
+  if (code_pays_prefere && code_pays_prefere !== 'INTL') {
+    const pref = PROFILS_PAYS[code_pays_prefere];
+    if (pref && propre.startsWith(pref.indicatif_telephonique)) {
+      const chiffres = propre.slice(pref.indicatif_telephonique.length).replace(/\D/g, '').slice(0, 12);
+      if (chiffres) {
+        return { code_pays: code_pays_prefere, telephone_local: formater_numero_local(chiffres) };
+      }
+    }
+  }
+
+  for (const [code, profil] of profils_tries) {
+    if (propre.startsWith(profil.indicatif_telephonique)) {
+      const chiffres = propre.slice(profil.indicatif_telephonique.length).replace(/\D/g, '').slice(0, 12);
+      if (chiffres) {
+        return { code_pays: code, telephone_local: formater_numero_local(chiffres) };
+      }
+    }
+  }
+
+  const ind_tries = [...INDICATIFS_INTERNATIONAUX].sort(
+    (a, b) => b.indicatif.length - a.indicatif.length
+  );
+  for (const item of ind_tries) {
+    if (propre.startsWith(item.indicatif)) {
+      const chiffres = propre.slice(item.indicatif.length).replace(/\D/g, '').slice(0, 12);
+      if (chiffres) {
+        return {
+          code_pays: 'INTL',
+          indicatif_intl: item.indicatif,
+          telephone_local: formater_numero_local(chiffres),
+        };
+      }
+    }
+  }
+
+  const chiffres_bruts = propre.replace(/\D/g, '').slice(0, 12);
+  if (!chiffres_bruts) return null;
+  return {
+    code_pays: code_pays_prefere ?? 'INTL',
+    telephone_local: formater_numero_local(chiffres_bruts),
+  };
+}
+
 export function formater_numero_local(chiffres: string): string {
   const brut = chiffres.replace(/\D/g, '');
   if (brut.length <= 4) return brut;

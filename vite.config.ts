@@ -86,11 +86,20 @@ export default defineConfig(({mode}) => {
             /^\/admin\//,
             /^\/static\/admin\//,
             /^\/media\//,
+            /^\/site-logo/,
           ],
           runtimeCaching: [
             {
               urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/(?:manifest\.webmanifest|site-logo)(?:\?.*)?$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'plateforme-branding-dynamique',
+                networkTimeoutSeconds: 4,
+              },
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

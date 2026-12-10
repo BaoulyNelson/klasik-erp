@@ -36,6 +36,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AvatarUtilisateur } from '../../composants/interface/AvatarUtilisateur';
 import { BadgeTypeEtablissement } from '../../composants/interface/BadgeTypeEtablissement';
 import { Bouton } from '../../composants/interface/Bouton';
 import { Carte } from '../../composants/interface/Carte';
@@ -78,7 +79,7 @@ import {
   formater_date_fr,
   formater_montant,
 } from '../../services/service_donnees';
-import { traiter_image_logo } from '../../utilitaires/image_logo';
+import { traiter_logo_plateforme_carre } from '../../utilitaires/image_logo';
 
 type OngletPlateforme = 'reseau' | 'forfaits' | 'utilisateurs' | 'marque';
 type FiltreSecuriteUtilisateur =
@@ -112,6 +113,7 @@ function convertir_compte_en_plateforme(utilisateur: CompteUtilisateur): Utilisa
     courriel: utilisateur.courriel,
     telephone: utilisateur.telephone,
     initiales_avatar: utilisateur.initiales_avatar,
+    url_avatar: utilisateur.url_avatar,
     poste: utilisateur.poste,
     langue_preferee: utilisateur.langue_preferee,
     est_super_admin_plateforme: Boolean(utilisateur.est_super_admin_plateforme),
@@ -714,7 +716,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
     const fichier = e.target.files?.[0];
     if (!fichier) return;
     try {
-      const url_donnees = await traiter_image_logo(fichier, 256);
+      const url_donnees = await traiter_logo_plateforme_carre(fichier, 256);
       definir_ebauche((precedent) => ({ ...precedent, url_logo: url_donnees }));
       mettre_a_jour_configuration_plateforme({ url_logo: url_donnees });
     } catch (erreur) {
@@ -1894,9 +1896,11 @@ export const VueAdministrationPlateforme: React.FC = () => {
                       >
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                              {utilisateur.initiales_avatar}
-                            </div>
+                            <AvatarUtilisateur
+                              utilisateur={utilisateur}
+                              taille="md"
+                              className="w-8 h-8 text-[11px]"
+                            />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -2528,6 +2532,22 @@ export const VueAdministrationPlateforme: React.FC = () => {
       >
         {utilisateur_fiche && (
           <div className="space-y-4 text-xs">
+            <div className="flex items-center gap-3">
+              <AvatarUtilisateur utilisateur={utilisateur_fiche} taille="lg" />
+              <div className="min-w-0">
+                <div className="text-sm font-display font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {utilisateur_fiche.nom_complet}
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                  {utilisateur_fiche.courriel}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {utilisateur_fiche.est_super_admin_plateforme
+                    ? t_ui("Super-administrateur plateforme")
+                    : utilisateur_fiche.poste || t_ui("Compte utilisateur")}
+                </div>
+              </div>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/70 dark:bg-slate-950/40">
               <div>
                 <div className="text-slate-400">{t_ui("Téléphone")}</div>

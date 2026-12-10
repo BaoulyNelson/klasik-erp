@@ -3519,6 +3519,24 @@ export const TRADUCTIONS_HT: Record<string, string> = {
   "Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.": "Aksè rapid nan yon fenèt apa sou Android, Windows, macOS oswa Linux.",
   "Installer": "Enstale",
   "Mise à jour...": "Ap mete ajou...",
-  "Une mise à jour de l’application est prête à être appliquée.": "Gen yon mizajou aplikasyon an ki pare pou aplike."
+  "Une mise à jour de l’application est prête à être appliquée.": "Gen yon mizajou aplikasyon an ki pare pou aplike.",
+  "Vos informations Google ont été récupérées. Finalisez la création de votre établissement.": "Enfòmasyon Google ou yo rekipere. Fini kreyasyon etablisman ou an.",
+  "Créer avec votre compte Google": "Kreye ak kont Google ou",
+  "Récupérez votre nom, prénom, courriel et photo automatiquement, sans mot de passe à créer.": "Rekipere non, siyati, imèl ak foto ou otomatikman, san w pa bezwen kreye modpas.",
+  "Connexion Google impossible.": "Koneksyon Google enposib.",
+  "Continuer avec Google": "Kontinye ak Google",
+  "Vos nom, prénom et téléphone seront conservés sur votre profil après création.": "Non, siyati ak telefòn ou ap konsève sou pwofil ou apre kreyasyon an.",
+  "). Vos nom, prénom et téléphone seront conservés sur votre profil lors de la création.": "). Non, siyati ak telefòn ou ap konsève sou pwofil ou pandan kreyasyon an.",
+  "Finaliser avec votre compte Google": "Fini ak kont Google ou",
+  "Pré-remplit votre nom, prénom et courriel sans avoir à créer de mot de passe.": "Pre-ranpli non, siyati ak imèl ou san w pa bezwen kreye modpas.",
+  "Téléphone du responsable (conservé sur votre profil)": "Telefòn responsab la (konsève sou pwofil ou)",
+  "Laissez vide pour utiliser le téléphone officiel saisi à l’étape 2 (": "Kite l vid pou itilize telefòn ofisyèl ou te mete nan etap 2 a (",
+  "Connexion Google indisponible hors ligne": "Koneksyon Google pa disponib lè pa gen entènèt",
+  "Impossible de charger le service de connexion Google.": "Enposib pou chaje sèvis Google la.",
+  "Connexion avec Google...": "Ap konekte ak Google...",
+  "Chargement Google...": "Ap chaje Google...",
+  "Compte utilisateur": "Kont itilizatè",
+  "Numéro de téléphone du responsable invalide": "Nimewo telefòn responsab la pa valab",
+  "Jeton Google introuvable après validation.": "Yo pa jwenn jeton Google la apre validasyon an."
 };
 

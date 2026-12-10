@@ -78,7 +78,9 @@ Pour servir le frontend et l’API Django sur le même domaine en production, ac
 
 La connexion Google utilise Google Identity Services, sans Firebase Auth. Configurez `DJANGO_GOOGLE_CLIENT_ID` avec l’identifiant OAuth de type **Application Web** dans l’environnement privé de Django, puis ajoutez l’origine exacte de l’application (par exemple `https://erp.clairlivre.com`) aux **Origines JavaScript autorisées** de ce client dans Google Cloud Console. Le frontend récupère cet identifiant public via `/api/auth/google/config/`; Django vérifie ensuite le jeton Google avant d’émettre ses propres cookies JWT.
 
-L’administration du backend utilise le nom et l’icône Klasik ERP (`public/icon.svg`) dans son en-tête et l’onglet du navigateur.
+L’onglet **Identité & Marque blanche** de l’administration plateforme permet de définir le nom, le logo et les couleurs de la marque. Avec le frontend servi par Django (`DJANGO_SERVE_FRONTEND=true`), ces réglages alimentent aussi le titre du navigateur, les icônes et le manifeste PWA. Sans logo compatible, les icônes Klasik ERP par défaut sont conservées.
+
+L’administration backend reprend cette identité de marque; en l’absence de personnalisation, elle conserve le nom et l’icône Klasik ERP (`public/icon.svg`).
 
 ## Documentation API (OpenAPI / Swagger) & fonctionnalités avancées
 

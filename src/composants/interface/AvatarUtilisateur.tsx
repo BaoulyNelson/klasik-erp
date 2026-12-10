@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { CompteUtilisateur } from '../../modeles/erp';
-import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
+import { utiliserTraduction } from '../../configuration/internationalisation';
 
 interface ProprietesAvatarUtilisateur {
   utilisateur: Pick<CompteUtilisateur, 'nom_complet' | 'initiales_avatar' | 'url_avatar'>;
@@ -22,16 +22,25 @@ export const AvatarUtilisateur: React.FC<ProprietesAvatarUtilisateur> = ({
   className = '',
 }) => {
   utiliserTraduction();
-  const classe_taille = CLASSES_TAILLES[taille];
+  const [erreur_image, definir_erreur_image] = useState(false);
 
-  if (utilisateur.url_avatar) {
+  useEffect(() => {
+    definir_erreur_image(false);
+  }, [utilisateur.url_avatar]);
+
+  const classe_taille = CLASSES_TAILLES[taille];
+  const url_propre = utilisateur.url_avatar?.trim();
+
+  if (url_propre && !erreur_image) {
     return (
       <div
         className={`${classe_taille} overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0 ring-1 ring-slate-200 dark:ring-slate-700 ${className}`}
       >
         <img
-          src={utilisateur.url_avatar}
+          src={url_propre}
           alt={utilisateur.nom_complet}
+          referrerPolicy="no-referrer"
+          onError={() => definir_erreur_image(true)}
           className="w-full h-full object-cover"
         />
       </div>
