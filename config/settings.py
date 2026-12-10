@@ -164,7 +164,10 @@ def _construire_configuration_base_de_donnees(
 
     configuration.update(
         {
-            "OPTIONS": {"charset": "utf8mb4"},
+            "OPTIONS": {
+                "charset": "utf8mb4",
+                "sql_mode": "STRICT_TRANS_TABLES",
+            },
             "CONN_MAX_AGE": 240,
             "CONN_HEALTH_CHECKS": True,
         }

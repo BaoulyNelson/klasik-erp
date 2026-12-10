@@ -41,7 +41,13 @@ class TestsConfigurationBaseDeDonnees(SimpleTestCase):
         self.assertEqual(configuration["NAME"], "baoulynelson$klasik_erp")
         self.assertEqual(configuration["PASSWORD"], "mot@de=passe")
         self.assertEqual(configuration["PORT"], "3306")
-        self.assertEqual(configuration["OPTIONS"], {"charset": "utf8mb4"})
+        self.assertEqual(
+            configuration["OPTIONS"],
+            {
+                "charset": "utf8mb4",
+                "sql_mode": "STRICT_TRANS_TABLES",
+            },
+        )
         self.assertEqual(configuration["CONN_MAX_AGE"], 240)
         self.assertTrue(configuration["CONN_HEALTH_CHECKS"])
 
