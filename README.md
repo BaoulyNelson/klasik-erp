@@ -57,7 +57,7 @@ Remplacez les valeurs d'exemple par celles fournies dans **Databases**. Le nom c
    VITE_API_PROXY="http://127.0.0.1:8000"
    FRONTEND_URL="http://127.0.0.1:3000"
    ```
-   `FRONTEND_URL` permet au lien « Voir le site » de l’admin Django de revenir à l’accueil sans fermer la session; le bouton « Mon espace » permet ensuite de reprendre la console.
+   `FRONTEND_URL` permet au lien « Voir le site » de l’admin Django de revenir à l’accueil sans fermer la session; le bouton « Mon espace » permet ensuite de reprendre la console. `APP_URL` sert de valeur de repli uniquement lorsque `FRONTEND_URL` est absent.
 2. **En direct vers le domaine API (production ou CORS)** :
    ```env
    VITE_API_URL="http://127.0.0.1:8000"
@@ -82,7 +82,7 @@ L’administration du backend utilise le nom et l’icône Klasik ERP (`public/i
 
 - **Schéma OpenAPI** : `GET /api/schema/`
 - **Interface Swagger UI** : `GET /api/docs/` (ouverte en local avec `DJANGO_DEBUG=true` ou via `DJANGO_EXPOSE_API_DOCS=true`, sinon réservée aux sessions authentifiées)
-- **Réinitialisation mot de passe par code OTP** : `POST /api/auth/password/reset/` et `POST /api/auth/password/reset/confirm/` (code 6 chiffres haché SHA-256, validité 15 min, verrouillage après 5 tentatives). Configurez `DJANGO_EMAIL_*` dans `.env` pour l'envoi SMTP en production (console backend par défaut en développement).
+- **Réinitialisation mot de passe par code OTP** : `POST /api/auth/password/reset/` et `POST /api/auth/password/reset/confirm/` (code 6 chiffres haché SHA-256, validité 15 min, verrouillage après 5 tentatives). Configurez `DJANGO_EMAIL_*` dans `.env` pour l'envoi SMTP en production (console backend par défaut en développement). Choisissez `DJANGO_EMAIL_USE_TLS` ou `DJANGO_EMAIL_USE_SSL`, jamais les deux. `DJANGO_DEFAULT_FROM_EMAIL` est prioritaire sur son alias `DEFAULT_FROM_EMAIL`; `SERVER_EMAIL` configure l'expéditeur des courriels d'erreur Django.
 - **Stockage sécurisé de fichiers multi-tenant** : `POST /api/etablissements/<id>/fichiers/` (limite 25 Mo, filtrage extensions actives, journal d'audit) et `GET /api/fichiers/<uuid>/` (`X-Content-Type-Options: nosniff`, accès isolé à l'établissement).
 
 ## Provisionnement rapide d'un compte de test
