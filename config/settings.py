@@ -1,4 +1,5 @@
 """Configuration principale Django / DRF de Klasik ERP."""
+import mimetypes
 import os
 from collections.abc import Mapping
 from datetime import timedelta
@@ -9,6 +10,8 @@ from urllib.parse import unquote, urlparse
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
+
+mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
