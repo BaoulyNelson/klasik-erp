@@ -9,8 +9,13 @@ interface EtatPwaPartage {
   invite_differee: EvenementInstallationPwa | null;
   est_installe: boolean;
   est_ios: boolean;
-  est_installation_manuelle: boolean;
   banniere_reportee: boolean;
+}
+
+declare global {
+  interface Window {
+    __klasikPwaInstallPrompt?: EvenementInstallationPwa | null;
+  }
 }
 
 function detecter_mode_autonome(): boolean {
@@ -32,17 +37,10 @@ function detecter_ios(): boolean {
   return est_appareil_apple || est_ipad_os;
 }
 
-function detecter_installation_manuelle(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (detecter_mode_autonome() || detecter_ios()) return false;
-  return true;
-}
-
 let etat_global: EtatPwaPartage = {
   invite_differee: null,
   est_installe: detecter_mode_autonome(),
   est_ios: detecter_ios(),
-  est_installation_manuelle: detecter_installation_manuelle(),
   banniere_reportee: false,
 };
 
@@ -58,15 +56,15 @@ function initialiser_ecouteurs_pwa() {
   initialise = true;
 
   etat_global = {
-    invite_differee: etat_global.invite_differee,
+    invite_differee: window.__klasikPwaInstallPrompt ?? etat_global.invite_differee,
     est_installe: detecter_mode_autonome(),
     est_ios: detecter_ios(),
-    est_installation_manuelle: detecter_installation_manuelle(),
     banniere_reportee: false,
   };
 
   window.addEventListener('beforeinstallprompt', (evenement: Event) => {
     evenement.preventDefault();
+    window.__klasikPwaInstallPrompt = evenement as EvenementInstallationPwa;
     etat_global = {
       ...etat_global,
       invite_differee: evenement as EvenementInstallationPwa,
@@ -79,9 +77,9 @@ function initialiser_ecouteurs_pwa() {
       ...etat_global,
       est_installe: true,
       invite_differee: null,
-      est_installation_manuelle: false,
       banniere_reportee: true,
     };
+    window.__klasikPwaInstallPrompt = null;
     notifier_ecouteurs();
   });
 
@@ -93,9 +91,9 @@ function initialiser_ecouteurs_pwa() {
           ...etat_global,
           est_installe: true,
           invite_differee: null,
-          est_installation_manuelle: false,
           banniere_reportee: true,
         };
+        window.__klasikPwaInstallPrompt = null;
         notifier_ecouteurs();
       }
     });
@@ -135,6 +133,7 @@ export function usePWAInstall() {
         invite_differee: null,
         banniere_reportee: true,
       };
+      window.__klasikPwaInstallPrompt = null;
       notifier_ecouteurs();
       return 'accepted';
     }
@@ -146,7 +145,6 @@ export function usePWAInstall() {
     est_installable: !!etat_global.invite_differee,
     est_installe: etat_global.est_installe,
     est_ios: etat_global.est_ios,
-    est_installation_manuelle: etat_global.est_installation_manuelle,
     banniere_reportee: etat_global.banniere_reportee,
     installer,
     reporter_banniere,

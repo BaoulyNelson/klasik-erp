@@ -3508,7 +3508,6 @@ export const TRADUCTIONS_ES: Record<string, string> = {
   "Application installable (PWA)": "Aplicación instalable (PWA)",
   "Application prête pour une utilisation hors ligne": "Aplicación lista para uso sin conexión",
   "Appuyez sur Partager puis « Sur l’écran d’accueil ».": "Toque Compartir y luego «Añadir a la pantalla de inicio».",
-  "Dans le menu du navigateur, choisissez « Installer l’application » ou « Ajouter à l’écran d’accueil ».": "En el menú del navegador, elija «Instalar aplicación» o «Añadir a la pantalla de inicio».",
   "Connexion rétablie": "Conexión restablecida",
   "Installer {p0}": "Instalar {p0}",
   "Installer l’application": "Instalar la aplicación",
@@ -3518,7 +3517,6 @@ export const TRADUCTIONS_ES: Record<string, string> = {
   "Une nouvelle version est disponible": "Hay una nueva versión disponible",
   "Vous êtes hors ligne. Certaines fonctionnalités sont indisponibles": "Estás sin conexión. Algunas funciones no están disponibles",
   "Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.": "Acceso rápido en ventana dedicada en Android, Windows, macOS o Linux.",
-  "Dans la barre d’adresse ou le menu (⋮) du navigateur, cliquez sur « Installer l’application ».": "En la barra de direcciones o el menú (⋮) del navegador, haz clic en «Instalar aplicación».",
   "Installer": "Instalar",
   "Mise à jour...": "Actualizando...",
   "Une mise à jour de l’application est prête à être appliquée.": "Hay una actualización de la aplicación lista para aplicarse."

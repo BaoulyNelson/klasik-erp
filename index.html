@@ -3,6 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      window.addEventListener('beforeinstallprompt', (event) => {
+        event.preventDefault();
+        window.__klasikPwaInstallPrompt = event;
+      });
+    </script>
     <title>Klasik ERP — Gestion éducative multi-établissements</title>
     <meta name="description" content="Plateforme ERP SaaS multi-établissements internationale pour écoles professionnelles, établissements scolaires et universités LMD. Multi-pays, multi-devises et multilingue." />
     <meta property="og:title" content="Klasik ERP — Gestion éducative multi-établissements mondiale" />

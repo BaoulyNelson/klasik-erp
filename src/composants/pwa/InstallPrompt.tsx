@@ -11,7 +11,6 @@ export const InstallPrompt: React.FC = () => {
     est_installable,
     est_installe,
     est_ios,
-    est_installation_manuelle,
     banniere_reportee,
     installer,
     reporter_banniere,
@@ -19,7 +18,7 @@ export const InstallPrompt: React.FC = () => {
   const [guide_installation_ouvert, definir_guide_installation_ouvert] = useState(false);
 
   if (est_installe || banniere_reportee) return null;
-  if (!est_installable && !est_ios && !est_installation_manuelle) return null;
+  if (!est_installable && !est_ios) return null;
 
   const position_basse =
     mode_affichage === 'espace_travail' ? 'bottom-20 md:bottom-5' : 'bottom-4 sm:bottom-6';
@@ -28,13 +27,10 @@ export const InstallPrompt: React.FC = () => {
 
   const gerer_clic_installer = async () => {
     if (est_installable) {
-      const resultat = await installer();
-      if (resultat === 'unavailable') {
-        definir_guide_installation_ouvert((v) => !v);
-      }
+      await installer();
       return;
     }
-    definir_guide_installation_ouvert((v) => !v);
+    if (est_ios) definir_guide_installation_ouvert((v) => !v);
   };
 
   return (
@@ -75,18 +71,12 @@ export const InstallPrompt: React.FC = () => {
             </button>
           </div>
 
-          {guide_installation_ouvert && !est_installable && (
+          {guide_installation_ouvert && est_ios && (
             <div className="mt-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
-              {est_ios ? (
-                <div className="flex items-center gap-1.5 font-medium">
-                  <Share className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>{t_ui("Appuyez sur Partager puis « Sur l’écran d’accueil ».")}</span>
-                </div>
-              ) : (
-                <span>
-                  {t_ui("Dans la barre d’adresse ou le menu (⋮) du navigateur, cliquez sur « Installer l’application ».")}
-                </span>
-              )}
+              <div className="flex items-center gap-1.5 font-medium">
+                <Share className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{t_ui("Appuyez sur Partager puis « Sur l’écran d’accueil ».")}</span>
+              </div>
             </div>
           )}
 

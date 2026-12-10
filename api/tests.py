@@ -1,7 +1,11 @@
 """Tests automatisés de validation ISO, RBAC multi-tenant, isolation BOLA/FK, verrouillages et sécurité SaaS."""
+import base64
 from datetime import date, timedelta
+import json
 from pathlib import Path
+import struct
 import tempfile
+import zlib
 
 from django.conf import settings
 from django.core.cache import cache
@@ -149,6 +153,68 @@ class TestsValidateursInternationaux(TestCase):
         res = calculer_bulletin_paie(salaire_base_htg=25000, primes_htg=5000, retenues_htg=2500)
         self.assertEqual(res["montant_brut_htg"], 30000.0)
         self.assertEqual(res["montant_net_htg"], 27500.0)
+
+
+class TestsManifestePwa(TestCase):
+    def test_manifestes_et_icone_utilisent_le_logo_png_de_la_plateforme(self):
+        def bloc_png(type_bloc, donnees):
+            contenu_bloc = type_bloc + donnees
+            return (
+                struct.pack(">I", len(donnees))
+                + contenu_bloc
+                + struct.pack(">I", zlib.crc32(contenu_bloc) & 0xFFFFFFFF)
+            )
+
+        image_png = (
+            b"\x89PNG\r\n\x1a\n"
+            + bloc_png(b"IHDR", struct.pack(">IIBBBBB", 256, 171, 8, 6, 0, 0, 0))
+            + bloc_png(b"IDAT", zlib.compress(b"\x00" + b"\x00\x00\x00\xff" * 256 * 171))
+            + bloc_png(b"IEND", b"")
+        )
+        logo_base64 = base64.b64encode(image_png).decode("ascii")
+        ConfigurationPlateforme.objects.create(
+            pk=1,
+            url_logo=f"data:image/png;base64,{logo_base64}",
+        )
+
+        with tempfile.TemporaryDirectory() as dossier:
+            repertoire_dist = Path(dossier) / "dist"
+            repertoire_dist.mkdir()
+            (repertoire_dist / "manifest.webmanifest").write_text(
+                json.dumps(
+                    {
+                        "name": "Klasik ERP",
+                        "icons": [
+                            {
+                                "src": "/pwa-192x192.png",
+                                "sizes": "192x192",
+                                "type": "image/png",
+                                "purpose": "any",
+                            },
+                            {
+                                "src": "/pwa-maskable-512x512.png",
+                                "sizes": "512x512",
+                                "type": "image/png",
+                                "purpose": "maskable",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with override_settings(SERVE_FRONTEND=True, BASE_DIR=Path(dossier)):
+                response_manifest = self.client.get("/manifest.webmanifest")
+                self.assertEqual(response_manifest.status_code, 200)
+                icones = json.loads(response_manifest.content)["icons"]
+                self.assertEqual(icones[0]["src"], "/pwa-icon.svg")
+                self.assertEqual(icones[0]["sizes"], "any")
+                self.assertEqual(icones[1]["purpose"], "maskable")
+
+                response_icone = self.client.get("/pwa-icon.svg")
+                self.assertEqual(response_icone.status_code, 200)
+                self.assertEqual(response_icone["Content-Type"], "image/svg+xml; charset=utf-8")
+                self.assertIn(b'width="512" height="512"', response_icone.content)
+                self.assertIn(logo_base64.encode("ascii"), response_icone.content)
 
 
 class TestsSecuriteEtIsolationApi(TestCase):
