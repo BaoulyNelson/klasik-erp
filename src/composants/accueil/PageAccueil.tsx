@@ -178,14 +178,14 @@ export const PageAccueil: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
+    <div className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
       {/* Barre de navigation publique */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <LogoPlateforme configuration={configuration_plateforme} taille="moyen" />
-            <div>
-              <span className="font-display font-bold text-base tracking-tight whitespace-nowrap">
+            <div className="min-w-0">
+              <span className="font-display font-bold text-sm sm:text-base tracking-tight truncate block 2xl:inline">
                 {configuration_plateforme.nom_plateforme}
               </span>
               <span className="hidden 2xl:inline-block ml-2 text-xs text-slate-500 dark:text-slate-400">
@@ -221,12 +221,12 @@ export const PageAccueil: React.FC = () => {
             </a>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <select
               aria-label={t_ui("Langue")}
               value={langue_active}
               onChange={(e) => definir_langue_active(e.target.value as LangueSupportee)}
-              className="px-2 py-1.5 text-[11px] font-mono font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 cursor-pointer"
+              className="px-1.5 sm:px-2 py-1.5 text-[11px] font-mono font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 cursor-pointer"
             >
               {OPTIONS_LANGUES.map((langue) => (
                 <option key={langue.code} value={langue.code}>
@@ -238,7 +238,7 @@ export const PageAccueil: React.FC = () => {
               type="button"
               onClick={basculer_theme}
               aria-label={theme === 'sombre' ? t_ui("Passer en mode clair") : t_ui("Passer en mode sombre")}
-              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-1.5 sm:p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               {theme === 'sombre' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -250,27 +250,30 @@ export const PageAccueil: React.FC = () => {
                     taille="sm"
                     onClick={() => definir_mode_affichage('espace_travail')}
                   >
-                    <span className="whitespace-nowrap">
+                    <span className="whitespace-nowrap truncate max-w-[130px] sm:max-w-none">
                       {textes.btn_mon_espace} (
                       {utilisateur_actif.est_super_admin_plateforme
                         ? t_ui("Console SaaS")
                         : etablissement_actif.nom_court}
                       )
                     </span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 shrink-0" />
                   </Bouton>
                 ) : (
                   configuration_plateforme.autoriser_creation_autonome && (
-                    <Bouton
-                      variante="principal"
-                      taille="sm"
-                      onClick={ouvrir_creation_etablissement}
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span className="whitespace-nowrap">{textes.btn_creer_etablissement}</span>
-                    </Bouton>
+                    <span className="hidden sm:inline-flex">
+                      <Bouton
+                        variante="principal"
+                        taille="sm"
+                        onClick={ouvrir_creation_etablissement}
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span className="whitespace-nowrap">{textes.btn_creer_etablissement}</span>
+                      </Bouton>
+                    </span>
                   )
                 )}
+                <BoutonInstallationPwa variante="secondaire" taille="sm" icone_uniquement />
                 <Bouton
                   variante="fantome"
                   taille="sm"
@@ -293,17 +296,19 @@ export const PageAccueil: React.FC = () => {
                 >
                   {textes.btn_connexion}
                 </Bouton>
+                <BoutonInstallationPwa variante="secondaire" taille="sm" icone_uniquement />
                 {configuration_plateforme.autoriser_creation_autonome && (
-                  <Bouton
-                    variante="principal"
-                    taille="sm"
-                    onClick={ouvrir_creation_etablissement}
-                    className="whitespace-nowrap"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span className="hidden sm:inline">{textes.btn_creer_etablissement}</span>
-                    <span className="sm:hidden">{t_ui("Créer")}</span>
-                  </Bouton>
+                  <span className="hidden sm:inline-flex">
+                    <Bouton
+                      variante="principal"
+                      taille="sm"
+                      onClick={ouvrir_creation_etablissement}
+                      className="whitespace-nowrap"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{textes.btn_creer_etablissement}</span>
+                    </Bouton>
+                  </span>
                 )}
               </>
             )}

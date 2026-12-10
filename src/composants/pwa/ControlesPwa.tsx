@@ -10,6 +10,7 @@ interface ProprietesBoutonInstallationPwa {
   variante?: 'principal' | 'secondaire' | 'fantome';
   taille?: 'sm' | 'md';
   toujours_libelle?: boolean;
+  icone_uniquement?: boolean;
   className?: string;
 }
 
@@ -17,6 +18,7 @@ export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = 
   variante = 'secondaire',
   taille = 'sm',
   toujours_libelle = false,
+  icone_uniquement = false,
   className = '',
 }) => {
   utiliserTraduction();
@@ -27,34 +29,44 @@ export const BoutonInstallationPwa: React.FC<ProprietesBoutonInstallationPwa> = 
   if (est_installe) return null;
 
   if (est_installable) {
+    const libelle = t_ui("Installer l’application");
     return (
       <Bouton
         variante={variante}
         taille={taille}
         className={className}
+        aria-label={icone_uniquement ? libelle : undefined}
+        title={icone_uniquement ? libelle : undefined}
         onClick={() => void installer()}
       >
-        <Download className="w-3.5 h-3.5" />
-        <span className={toujours_libelle ? '' : 'hidden xl:inline'}>
-          {t_ui("Installer l’application")}
-        </span>
+        <Download className={icone_uniquement ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
+        {!icone_uniquement && (
+          <span className={toujours_libelle ? '' : 'hidden xl:inline'}>
+            {libelle}
+          </span>
+        )}
       </Bouton>
     );
   }
 
   if (est_ios) {
+    const libelle_ios = t_ui("Installer (iOS)");
     return (
       <>
         <Bouton
           variante={variante}
           taille={taille}
           className={className}
+          aria-label={icone_uniquement ? libelle_ios : undefined}
+          title={icone_uniquement ? libelle_ios : undefined}
           onClick={() => definir_afficher_guide_ios(true)}
         >
-          <Download className="w-3.5 h-3.5" />
-          <span className={toujours_libelle ? '' : 'hidden sm:inline'}>
-            {t_ui("Installer (iOS)")}
-          </span>
+          <Download className={icone_uniquement ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
+          {!icone_uniquement && (
+            <span className={toujours_libelle ? '' : 'hidden sm:inline'}>
+              {libelle_ios}
+            </span>
+          )}
         </Bouton>
         <Modale
           ouverte={afficher_guide_ios}
