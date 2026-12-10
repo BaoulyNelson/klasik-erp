@@ -29,6 +29,7 @@ def _env_list(nom: str, defaut: list[str]) -> list[str]:
 
 
 DEBUG = _env_bool("DJANGO_DEBUG", True)
+SERVE_FRONTEND = _env_bool("DJANGO_SERVE_FRONTEND", False)
 FRONTEND_URL = (
     os.getenv("FRONTEND_URL", "http://127.0.0.1:3000").strip().rstrip("/")
     or "http://127.0.0.1:3000"
@@ -191,6 +192,13 @@ USE_TZ = True
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "public"]
+if SERVE_FRONTEND:
+    frontend_dist_dir = BASE_DIR / "dist"
+    if not frontend_dist_dir.is_dir():
+        raise ImproperlyConfigured(
+            "Le dossier dist est requis lorsque DJANGO_SERVE_FRONTEND=true."
+        )
+    WHITENOISE_ROOT = str(frontend_dist_dir)
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 FILE_UPLOAD_MAX_MEMORY_SIZE = 26 * 1024 * 1024

@@ -1,10 +1,12 @@
 """Tests automatisés de validation ISO, RBAC multi-tenant, isolation BOLA/FK, verrouillages et sécurité SaaS."""
 from datetime import date, timedelta
+from pathlib import Path
+import tempfile
 
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -313,6 +315,22 @@ class TestsSecuriteEtIsolationApi(TestCase):
             response["Location"],
             f"{settings.FRONTEND_URL}/?source=admin",
         )
+
+    def test_frontend_spa_sert_les_routes_react_sur_le_domaine_django(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            repertoire_dist = Path(dossier) / "dist"
+            repertoire_dist.mkdir()
+            (repertoire_dist / "index.html").write_text(
+                "<main>Klasik ERP</main>", encoding="utf-8"
+            )
+            with override_settings(SERVE_FRONTEND=True, BASE_DIR=Path(dossier)):
+                response = self.client.get("/profil/")
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "Klasik ERP")
+                self.assertEqual(
+                    self.client.get("/api/route-inconnue/").status_code,
+                    404,
+                )
 
     def test_entete_coop_popups_google_et_sante(self):
         resp = self.client.get("/api/sante/")

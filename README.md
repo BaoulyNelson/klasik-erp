@@ -74,6 +74,8 @@ npm install
 npm run dev
 ```
 
+Pour servir le frontend et l’API Django sur le même domaine en production, activez `DJANGO_SERVE_FRONTEND=true` et construisez les assets avec `VITE_API_URL=/api npm run build` avant `python manage.py collectstatic --noinput`. Django sert les routes React, WhiteNoise sert les fichiers compilés depuis `dist`, et les routes `/api/` et `/admin/` restent gérées par Django.
+
 L’administration du backend utilise le nom et l’icône Klasik ERP (`public/icon.svg`) dans son en-tête et l’onglet du navigateur.
 
 ## Documentation API (OpenAPI / Swagger) & fonctionnalités avancées
