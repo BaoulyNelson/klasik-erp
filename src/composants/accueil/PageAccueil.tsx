@@ -142,6 +142,7 @@ export const PageAccueil: React.FC = () => {
     definir_ecran_connexion_ouvert,
     definir_modale_nouvel_etablissement_ouverte,
     definir_modale_don_ouverte,
+    ouvrir_verification_publique,
     connecter_utilisateur,
     definir_route_active,
   } = utiliserErp();
@@ -1133,6 +1134,16 @@ export const PageAccueil: React.FC = () => {
                   <a href="#tarifs" className="hover:text-white transition-colors inline-block">
                     {t_ui("Offres & Tarifs SaaS")}
                   </a>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => ouvrir_verification_publique()}
+                    className="hover:text-white transition-colors cursor-pointer text-left inline-flex items-center gap-1.5"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>{t_ui("Vérifier un document (QR)")}</span>
+                  </button>
                 </li>
                 {configuration_plateforme.autoriser_creation_autonome && (
                   <li>

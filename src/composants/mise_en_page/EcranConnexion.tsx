@@ -153,6 +153,9 @@ export const EcranConnexion: React.FC = () => {
     connecter_utilisateur,
     connecter_avec_google,
     authentifier_par_identifiants,
+    defi_2fa_en_attente,
+    soumettre_code_2fa,
+    annuler_defi_2fa,
     demander_reinitialisation_mot_de_passe,
     confirmer_reinitialisation_mot_de_passe,
     etablissements,
@@ -175,6 +178,8 @@ export const EcranConnexion: React.FC = () => {
   const [message_erreur, definir_message_erreur] = useState<string | null>(null);
   const [chargement_connexion, definir_chargement_connexion] = useState(false);
   const [chargement_google, definir_chargement_google] = useState(false);
+  const [code_2fa_saisi, definir_code_2fa_saisi] = useState('');
+  const [chargement_2fa, definir_chargement_2fa] = useState(false);
 
   // Parcours Mot de passe oublié (OTP)
   const [mode_reinitialisation, definir_mode_reinitialisation] = useState<
@@ -210,6 +215,24 @@ export const EcranConnexion: React.FC = () => {
       definir_message_erreur(null);
     } finally {
       definir_chargement_connexion(false);
+    }
+  };
+
+  const gerer_verification_2fa = async (evenement: React.FormEvent) => {
+    evenement.preventDefault();
+    if (chargement_2fa || !code_2fa_saisi.trim()) return;
+    definir_message_erreur(null);
+    definir_chargement_2fa(true);
+    try {
+      const resultat = await soumettre_code_2fa(code_2fa_saisi.trim());
+      if (!resultat.ok) {
+        definir_message_erreur(resultat.erreur ?? t_ui("Code 2FA invalide."));
+        return;
+      }
+      definir_code_2fa_saisi('');
+      definir_message_erreur(null);
+    } finally {
+      definir_chargement_2fa(false);
     }
   };
 
@@ -340,7 +363,67 @@ export const EcranConnexion: React.FC = () => {
           {/* Formulaire de connexion classique + création SaaS */}
           <div className={EST_MODE_DEMO ? 'lg:col-span-4 space-y-4' : 'space-y-4'}>
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-              {mode_reinitialisation === 'aucun' ? (
+              {defi_2fa_en_attente ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      annuler_defi_2fa();
+                      definir_code_2fa_saisi('');
+                      definir_message_erreur(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 mb-3 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>{t_ui("Retour à la connexion")}</span>
+                  </button>
+
+                  <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 text-xs font-semibold mb-1.5">
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{t_ui("Vérification à deux facteurs (2FA)")}</span>
+                  </div>
+                  <h2 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
+                    {t_ui("Saisissez votre code de sécurité")}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    {t_ui("Compte")} <span className="font-mono font-semibold">{defi_2fa_en_attente.utilisateur_masque}</span> —{' '}
+                    {t_ui("entrez le code à 6 chiffres de votre application d’authentification ou un code de secours.")}
+                  </p>
+
+                  <form onSubmit={gerer_verification_2fa} className="mt-5 space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        {t_ui("Code TOTP ou code de secours *")}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        value={code_2fa_saisi}
+                        onChange={(e) => definir_code_2fa_saisi(e.target.value)}
+                        placeholder="123456"
+                        className="w-full px-3 py-2.5 text-sm font-mono tracking-widest rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      />
+                    </div>
+
+                    {message_erreur && (
+                      <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
+                        {message_erreur}
+                      </p>
+                    )}
+
+                    <Bouton
+                      type="submit"
+                      variante="principal"
+                      className="w-full"
+                      disabled={chargement_2fa || !code_2fa_saisi.trim()}
+                    >
+                      <span>{chargement_2fa ? t_ui("Vérification...") : t_ui("Valider et se connecter")}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </Bouton>
+                  </form>
+                </>
+              ) : mode_reinitialisation === 'aucun' ? (
                 <>
                   <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 text-xs font-semibold mb-2">
                     <ShieldCheck className="w-4 h-4" />

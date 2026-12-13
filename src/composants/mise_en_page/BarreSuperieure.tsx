@@ -62,6 +62,7 @@ export const BarreSuperieure: React.FC = () => {
     definir_modale_nouvel_etablissement_ouverte,
     definir_modale_don_ouverte,
     simuler_role_etablissement,
+    session_support_active,
     definir_mode_affichage,
     deconnecter,
     configuration_plateforme,
@@ -387,7 +388,7 @@ export const BarreSuperieure: React.FC = () => {
                   </button>
                 </div>
 
-                {utilisateur_actif.est_super_admin_plateforme && (
+                {utilisateur_actif.est_super_admin_plateforme && !session_support_active && (
                 <div className="py-2 border-b border-slate-200 dark:border-slate-800">
                   <div className="px-2.5 pb-1 text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
                     <UserCog className="w-3.5 h-3.5" />

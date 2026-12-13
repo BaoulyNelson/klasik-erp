@@ -1,8 +1,15 @@
-"""Enregistrement Django Admin pour comptes et affiliations."""
+"""Enregistrement Django Admin pour comptes et affiliations (sans fuite de données apprenants/secrets)."""
 from django.contrib import admin
 from django.utils.html import format_html
 
-from comptes.models import AffiliationEtablissement, InvitationUtilisateur, JetonReinitialisation, Utilisateur
+from comptes.models import (
+    AffiliationEtablissement,
+    InvitationUtilisateur,
+    JetonReinitialisation,
+    SessionActiveUtilisateur,
+    TentativeConnexion,
+    Utilisateur,
+)
 
 
 @admin.register(Utilisateur)
@@ -12,12 +19,14 @@ class UtilisateurAdmin(admin.ModelAdmin):
         "nom_complet",
         "courriel",
         "est_super_admin_plateforme",
+        "role_plateforme",
         "est_actif",
         "double_facteur_actif",
         "cree_le",
     )
-    list_filter = ("est_super_admin_plateforme", "est_actif", "double_facteur_actif")
+    list_filter = ("est_super_admin_plateforme", "role_plateforme", "est_actif", "double_facteur_actif")
     search_fields = ("nom_complet", "courriel", "telephone")
+    exclude = ("secret_totp_2fa", "codes_secours_2fa_hashes", "ids_apprenants_lies", "biographie")
     ordering = ("-cree_le",)
 
     @admin.display(description="Photo")
@@ -41,3 +50,5 @@ class UtilisateurAdmin(admin.ModelAdmin):
 admin.site.register(AffiliationEtablissement)
 admin.site.register(InvitationUtilisateur)
 admin.site.register(JetonReinitialisation)
+admin.site.register(SessionActiveUtilisateur)
+admin.site.register(TentativeConnexion)

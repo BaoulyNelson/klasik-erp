@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   ArrowRight,
   Bell,
@@ -6,16 +7,22 @@ import {
   Building2,
   Camera,
   CheckCircle2,
+  Copy,
+  Download,
   Globe,
   KeyRound,
+  LifeBuoy,
   Lock,
   LogOut,
   Mail,
   MapPin,
+  MonitorSmartphone,
   Moon,
   Phone,
   Save,
+  Send,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
@@ -32,9 +39,29 @@ import { ModaleConfirmationAction } from '../../composants/interface/ModaleConfi
 import { obtenir_theme_etablissement } from '../../composants/interface/theme_etablissement';
 import { obtenir_libelle_role_etablissement } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
-import { CompteUtilisateur, PreferencesNotificationsUtilisateur } from '../../modeles/erp';
+import {
+  CompteUtilisateur,
+  PreferencesNotificationsUtilisateur,
+  SessionActiveUtilisateur,
+  SessionSupportExceptionnel,
+  TicketSupportPlateforme,
+} from '../../modeles/erp';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 import { BoutonInstallationPwa } from '../../composants/pwa/ControlesPwa';
+import {
+  activer_2fa_api,
+  approuver_session_support_tenant_api,
+  configurer_2fa_api,
+  creer_ticket_support_tenant_api,
+  desactiver_2fa_api,
+  est_mode_backend_actif,
+  lister_mes_sessions_api,
+  lister_sessions_support_tenant_api,
+  lister_tickets_support_tenant_api,
+  regenerer_codes_secours_2fa_api,
+  revoquer_ma_session_api,
+  revoquer_session_support_tenant_api,
+} from '../../services/client_api_django';
 
 const DEGRADES_BANNIERE = {
   amber:
@@ -96,6 +123,8 @@ export const VueProfil: React.FC = () => {
     changer_etablissement,
     mettre_a_jour_profil_utilisateur,
     modifier_mon_mot_de_passe,
+    synchroniser_utilisateur_courant,
+    a_permission,
     definir_mode_affichage,
     deconnecter,
     configuration_plateforme,
@@ -155,6 +184,28 @@ export const VueProfil: React.FC = () => {
   const [confirmation_mot_de_passe, definir_confirmation_mot_de_passe] = useState('');
   const [erreur_mot_de_passe, definir_erreur_mot_de_passe] = useState<string | null>(null);
 
+  // 2FA TOTP réel, codes de secours, sessions actives & support tenant
+  const [config_2fa, definir_config_2fa] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [code_activation_2fa, definir_code_activation_2fa] = useState('');
+  const [codes_secours_affiches, definir_codes_secours_affiches] = useState<string[] | null>(null);
+  const [mdp_action_2fa, definir_mdp_action_2fa] = useState('');
+  const [action_2fa_en_cours, definir_action_2fa_en_cours] = useState(false);
+  const [mes_sessions, definir_mes_sessions] = useState<SessionActiveUtilisateur[]>([]);
+  const [sessions_support_tenant, definir_sessions_support_tenant] = useState<
+    SessionSupportExceptionnel[]
+  >([]);
+  const [tickets_tenant, definir_tickets_tenant] = useState<TicketSupportPlateforme[]>([]);
+  const [sujet_ticket, definir_sujet_ticket] = useState('');
+  const [categorie_ticket, definir_categorie_ticket] = useState('TECHNIQUE');
+  const [priorite_ticket, definir_priorite_ticket] = useState('NORMALE');
+  const [message_ticket, definir_message_ticket] = useState('');
+  const [envoi_ticket_en_cours, definir_envoi_ticket_en_cours] = useState(false);
+
+  const peut_gerer_support_tenant =
+    a_permission('parametres:gerer') &&
+    !utilisateur_actif.est_super_admin_plateforme &&
+    etablissement_actif.id !== '__aucun__';
+
   useEffect(() => {
     const affiliation = utilisateur_actif.affiliations.find(
       (element) => element.id_etablissement === etablissement_actif.id
@@ -185,6 +236,158 @@ export const VueProfil: React.FC = () => {
       }
     );
   }, [utilisateur_actif, etablissement_actif, id_role_actif]);
+
+  useEffect(() => {
+    if (!est_mode_backend_actif()) return;
+    if (onglet_actif === 'securite') {
+      void lister_mes_sessions_api()
+        .then(definir_mes_sessions)
+        .catch(() => undefined);
+    }
+    if (onglet_actif === 'etablissements' && peut_gerer_support_tenant) {
+      void lister_sessions_support_tenant_api(etablissement_actif.id)
+        .then(definir_sessions_support_tenant)
+        .catch(() => undefined);
+      void lister_tickets_support_tenant_api(etablissement_actif.id)
+        .then(definir_tickets_tenant)
+        .catch(() => undefined);
+    }
+  }, [onglet_actif, peut_gerer_support_tenant, etablissement_actif.id]);
+
+  const demarrer_configuration_totp = async () => {
+    if (!est_mode_backend_actif()) {
+      mettre_a_jour_profil_utilisateur({ double_facteur_actif: true });
+      return;
+    }
+    definir_action_2fa_en_cours(true);
+    try {
+      const res = await configurer_2fa_api();
+      definir_config_2fa({ secret: res.secret, otpauth_uri: res.otpauth_uri });
+      definir_code_activation_2fa('');
+      definir_codes_secours_affiches(null);
+    } catch (err) {
+      ajouter_toast({
+        titre: err instanceof Error ? err.message : t_ui("Impossible d'initialiser la 2FA"),
+        variante: 'error',
+      });
+    } finally {
+      definir_action_2fa_en_cours(false);
+    }
+  };
+
+  const valider_activation_totp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!code_activation_2fa.trim()) return;
+    definir_action_2fa_en_cours(true);
+    try {
+      const res = await activer_2fa_api(code_activation_2fa.trim());
+      synchroniser_utilisateur_courant(res.utilisateur);
+      definir_config_2fa(null);
+      definir_code_activation_2fa('');
+      definir_codes_secours_affiches(res.codes_secours);
+      ajouter_toast({
+        titre: t_ui("Double authentification TOTP activée"),
+        description: t_ui("Conservez précieusement vos codes de secours."),
+        variante: 'success',
+      });
+    } catch (err) {
+      ajouter_toast({
+        titre: err instanceof Error ? err.message : t_ui("Code TOTP invalide"),
+        variante: 'error',
+      });
+    } finally {
+      definir_action_2fa_en_cours(false);
+    }
+  };
+
+  const desactiver_totp = async () => {
+    if (!est_mode_backend_actif()) {
+      mettre_a_jour_profil_utilisateur({ double_facteur_actif: false });
+      return;
+    }
+    if (!mdp_action_2fa.trim()) {
+      ajouter_toast({
+        titre: t_ui("Mot de passe requis"),
+        description: t_ui("Saisissez votre mot de passe actuel pour désactiver la 2FA."),
+        variante: 'warning',
+      });
+      return;
+    }
+    definir_action_2fa_en_cours(true);
+    try {
+      const res = await desactiver_2fa_api({ mot_de_passe: mdp_action_2fa });
+      synchroniser_utilisateur_courant(res.utilisateur);
+      definir_mdp_action_2fa('');
+      definir_codes_secours_affiches(null);
+      ajouter_toast({
+        titre: t_ui("2FA désactivée"),
+        variante: 'info',
+      });
+    } catch (err) {
+      ajouter_toast({
+        titre: err instanceof Error ? err.message : t_ui("Désactivation impossible"),
+        variante: 'error',
+      });
+    } finally {
+      definir_action_2fa_en_cours(false);
+    }
+  };
+
+  const regenerer_codes_secours = async () => {
+    if (!mdp_action_2fa.trim()) {
+      ajouter_toast({
+        titre: t_ui("Mot de passe requis"),
+        description: t_ui("Saisissez votre mot de passe actuel pour régénérer les codes."),
+        variante: 'warning',
+      });
+      return;
+    }
+    definir_action_2fa_en_cours(true);
+    try {
+      const res = await regenerer_codes_secours_2fa_api({ mot_de_passe: mdp_action_2fa });
+      definir_codes_secours_affiches(res.codes_secours);
+      definir_mdp_action_2fa('');
+      ajouter_toast({
+        titre: t_ui("Nouveaux codes de secours générés"),
+        variante: 'success',
+      });
+    } catch (err) {
+      ajouter_toast({
+        titre: err instanceof Error ? err.message : t_ui("Régénération impossible"),
+        variante: 'error',
+      });
+    } finally {
+      definir_action_2fa_en_cours(false);
+    }
+  };
+
+  const soumettre_ticket_tenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sujet_ticket.trim() || !message_ticket.trim()) return;
+    definir_envoi_ticket_en_cours(true);
+    try {
+      const cree = await creer_ticket_support_tenant_api(etablissement_actif.id, {
+        sujet: sujet_ticket.trim(),
+        categorie: categorie_ticket,
+        priorite: priorite_ticket,
+        message_initial: message_ticket.trim(),
+      });
+      definir_tickets_tenant((prev) => [cree, ...prev]);
+      definir_sujet_ticket('');
+      definir_message_ticket('');
+      ajouter_toast({
+        titre: t_ui("Demande d’assistance transmise"),
+        variante: 'success',
+      });
+    } catch (err) {
+      ajouter_toast({
+        titre: err instanceof Error ? err.message : t_ui("Envoi du ticket impossible"),
+        variante: 'error',
+      });
+    } finally {
+      definir_envoi_ticket_en_cours(false);
+    }
+  };
 
   const journaux_personnels = useMemo(
     () =>
@@ -695,48 +898,260 @@ export const VueProfil: React.FC = () => {
           </Carte>
 
           <div className="lg:col-span-7 space-y-6">
-            <Carte className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
+            <Carte className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <Shield className="w-5 h-5 text-indigo-500" />
                   <div>
                     <h3 className="text-sm font-display font-bold">
-                      {t_ui("Double Authentification (2FA)")}
+                      {t_ui("Double Authentification TOTP (2FA)")}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {t_ui("Renforcez la protection de votre session multi-établissements.")}
+                      {t_ui("Protégez votre session avec Google Authenticator, Authy ou FreeOTP.")}
                     </p>
                   </div>
                 </div>
 
-                <Bouton
-                  variante={utilisateur_actif.double_facteur_actif ? 'secondaire' : 'principal'}
-                  taille="sm"
-                  classe_accent={
-                    !utilisateur_actif.double_facteur_actif
-                      ? theme_etab.bouton_principal
-                      : undefined
-                  }
-                  onClick={() =>
-                    mettre_a_jour_profil_utilisateur({
-                      double_facteur_actif: !utilisateur_actif.double_facteur_actif,
-                    })
-                  }
-                >
-                  {utilisateur_actif.double_facteur_actif ? t_ui("Désactiver 2FA") : t_ui("Activer 2FA")}
-                </Bouton>
+                {!utilisateur_actif.double_facteur_actif && !config_2fa && (
+                  <Bouton
+                    variante="principal"
+                    taille="sm"
+                    classe_accent={theme_etab.bouton_principal}
+                    disabled={action_2fa_en_cours}
+                    onClick={() => void demarrer_configuration_totp()}
+                  >
+                    {t_ui("Configurer la 2FA")}
+                  </Bouton>
+                )}
               </div>
 
+              {config_2fa && !utilisateur_actif.double_facteur_actif && (
+                <form
+                  onSubmit={valider_activation_totp}
+                  className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/25 p-4 space-y-4 text-xs"
+                >
+                  <div className="flex flex-col sm:flex-row items-center gap-4">
+                    <div className="p-2.5 rounded-xl bg-white border border-slate-200 shrink-0">
+                      <QRCodeSVG value={config_2fa.otpauth_uri} size={136} />
+                    </div>
+                    <div className="space-y-2 flex-1 min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        {t_ui("1. Scannez ce QR code avec votre application TOTP")}
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {t_ui("Si la caméra est indisponible, saisissez manuellement cette clé secrète :")}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <code className="px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] break-all">
+                          {config_2fa.secret}
+                        </code>
+                        <Bouton
+                          type="button"
+                          variante="secondaire"
+                          taille="sm"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(config_2fa.secret);
+                            ajouter_toast({ titre: t_ui("Clé secrète copiée"), variante: 'info' });
+                          }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </Bouton>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2 pt-2 border-t border-indigo-200/70 dark:border-indigo-900/60">
+                    <div className="flex-1">
+                      <label className="block font-semibold mb-1">
+                        {t_ui("2. Code à 6 chiffres généré par l’application *")}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={code_activation_2fa}
+                        onChange={(e) => definir_code_activation_2fa(e.target.value)}
+                        placeholder="123456"
+                        className="w-full px-3 py-2 font-mono tracking-widest rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <Bouton
+                      type="submit"
+                      variante="principal"
+                      taille="sm"
+                      disabled={action_2fa_en_cours || code_activation_2fa.trim().length < 6}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{t_ui("Activer 2FA")}</span>
+                    </Bouton>
+                    <Bouton
+                      type="button"
+                      variante="fantome"
+                      taille="sm"
+                      onClick={() => definir_config_2fa(null)}
+                    >
+                      {t_ui("Annuler")}
+                    </Bouton>
+                  </div>
+                </form>
+              )}
+
               {utilisateur_actif.double_facteur_actif && (
-                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>
-                    {t_ui("Vérification à deux facteurs active (Application TOTP / SMS")}{' '}
-                    {utilisateur_actif.telephone}).
-                  </span>
+                <div className="space-y-3 text-xs">
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {t_ui("Vérification à deux facteurs TOTP active.")}
+                      {typeof utilisateur_actif.codes_secours_restants === 'number' && (
+                        <> ({utilisateur_actif.codes_secours_restants} {t_ui("code(s) de secours restant(s)")})</>
+                      )}
+                    </span>
+                  </div>
+
+                  {est_mode_backend_actif() && (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2 pt-1">
+                      <div className="flex-1">
+                        <label className="block font-semibold mb-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          {t_ui("Mot de passe actuel (pour régénérer les codes ou désactiver)")}
+                        </label>
+                        <ChampMotDePasse
+                          value={mdp_action_2fa}
+                          onChange={(e) => definir_mdp_action_2fa(e.target.value)}
+                          className="w-full py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+                      <Bouton
+                        type="button"
+                        variante="secondaire"
+                        taille="sm"
+                        disabled={action_2fa_en_cours}
+                        onClick={() => void regenerer_codes_secours()}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{t_ui("Nouveaux codes")}</span>
+                      </Bouton>
+                      <Bouton
+                        type="button"
+                        variante="danger"
+                        taille="sm"
+                        disabled={action_2fa_en_cours}
+                        onClick={() => void desactiver_totp()}
+                      >
+                        <span>{t_ui("Désactiver 2FA")}</span>
+                      </Bouton>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {codes_secours_affiches && codes_secours_affiches.length > 0 && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30 p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-amber-900 dark:text-amber-200">
+                      {t_ui("Codes de secours à usage unique (à sauvegarder immédiatement)")}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Bouton
+                        type="button"
+                        variante="secondaire"
+                        taille="sm"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(codes_secours_affiches.join('\n'));
+                          ajouter_toast({ titre: t_ui("Codes copiés"), variante: 'info' });
+                        }}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{t_ui("Copier")}</span>
+                      </Bouton>
+                      <Bouton
+                        type="button"
+                        variante="secondaire"
+                        taille="sm"
+                        onClick={() => {
+                          const blob = new Blob([codes_secours_affiches.join('\n')], {
+                            type: 'text/plain;charset=utf-8',
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = 'codes-secours-2fa-klasik.txt';
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{t_ui("Télécharger")}</span>
+                      </Bouton>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {codes_secours_affiches.map((code) => (
+                      <div
+                        key={code}
+                        className="px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-800 text-center"
+                      >
+                        {code}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </Carte>
+
+            {est_mode_backend_actif() && (
+              <Carte rembourrage="aucun">
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+                  <MonitorSmartphone className="w-4 h-4 text-slate-400" />
+                  <h3 className="text-sm font-display font-bold">
+                    {t_ui("Sessions actives ({p0})", { p0: mes_sessions.length })}
+                  </h3>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {mes_sessions.length === 0 ? (
+                    <div className="p-5 text-center text-slate-400">
+                      {t_ui("Aucune session enregistrée.")}
+                    </div>
+                  ) : (
+                    mes_sessions.map((sess) => (
+                      <div
+                        key={sess.id}
+                        className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                            {sess.agent_utilisateur || t_ui("Navigateur inconnu")}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400">
+                            IP : {sess.adresse_ip || '—'} · {t_ui("Active depuis")}{' '}
+                            {new Date(sess.cree_le).toLocaleString()}
+                          </div>
+                        </div>
+                        {sess.revoquee ? (
+                          <span className="text-[11px] font-semibold text-slate-400 shrink-0">
+                            {t_ui("Révoquée")}
+                          </span>
+                        ) : (
+                          <Bouton
+                            variante="secondaire"
+                            taille="sm"
+                            onClick={async () => {
+                              await revoquer_ma_session_api(sess.id);
+                              definir_mes_sessions((prev) =>
+                                prev.map((s) =>
+                                  s.id === sess.id ? { ...s, revoquee: true } : s
+                                )
+                              );
+                            }}
+                          >
+                            {t_ui("Révoquer")}
+                          </Bouton>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </Carte>
+            )}
 
             <Carte rembourrage="aucun">
               <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
@@ -952,6 +1367,176 @@ export const VueProfil: React.FC = () => {
               ))}
             </div>
           </Carte>
+
+          {peut_gerer_support_tenant && est_mode_backend_actif() && (
+            <div className="lg:col-span-12 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <Carte className="lg:col-span-6 space-y-3">
+                <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                  <ShieldAlert className="w-4 h-4 text-amber-500" />
+                  <div>
+                    <h3 className="text-sm font-display font-bold">
+                      {t_ui("Demandes d’accès support exceptionnel")}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t_ui("Aucune donnée interne n’est visible par l’opérateur sans votre autorisation explicite temporaire (lecture seule).")}
+                    </p>
+                  </div>
+                </div>
+
+                {sessions_support_tenant.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-3">
+                    {t_ui("Aucune demande d’accès support en cours pour cet établissement.")}
+                  </p>
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    {sessions_support_tenant.map((sess) => (
+                      <div
+                        key={sess.id}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {sess.admin_support_courriel || t_ui("Support Opérateur")}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-slate-800">
+                              {sess.statut}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300">{sess.motif}</p>
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            {sess.duree_minutes} min
+                            {sess.expire_le ? ` · expire ${new Date(sess.expire_le).toLocaleString()}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {sess.statut === 'EN_ATTENTE' && (
+                            <Bouton
+                              variante="principal"
+                              taille="sm"
+                              onClick={async () => {
+                                const maj = await approuver_session_support_tenant_api(
+                                  etablissement_actif.id,
+                                  sess.id
+                                );
+                                definir_sessions_support_tenant((prev) =>
+                                  prev.map((s) => (s.id === maj.id ? maj : s))
+                                );
+                                ajouter_toast({
+                                  titre: t_ui("Accès support lecture seule approuvé"),
+                                  variante: 'success',
+                                });
+                              }}
+                            >
+                              {t_ui("Approuver (60 min)")}
+                            </Bouton>
+                          )}
+                          {(sess.statut === 'EN_ATTENTE' || sess.statut === 'ACTIVE') && (
+                            <Bouton
+                              variante="danger"
+                              taille="sm"
+                              onClick={async () => {
+                                const maj = await revoquer_session_support_tenant_api(
+                                  etablissement_actif.id,
+                                  sess.id
+                                );
+                                definir_sessions_support_tenant((prev) =>
+                                  prev.map((s) => (s.id === maj.id ? maj : s))
+                                );
+                                ajouter_toast({
+                                  titre: t_ui("Session support révoquée"),
+                                  variante: 'info',
+                                });
+                              }}
+                            >
+                              {t_ui("Révoquer")}
+                            </Bouton>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Carte>
+
+              <Carte className="lg:col-span-6 space-y-3">
+                <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                  <LifeBuoy className="w-4 h-4 text-indigo-500" />
+                  <h3 className="text-sm font-display font-bold">
+                    {t_ui("Contacter le support SaaS ({p0})", {
+                      p0: configuration_plateforme.nom_plateforme,
+                    })}
+                  </h3>
+                </div>
+
+                <form onSubmit={soumettre_ticket_tenant} className="space-y-2.5 text-xs">
+                  <input
+                    type="text"
+                    required
+                    value={sujet_ticket}
+                    onChange={(e) => definir_sujet_ticket(e.target.value)}
+                    placeholder={t_ui("Sujet de la demande...")}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={categorie_ticket}
+                      onChange={(e) => definir_categorie_ticket(e.target.value)}
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="TECHNIQUE">{t_ui("Technique")}</option>
+                      <option value="FACTURATION">{t_ui("Facturation / SaaS")}</option>
+                      <option value="ACCOMPAGNEMENT">{t_ui("Accompagnement")}</option>
+                    </select>
+                    <select
+                      value={priorite_ticket}
+                      onChange={(e) => definir_priorite_ticket(e.target.value)}
+                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="NORMALE">{t_ui("Priorité normale")}</option>
+                      <option value="HAUTE">{t_ui("Haute")}</option>
+                      <option value="URGENTE">{t_ui("Urgente")}</option>
+                    </select>
+                  </div>
+                  <textarea
+                    rows={3}
+                    required
+                    value={message_ticket}
+                    onChange={(e) => definir_message_ticket(e.target.value)}
+                    placeholder={t_ui("Décrivez votre besoin ou incident...")}
+                    className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  <div className="flex justify-end">
+                    <Bouton
+                      type="submit"
+                      variante="principal"
+                      taille="sm"
+                      disabled={envoi_ticket_en_cours}
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{t_ui("Envoyer la demande")}</span>
+                    </Bouton>
+                  </div>
+                </form>
+
+                {tickets_tenant.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
+                    {tickets_tenant.slice(0, 4).map((t) => (
+                      <div
+                        key={t.id}
+                        className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300"
+                      >
+                        <span className="truncate font-medium">{t.sujet}</span>
+                        <span className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 shrink-0">
+                          {t.statut}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Carte>
+            </div>
+          )}
         </div>
       )}
 

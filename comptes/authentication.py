@@ -1,5 +1,6 @@
 """Authentification JWT compatible en-tête Bearer ET cookie HttpOnly avec protection CSRF."""
 from django.conf import settings
+from django.core.cache import cache
 from rest_framework import exceptions
 from rest_framework.authentication import CSRFCheck
 from rest_framework_simplejwt.authentication import JWTAuthentication
@@ -29,4 +30,13 @@ class CookieOuBearerJWTAuthentication(JWTAuthentication):
             self._verifier_csrf(request)
 
         validated_token = self.get_validated_token(raw_token)
+        id_session = validated_token.get("id_session")
+        if id_session:
+            try:
+                if cache.get(f"session_revoked:{id_session}"):
+                    raise exceptions.AuthenticationFailed("Cette session a été révoquée.")
+            except exceptions.AuthenticationFailed:
+                raise
+            except Exception:
+                pass
         return self.get_user(validated_token), validated_token

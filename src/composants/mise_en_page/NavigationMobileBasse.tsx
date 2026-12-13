@@ -112,7 +112,7 @@ const LIBELLES_COURTS_ONGLETS: Partial<Record<IdentifiantRoute, string>> = {
 };
 
 const ROUTES_PRINCIPALES_PAR_ROLE: Record<IdentifiantRole, IdentifiantRoute[]> = {
-  SUPER_ADMIN: ['plateforme', 'tableau_de_bord', 'apprenants', 'finances'],
+  SUPER_ADMIN: ['plateforme', 'profil'],
   DIRECTEUR: ['tableau_de_bord', 'apprenants', 'pedagogie', 'finances'],
   ADMIN_ETAB: ['tableau_de_bord', 'apprenants', 'structure', 'parametres'],
   SCOLARITE: ['tableau_de_bord', 'admissions', 'apprenants', 'documents'],

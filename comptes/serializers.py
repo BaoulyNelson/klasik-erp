@@ -1,7 +1,13 @@
-"""Sérialiseurs utilisateurs, affiliations RBAC et invitations."""
+"""Sérialiseurs utilisateurs, affiliations RBAC, 2FA, sessions et invitations."""
 from rest_framework import serializers
 
-from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
+from comptes.models import (
+    AffiliationEtablissement,
+    InvitationUtilisateur,
+    SessionActiveUtilisateur,
+    TentativeConnexion,
+    Utilisateur,
+)
 
 
 class AffiliationSerializer(serializers.ModelSerializer):
@@ -14,6 +20,8 @@ class AffiliationSerializer(serializers.ModelSerializer):
 
 class UtilisateurSerializer(serializers.ModelSerializer):
     affiliations = AffiliationSerializer(many=True, read_only=True)
+    totp_configure = serializers.SerializerMethodField()
+    codes_secours_restants = serializers.SerializerMethodField()
 
     class Meta:
         model = Utilisateur
@@ -33,10 +41,15 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "langue_preferee",
             "preferences_notifications",
             "est_super_admin_plateforme",
+            "role_plateforme",
             "est_actif",
             "double_facteur_actif",
+            "double_facteur_configure_le",
+            "totp_configure",
+            "codes_secours_restants",
             "doit_changer_mot_de_passe",
             "mot_de_passe_mis_a_jour_le",
+            "derniere_activite_le",
             "affiliations",
             "ids_apprenants_lies",
         ]
@@ -44,8 +57,17 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "id",
             "courriel",
             "est_super_admin_plateforme",
+            "role_plateforme",
+            "double_facteur_configure_le",
+            "derniere_activite_le",
             "affiliations",
         ]
+
+    def get_totp_configure(self, obj: Utilisateur) -> bool:
+        return bool(obj.secret_totp_2fa and obj.double_facteur_actif)
+
+    def get_codes_secours_restants(self, obj: Utilisateur) -> int:
+        return len(obj.codes_secours_2fa_hashes or [])
 
 
 class UtilisateurPlateformeSerializer(serializers.ModelSerializer):
@@ -63,10 +85,12 @@ class UtilisateurPlateformeSerializer(serializers.ModelSerializer):
             "poste",
             "langue_preferee",
             "est_super_admin_plateforme",
+            "role_plateforme",
             "est_actif",
             "double_facteur_actif",
             "doit_changer_mot_de_passe",
             "verrouille_jusqua",
+            "derniere_activite_le",
             "cree_le",
             "affiliations",
         ]
@@ -79,6 +103,45 @@ class ModificationUtilisateurPlateformeSerializer(serializers.Serializer):
     poste = serializers.CharField(max_length=120, required=False, allow_blank=True)
     langue_preferee = serializers.ChoiceField(choices=Utilisateur.LANGUES, required=False)
     double_facteur_actif = serializers.BooleanField(required=False)
+    role_plateforme = serializers.ChoiceField(choices=Utilisateur.ROLES_PLATEFORME, required=False)
+
+
+class SessionActiveUtilisateurSerializer(serializers.ModelSerializer):
+    utilisateur_courriel = serializers.CharField(source="utilisateur.courriel", read_only=True)
+    utilisateur_nom = serializers.CharField(source="utilisateur.nom_complet", read_only=True)
+
+    class Meta:
+        model = SessionActiveUtilisateur
+        fields = [
+            "id",
+            "utilisateur",
+            "utilisateur_courriel",
+            "utilisateur_nom",
+            "adresse_ip",
+            "agent_utilisateur",
+            "methode_connexion",
+            "cree_le",
+            "derniere_activite_le",
+            "revoquee",
+            "revoquee_le",
+        ]
+        read_only_fields = fields
+
+
+class TentativeConnexionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TentativeConnexion
+        fields = [
+            "id",
+            "identifiant",
+            "utilisateur",
+            "succes",
+            "motif_echec",
+            "adresse_ip",
+            "agent_utilisateur",
+            "horodatage",
+        ]
+        read_only_fields = fields
 
 
 class CreationUtilisateurTenantSerializer(serializers.Serializer):
@@ -183,4 +246,3 @@ class ConfirmationReinitialisationSerializer(serializers.Serializer):
     code_otp = serializers.CharField(max_length=12, required=False, allow_blank=True)
     code = serializers.CharField(max_length=12, required=False, allow_blank=True)
     nouveau_mot_de_passe = serializers.CharField(min_length=8, write_only=True)
-

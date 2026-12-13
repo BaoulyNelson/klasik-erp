@@ -11,7 +11,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from api.mixins import TenantScopedViewSetMixin
-from api.permissions import utilisateur_a_permission_etablissement
+from api.permissions import (
+    obtenir_session_support_active,
+    utilisateur_a_permission_etablissement,
+)
 from comptes.models import AffiliationEtablissement
 from etablissements.models import Etablissement
 from securite.models import (
@@ -191,16 +194,17 @@ def telecharger_fichier_tenant_vue(request, id_fichier):
         return Response({"detail": "Fichier introuvable."}, status=status.HTTP_404_NOT_FOUND)
 
     utilisateur = request.user
-    est_super = bool(getattr(utilisateur, "est_super_admin_plateforme", False))
-    if not est_super:
-        if enregistrement.id_etablissement.statut == "SUSPENDU":
-            return Response({"detail": "Fichier introuvable."}, status=status.HTTP_404_NOT_FOUND)
-        est_affilie = AffiliationEtablissement.objects.filter(
-            utilisateur=utilisateur,
-            etablissement_id=enregistrement.id_etablissement_id,
-        ).exists()
-        if not est_affilie and enregistrement.proprietaire_id != utilisateur.id:
-            return Response({"detail": "Fichier introuvable."}, status=status.HTTP_404_NOT_FOUND)
+    est_affilie = AffiliationEtablissement.objects.filter(
+        utilisateur=utilisateur,
+        etablissement_id=enregistrement.id_etablissement_id,
+    ).exists()
+    est_support = obtenir_session_support_active(
+        utilisateur, enregistrement.id_etablissement_id
+    ) is not None
+    if enregistrement.id_etablissement.statut == "SUSPENDU" and not est_support:
+        return Response({"detail": "Fichier introuvable."}, status=status.HTTP_404_NOT_FOUND)
+    if not est_affilie and enregistrement.proprietaire_id != utilisateur.id and not est_support:
+        return Response({"detail": "Fichier introuvable."}, status=status.HTTP_404_NOT_FOUND)
 
     if not enregistrement.fichier or not enregistrement.fichier.storage.exists(
         enregistrement.fichier.name

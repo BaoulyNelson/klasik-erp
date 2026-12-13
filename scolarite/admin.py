@@ -1,6 +1,7 @@
-"""Enregistrement Django Admin pour scolarite."""
+"""Administration Django pour scolarite — isolation stricte des données métier."""
 from django.contrib import admin
 
+from api.admin_securite import AdminModeleTenantIsole
 from scolarite.models import (
     Apprenant,
     AttributionBadge,
@@ -11,10 +12,10 @@ from scolarite.models import (
     UniteAcademique,
 )
 
-admin.site.register(UniteAcademique)
-admin.site.register(Apprenant)
-admin.site.register(InscriptionApprenant)
-admin.site.register(PersonnelEnseignant)
-admin.site.register(PartenaireStage)
-admin.site.register(SoutenanceMemoire)
-admin.site.register(AttributionBadge)
+admin.site.register(UniteAcademique, AdminModeleTenantIsole)
+admin.site.register(Apprenant, AdminModeleTenantIsole)
+admin.site.register(InscriptionApprenant, AdminModeleTenantIsole)
+admin.site.register(PersonnelEnseignant, AdminModeleTenantIsole)
+admin.site.register(PartenaireStage, AdminModeleTenantIsole)
+admin.site.register(SoutenanceMemoire, AdminModeleTenantIsole)
+admin.site.register(AttributionBadge, AdminModeleTenantIsole)

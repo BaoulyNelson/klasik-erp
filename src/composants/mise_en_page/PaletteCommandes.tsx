@@ -44,32 +44,45 @@ export const PaletteCommandes: React.FC = () => {
       a_permission(element.permission_requise)
     );
 
+    const peut_voir_apprenants = a_permission('apprenants:voir');
+    const peut_voir_unites =
+      a_permission('parametres:voir') ||
+      a_permission('pedagogie:voir') ||
+      a_permission('apprenants:voir');
+    const peut_voir_enseignants = a_permission('rh:voir') || a_permission('pedagogie:voir');
+
     return {
       navigation: elements_nav
         .filter((element) => !q || element.libelle.toLowerCase().includes(q))
         .slice(0, 5),
-      apprenants: apprenants_etablissement
-        .filter(
-          (apprenant) =>
-            !q ||
-            `${apprenant.prenom} ${apprenant.nom}`.toLowerCase().includes(q) ||
-            apprenant.matricule.toLowerCase().includes(q)
-        )
-        .slice(0, 5),
-      unites: unites_etablissement
-        .filter(
-          (unite) =>
-            !q || unite.nom.toLowerCase().includes(q) || unite.code.toLowerCase().includes(q)
-        )
-        .slice(0, 4),
-      enseignants: enseignants_etablissement
-        .filter(
-          (enseignant) =>
-            !q ||
-            enseignant.nom_complet.toLowerCase().includes(q) ||
-            enseignant.specialite.toLowerCase().includes(q)
-        )
-        .slice(0, 3),
+      apprenants: peut_voir_apprenants
+        ? apprenants_etablissement
+            .filter(
+              (apprenant) =>
+                !q ||
+                `${apprenant.prenom} ${apprenant.nom}`.toLowerCase().includes(q) ||
+                apprenant.matricule.toLowerCase().includes(q)
+            )
+            .slice(0, 5)
+        : [],
+      unites: peut_voir_unites
+        ? unites_etablissement
+            .filter(
+              (unite) =>
+                !q || unite.nom.toLowerCase().includes(q) || unite.code.toLowerCase().includes(q)
+            )
+            .slice(0, 4)
+        : [],
+      enseignants: peut_voir_enseignants
+        ? enseignants_etablissement
+            .filter(
+              (enseignant) =>
+                !q ||
+                enseignant.nom_complet.toLowerCase().includes(q) ||
+                enseignant.specialite.toLowerCase().includes(q)
+            )
+            .slice(0, 3)
+        : [],
     };
   }, [
     requete,

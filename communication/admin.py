@@ -1,6 +1,7 @@
-"""Administration Django pour communication."""
+"""Administration Django pour communication — isolation stricte des données métier."""
 from django.contrib import admin
 
+from api.admin_securite import AdminModeleTenantIsole
 from communication.models import (
     ArticleActualite,
     FilDiscussionDirecte,
@@ -9,8 +10,8 @@ from communication.models import (
     NotificationSysteme,
 )
 
-admin.site.register(MessageCommunication)
-admin.site.register(ArticleActualite)
-admin.site.register(FilDiscussionDirecte)
-admin.site.register(MessageDirect)
-admin.site.register(NotificationSysteme)
+admin.site.register(MessageCommunication, AdminModeleTenantIsole)
+admin.site.register(ArticleActualite, AdminModeleTenantIsole)
+admin.site.register(FilDiscussionDirecte, AdminModeleTenantIsole)
+admin.site.register(MessageDirect, AdminModeleTenantIsole)
+admin.site.register(NotificationSysteme, AdminModeleTenantIsole)

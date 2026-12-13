@@ -1,6 +1,7 @@
-"""Administration Django pour services_annexes."""
+"""Administration Django pour services_annexes — isolation stricte des données métier."""
 from django.contrib import admin
 
+from api.admin_securite import AdminModeleTenantIsole
 from services_annexes.models import (
     AbonnementService,
     ArticleInventaire,
@@ -13,12 +14,12 @@ from services_annexes.models import (
     VisiteInfirmerie,
 )
 
-admin.site.register(LivreBibliotheque)
-admin.site.register(EmpruntBibliotheque)
-admin.site.register(VisiteInfirmerie)
-admin.site.register(IncidentDiscipline)
-admin.site.register(AbonnementService)
-admin.site.register(ArticleInventaire)
-admin.site.register(PretMateriel)
-admin.site.register(FicheAncienEtudiant)
-admin.site.register(DemandeConge)
+admin.site.register(LivreBibliotheque, AdminModeleTenantIsole)
+admin.site.register(EmpruntBibliotheque, AdminModeleTenantIsole)
+admin.site.register(VisiteInfirmerie, AdminModeleTenantIsole)
+admin.site.register(IncidentDiscipline, AdminModeleTenantIsole)
+admin.site.register(AbonnementService, AdminModeleTenantIsole)
+admin.site.register(ArticleInventaire, AdminModeleTenantIsole)
+admin.site.register(PretMateriel, AdminModeleTenantIsole)
+admin.site.register(FicheAncienEtudiant, AdminModeleTenantIsole)
+admin.site.register(DemandeConge, AdminModeleTenantIsole)

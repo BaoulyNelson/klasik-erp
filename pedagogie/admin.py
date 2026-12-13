@@ -1,6 +1,7 @@
-"""Enregistrement Django Admin pour pedagogie."""
+"""Administration Django pour pedagogie — isolation stricte des données métier."""
 from django.contrib import admin
 
+from api.admin_securite import AdminModeleTenantIsole
 from pedagogie.models import (
     CreneauEmploiDuTemps,
     ElementPedagogique,
@@ -10,9 +11,9 @@ from pedagogie.models import (
     PresenceEnregistree,
 )
 
-admin.site.register(ElementPedagogique)
-admin.site.register(NoteEvaluation)
-admin.site.register(PresenceEnregistree)
-admin.site.register(CreneauEmploiDuTemps)
-admin.site.register(EntreeCahierTextes)
-admin.site.register(EvenementCalendrierAcademique)
+admin.site.register(ElementPedagogique, AdminModeleTenantIsole)
+admin.site.register(NoteEvaluation, AdminModeleTenantIsole)
+admin.site.register(PresenceEnregistree, AdminModeleTenantIsole)
+admin.site.register(CreneauEmploiDuTemps, AdminModeleTenantIsole)
+admin.site.register(EntreeCahierTextes, AdminModeleTenantIsole)
+admin.site.register(EvenementCalendrierAcademique, AdminModeleTenantIsole)

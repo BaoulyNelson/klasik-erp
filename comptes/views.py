@@ -9,8 +9,10 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout as django_logout
 from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
+from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.db import transaction
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -29,13 +31,16 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from api.permissions import PermissionTenantRBAC
+from api.permissions import PermissionTenantRBAC, a_permission_plateforme
 from comptes.models import (
     AffiliationEtablissement,
     InvitationUtilisateur,
     JetonReinitialisation,
+    SessionActiveUtilisateur,
+    TentativeConnexion,
     Utilisateur,
 )
 from comptes.serializers import (
@@ -48,9 +53,19 @@ from comptes.serializers import (
     DemandeReinitialisationSerializer,
     InvitationUtilisateurSerializer,
     ModificationUtilisateurTenantSerializer,
+    SessionActiveUtilisateurSerializer,
+    TentativeConnexionSerializer,
+    UtilisateurPlateformeSerializer,
     UtilisateurSerializer,
 )
-from etablissements.models import Etablissement
+from comptes.totp import (
+    construire_uri_otpauth,
+    generer_codes_secours,
+    generer_secret_totp,
+    verifier_code_totp,
+    verifier_et_consommer_code_secours,
+)
+from etablissements.models import ConfigurationPlateforme, Etablissement
 from etablissements.serializers import EtablissementSerializer
 from scolarite.models import Apprenant
 from securite.services import enregistrer_audit
@@ -154,9 +169,45 @@ def supprimer_cookies_jwt(reponse) -> None:
         )
 
 
+def _ip_client_requete(request) -> str | None:
+    transmis = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if transmis:
+        return transmis.split(",")[0].strip()[:45] or None
+    ip = str(request.META.get("REMOTE_ADDR") or "").strip()
+    return ip[:45] if ip else None
+
+
+def _ua_requete(request) -> str:
+    return str(request.META.get("HTTP_USER_AGENT") or "")[:255]
+
+
+def _creer_session_et_jetons(
+    request,
+    utilisateur: Utilisateur,
+    methode: str = "MOT_DE_PASSE",
+) -> tuple[RefreshToken, SessionActiveUtilisateur]:
+    id_session = f"sess-{int(time.time() * 1000)}-{secrets.token_hex(4)}"
+    refresh = RefreshToken.for_user(utilisateur)
+    refresh["id_session"] = id_session
+    refresh.access_token["id_session"] = id_session
+    jti = str(refresh.get("jti") or "")
+    session = SessionActiveUtilisateur.objects.create(
+        id=id_session,
+        utilisateur=utilisateur,
+        jti_refresh=jti,
+        adresse_ip=_ip_client_requete(request),
+        agent_utilisateur=_ua_requete(request),
+        methode_connexion=methode,
+    )
+    utilisateur.derniere_activite_le = timezone.now()
+    utilisateur.save(update_fields=["derniere_activite_le"])
+    return refresh, session
+
+
 def _charge_utilisateur_etablissements(utilisateur: Utilisateur) -> dict:
     etabs_affilies = Etablissement.objects.filter(
-        affiliations_utilisateurs__utilisateur=utilisateur
+        affiliations_utilisateurs__utilisateur=utilisateur,
+        est_supprime=False,
     ).distinct()
     return {
         "utilisateur": UtilisateurSerializer(utilisateur).data,
@@ -196,8 +247,18 @@ def connexion_token_vue(request):
         )
 
     maintenant = timezone.now()
+    ip_client = _ip_client_requete(request)
+    ua_client = _ua_requete(request)
     candidat = _trouver_utilisateur_par_identifiant(identifiant)
     if candidat and candidat.verrouille_jusqua and candidat.verrouille_jusqua > maintenant:
+        TentativeConnexion.objects.create(
+            identifiant=identifiant[:160],
+            utilisateur=candidat,
+            succes=False,
+            motif_echec="COMPTE_VERROUILLE",
+            adresse_ip=ip_client,
+            agent_utilisateur=ua_client,
+        )
         return Response(
             {"detail": "Compte temporairement verrouillé suite à plusieurs échecs. Réessayez plus tard."},
             status=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -212,12 +273,28 @@ def connexion_token_vue(request):
             if echec >= 5:
                 candidat.verrouille_jusqua = maintenant + timedelta(minutes=15)
             candidat.save(update_fields=["tentatives_connexion_echouees", "verrouille_jusqua"])
+        TentativeConnexion.objects.create(
+            identifiant=identifiant[:160],
+            utilisateur=candidat,
+            succes=False,
+            motif_echec="IDENTIFIANTS_INVALIDES",
+            adresse_ip=ip_client,
+            agent_utilisateur=ua_client,
+        )
         return Response(
             {"detail": "Identifiants invalides."},
             status=status.HTTP_401_UNAUTHORIZED,
         )
 
     if not utilisateur.est_actif:
+        TentativeConnexion.objects.create(
+            identifiant=identifiant[:160],
+            utilisateur=utilisateur,
+            succes=False,
+            motif_echec="COMPTE_DESACTIVE",
+            adresse_ip=ip_client,
+            agent_utilisateur=ua_client,
+        )
         return Response(
             {"detail": "Ce compte utilisateur est actuellement désactivé."},
             status=status.HTTP_403_FORBIDDEN,
@@ -227,6 +304,26 @@ def connexion_token_vue(request):
         utilisateur.tentatives_connexion_echouees = 0
         utilisateur.verrouille_jusqua = None
         utilisateur.save(update_fields=["tentatives_connexion_echouees", "verrouille_jusqua"])
+
+    if utilisateur.double_facteur_actif and utilisateur.secret_totp_2fa:
+        signer = TimestampSigner(salt="klasik-2fa-challenge")
+        jeton_2fa = signer.sign(f"{utilisateur.id}:MOT_DE_PASSE")
+        return Response(
+            {
+                "necessite_2fa": True,
+                "jeton_2fa_temporaire": jeton_2fa,
+                "utilisateur_masque": _masquer_identifiant(utilisateur.courriel),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    TentativeConnexion.objects.create(
+        identifiant=identifiant[:160],
+        utilisateur=utilisateur,
+        succes=True,
+        adresse_ip=ip_client,
+        agent_utilisateur=ua_client,
+    )
 
     premiere_aff = AffiliationEtablissement.objects.filter(utilisateur=utilisateur).first()
     if premiere_aff:
@@ -239,7 +336,7 @@ def connexion_token_vue(request):
             categorie="AUTH",
         )
 
-    refresh = RefreshToken.for_user(utilisateur)
+    refresh, _ = _creer_session_et_jetons(request, utilisateur, methode="MOT_DE_PASSE")
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
@@ -325,6 +422,11 @@ def rafraichir_token_vue(request):
         return Response({"detail": "Jeton de rafraîchissement absent."}, status=status.HTTP_401_UNAUTHORIZED)
     try:
         refresh = RefreshToken(refresh_raw)
+        id_session = refresh.get("id_session")
+        if id_session:
+            session_courante = SessionActiveUtilisateur.objects.filter(id=id_session).first()
+            if session_courante and session_courante.revoquee:
+                return Response({"detail": "Session révoquée."}, status=status.HTTP_401_UNAUTHORIZED)
         user_id = refresh.get("user_id")
         utilisateur = Utilisateur.objects.filter(id=user_id, est_actif=True).first()
         if not utilisateur:
@@ -334,6 +436,13 @@ def rafraichir_token_vue(request):
         except Exception:
             pass
         nouveau_refresh = RefreshToken.for_user(utilisateur)
+        if id_session:
+            nouveau_refresh["id_session"] = id_session
+            nouveau_refresh.access_token["id_session"] = id_session
+            SessionActiveUtilisateur.objects.filter(id=id_session).update(
+                jti_refresh=str(nouveau_refresh.get("jti") or ""),
+                derniere_activite_le=timezone.now(),
+            )
         reponse = Response({"ok": True, "access": str(nouveau_refresh.access_token)})
         _attacher_cookies_jwt(reponse, nouveau_refresh)
         return reponse
@@ -345,6 +454,19 @@ def rafraichir_token_vue(request):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def deconnexion_vue(request):
+    refresh_raw = request.COOKIES.get(settings.JWT_COOKIE_REFRESH) or (
+        request.data.get("refresh") if hasattr(request, "data") else None
+    )
+    if refresh_raw:
+        try:
+            rt = RefreshToken(refresh_raw)
+            id_session = rt.get("id_session")
+            if id_session:
+                SessionActiveUtilisateur.objects.filter(id=id_session).update(
+                    revoquee=True, revoquee_le=timezone.now()
+                )
+        except Exception:
+            pass
     revoquer_jeton_rafraichissement(request)
     django_logout(request._request)
     reponse = Response({"ok": True})
@@ -696,7 +818,26 @@ def connexion_google_vue(request):
             mot_de_passe_mis_a_jour_le=timezone.now(),
         )
 
-    refresh = RefreshToken.for_user(utilisateur)
+    if utilisateur.double_facteur_actif and utilisateur.secret_totp_2fa:
+        signer = TimestampSigner(salt="klasik-2fa-challenge")
+        jeton_2fa = signer.sign(f"{utilisateur.id}:GOOGLE")
+        return Response(
+            {
+                "necessite_2fa": True,
+                "jeton_2fa_temporaire": jeton_2fa,
+                "utilisateur_masque": _masquer_identifiant(utilisateur.courriel),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    TentativeConnexion.objects.create(
+        identifiant=courriel[:160],
+        utilisateur=utilisateur,
+        succes=True,
+        adresse_ip=_ip_client_requete(request),
+        agent_utilisateur=_ua_requete(request),
+    )
+    refresh, _ = _creer_session_et_jetons(request, utilisateur, methode="GOOGLE")
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
@@ -1317,9 +1458,280 @@ def activer_invitation_publique_vue(request, jeton: str):
         categorie="RBAC",
     )
 
-    refresh = RefreshToken.for_user(utilisateur)
+    refresh, _ = _creer_session_et_jetons(request, utilisateur, methode="INVITATION")
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
     _attacher_cookies_jwt(reponse, refresh)
     return reponse
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ThrottleConnexion])
+@ensure_csrf_cookie
+def verifier_connexion_2fa_vue(request):
+    jeton_brut = str(request.data.get("jeton_2fa_temporaire") or "").strip()
+    code_saisi = str(request.data.get("code") or "").strip()
+    if not jeton_brut or not code_saisi:
+        return Response(
+            {"detail": "Jeton 2FA temporaire et code de vérification requis."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    signer = TimestampSigner(salt="klasik-2fa-challenge")
+    try:
+        charge = signer.unsign(jeton_brut, max_age=300)
+    except (BadSignature, SignatureExpired):
+        return Response(
+            {"detail": "Défi 2FA expiré ou invalide. Veuillez vous reconnecter."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    user_id, _, methode = charge.partition(":")
+    utilisateur = Utilisateur.objects.filter(id=user_id, est_actif=True).first()
+    if not utilisateur or not utilisateur.secret_totp_2fa:
+        return Response({"detail": "Compte invalide ou 2FA non configurée."}, status=status.HTTP_401_UNAUTHORIZED)
+
+    valide = verifier_code_totp(utilisateur.secret_totp_2fa, code_saisi)
+    if not valide:
+        ok_secours, restants = verifier_et_consommer_code_secours(
+            code_saisi, list(utilisateur.codes_secours_2fa_hashes or [])
+        )
+        if not ok_secours:
+            TentativeConnexion.objects.create(
+                identifiant=utilisateur.courriel[:160],
+                utilisateur=utilisateur,
+                succes=False,
+                motif_echec="CODE_2FA_INVALIDE",
+                adresse_ip=_ip_client_requete(request),
+                agent_utilisateur=_ua_requete(request),
+            )
+            return Response({"detail": "Code 2FA invalide."}, status=status.HTTP_401_UNAUTHORIZED)
+        utilisateur.codes_secours_2fa_hashes = restants
+        utilisateur.save(update_fields=["codes_secours_2fa_hashes"])
+
+    TentativeConnexion.objects.create(
+        identifiant=utilisateur.courriel[:160],
+        utilisateur=utilisateur,
+        succes=True,
+        adresse_ip=_ip_client_requete(request),
+        agent_utilisateur=_ua_requete(request),
+    )
+    refresh, _ = _creer_session_et_jetons(request, utilisateur, methode=methode or "MOT_DE_PASSE")
+    donnees = _charge_utilisateur_etablissements(utilisateur)
+    donnees["access"] = str(refresh.access_token)
+    reponse = Response(donnees, status=status.HTTP_200_OK)
+    _attacher_cookies_jwt(reponse, refresh)
+    return reponse
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def configurer_2fa_vue(request):
+    utilisateur: Utilisateur = request.user
+    renouveler = bool(request.data.get("renouveler", False))
+    if not utilisateur.secret_totp_2fa or not utilisateur.double_facteur_actif or renouveler:
+        utilisateur.secret_totp_2fa = generer_secret_totp()
+        utilisateur.save(update_fields=["secret_totp_2fa"])
+
+    config = ConfigurationPlateforme.objects.filter(pk=1).only("nom_plateforme").first()
+    emetteur = config.nom_plateforme if config and config.nom_plateforme else "Klasik ERP"
+    uri = construire_uri_otpauth(utilisateur.secret_totp_2fa, utilisateur.courriel, emetteur=emetteur)
+    return Response(
+        {
+            "secret": utilisateur.secret_totp_2fa,
+            "otpauth_uri": uri,
+            "double_facteur_actif": utilisateur.double_facteur_actif,
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def activer_2fa_vue(request):
+    utilisateur: Utilisateur = request.user
+    code = str(request.data.get("code") or "").strip()
+    if not utilisateur.secret_totp_2fa:
+        return Response(
+            {"detail": "Initialisez d'abord la configuration 2FA avant validation."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not verifier_code_totp(utilisateur.secret_totp_2fa, code):
+        return Response({"detail": "Code TOTP à 6 chiffres invalide."}, status=status.HTTP_400_BAD_REQUEST)
+
+    codes_clair, hashes = generer_codes_secours(8)
+    utilisateur.double_facteur_actif = True
+    utilisateur.codes_secours_2fa_hashes = hashes
+    utilisateur.double_facteur_configure_le = timezone.now()
+    utilisateur.save(
+        update_fields=[
+            "double_facteur_actif",
+            "codes_secours_2fa_hashes",
+            "double_facteur_configure_le",
+        ]
+    )
+    return Response(
+        {
+            "ok": True,
+            "codes_secours": codes_clair,
+            "utilisateur": UtilisateurSerializer(utilisateur).data,
+        }
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def desactiver_2fa_vue(request):
+    utilisateur: Utilisateur = request.user
+    mot_de_passe = str(request.data.get("mot_de_passe") or "")
+    code = str(request.data.get("code") or "").strip()
+
+    autorise = False
+    if utilisateur.has_usable_password() and mot_de_passe and utilisateur.check_password(mot_de_passe):
+        autorise = True
+    elif utilisateur.secret_totp_2fa and code and verifier_code_totp(utilisateur.secret_totp_2fa, code):
+        autorise = True
+    elif not utilisateur.has_usable_password() and not utilisateur.secret_totp_2fa:
+        autorise = True
+
+    if not autorise:
+        return Response(
+            {"detail": "Mot de passe ou code 2FA requis pour désactiver la double authentification."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    utilisateur.double_facteur_actif = False
+    utilisateur.secret_totp_2fa = ""
+    utilisateur.codes_secours_2fa_hashes = []
+    utilisateur.double_facteur_configure_le = None
+    utilisateur.save(
+        update_fields=[
+            "double_facteur_actif",
+            "secret_totp_2fa",
+            "codes_secours_2fa_hashes",
+            "double_facteur_configure_le",
+        ]
+    )
+    return Response({"ok": True, "utilisateur": UtilisateurSerializer(utilisateur).data})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def regenerer_codes_secours_2fa_vue(request):
+    utilisateur: Utilisateur = request.user
+    if not utilisateur.double_facteur_actif or not utilisateur.secret_totp_2fa:
+        return Response({"detail": "La 2FA TOTP doit être active."}, status=status.HTTP_400_BAD_REQUEST)
+    code = str(request.data.get("code") or "").strip()
+    mot_de_passe = str(request.data.get("mot_de_passe") or "")
+    ok = verifier_code_totp(utilisateur.secret_totp_2fa, code) or (
+        utilisateur.has_usable_password() and mot_de_passe and utilisateur.check_password(mot_de_passe)
+    )
+    if not ok:
+        return Response(
+            {"detail": "Confirmez avec un code TOTP ou votre mot de passe actuel."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    codes_clair, hashes = generer_codes_secours(8)
+    utilisateur.codes_secours_2fa_hashes = hashes
+    utilisateur.save(update_fields=["codes_secours_2fa_hashes"])
+    return Response({"ok": True, "codes_secours": codes_clair})
+
+
+def _revoquer_session_objet(session: SessionActiveUtilisateur) -> None:
+    session.revoquee = True
+    session.revoquee_le = timezone.now()
+    session.save(update_fields=["revoquee", "revoquee_le"])
+    try:
+        cache.set(f"session_revoked:{session.id}", True, timeout=7 * 86400)
+    except Exception:
+        pass
+    if session.jti_refresh:
+        for tok in OutstandingToken.objects.filter(jti=session.jti_refresh):
+            BlacklistedToken.objects.get_or_create(token=tok)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def mes_sessions_actives_vue(request):
+    sessions = SessionActiveUtilisateur.objects.filter(utilisateur=request.user).order_by("-derniere_activite_le")[:30]
+    return Response(SessionActiveUtilisateurSerializer(sessions, many=True).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def revoquer_ma_session_vue(request, id_session: str):
+    session = SessionActiveUtilisateur.objects.filter(id=id_session, utilisateur=request.user).first()
+    if not session:
+        return Response({"detail": "Session introuvable."}, status=status.HTTP_404_NOT_FOUND)
+    _revoquer_session_objet(session)
+    return Response({"ok": True})
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def plateforme_sessions_vue(request):
+    if not a_permission_plateforme(request.user, "plateforme:securite:voir"):
+        raise PermissionDenied("Accès réservé à la supervision sécurité plateforme.")
+    qs = SessionActiveUtilisateur.objects.select_related("utilisateur").filter(revoquee=False).order_by(
+        "-derniere_activite_le"
+    )[:150]
+    return Response(SessionActiveUtilisateurSerializer(qs, many=True).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def plateforme_revoquer_session_vue(request, id_session: str):
+    if not a_permission_plateforme(request.user, "plateforme:securite:gerer"):
+        raise PermissionDenied("Action réservée aux administrateurs sécurité plateforme.")
+    session = SessionActiveUtilisateur.objects.filter(id=id_session).first()
+    if not session:
+        return Response({"detail": "Session introuvable."}, status=status.HTTP_404_NOT_FOUND)
+    _revoquer_session_objet(session)
+    return Response(SessionActiveUtilisateurSerializer(session).data)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def plateforme_tentatives_connexion_vue(request):
+    if not a_permission_plateforme(request.user, "plateforme:securite:voir"):
+        raise PermissionDenied("Accès réservé à la supervision sécurité plateforme.")
+    filtre = str(request.query_params.get("succes") or "").strip().lower()
+    qs = TentativeConnexion.objects.all()
+    if filtre == "false":
+        qs = qs.filter(succes=False)
+    elif filtre == "true":
+        qs = qs.filter(succes=True)
+    return Response(TentativeConnexionSerializer(qs[:150], many=True).data)
+
+
+@api_view(["PATCH"])
+@permission_classes([IsAuthenticated])
+def plateforme_role_utilisateur_vue(request, id_utilisateur: str):
+    if not a_permission_plateforme(request.user, "plateforme:utilisateurs:gerer"):
+        raise PermissionDenied("Seul un Super-Admin plateforme complet peut modifier les rôles plateforme.")
+    cible = Utilisateur.objects.filter(id=id_utilisateur).first()
+    if not cible:
+        return Response({"detail": "Utilisateur introuvable."}, status=status.HTTP_404_NOT_FOUND)
+    role_plateforme = str(request.data.get("role_plateforme") or "").strip()
+    roles_valides = {r for r, _ in Utilisateur.ROLES_PLATEFORME}
+    if role_plateforme not in roles_valides:
+        return Response({"detail": "Rôle plateforme invalide."}, status=status.HTTP_400_BAD_REQUEST)
+    if cible.id == request.user.id and role_plateforme != "SUPER_ADMIN":
+        return Response(
+            {"detail": "Vous ne pouvez pas rétrograder votre propre rôle SUPER_ADMIN."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    cible.role_plateforme = role_plateforme
+    cible.est_super_admin_plateforme = bool(role_plateforme)
+    cible.is_staff = role_plateforme == "SUPER_ADMIN"
+    cible.is_superuser = role_plateforme == "SUPER_ADMIN"
+    cible.save(
+        update_fields=[
+            "role_plateforme",
+            "est_super_admin_plateforme",
+            "is_staff",
+            "is_superuser",
+        ]
+    )
+    return Response(UtilisateurPlateformeSerializer(cible).data)

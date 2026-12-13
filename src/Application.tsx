@@ -1,9 +1,10 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect, useState } from 'react';
-import { Ban, Clock, CreditCard, Loader2, ShieldAlert } from 'lucide-react';
+import { Ban, Clock, CreditCard, Eye, Loader2, ShieldAlert } from 'lucide-react';
 import { PageAccueil } from './composants/accueil/PageAccueil';
 import { Bouton } from './composants/interface/Bouton';
 import { Carte } from './composants/interface/Carte';
 import { ConteneurNotificationsToast } from './composants/interface/ConteneurNotificationsToast';
+import { Modale } from './composants/interface/Modale';
 import { ModaleConfirmationAction } from './composants/interface/ModaleConfirmationAction';
 import { BarreLaterale } from './composants/mise_en_page/BarreLaterale';
 import { BarreSuperieure } from './composants/mise_en_page/BarreSuperieure';
@@ -15,6 +16,7 @@ import { NavigationMobileBasse } from './composants/mise_en_page/NavigationMobil
 import { PaletteCommandes } from './composants/mise_en_page/PaletteCommandes';
 import { ModaleDon } from './composants/paiements/ModaleDon';
 import { AssistantEtablissement } from './composants/assistant/AssistantEtablissement';
+import { VueVerificationPublique } from './composants/public/VueVerificationPublique';
 import { InstallPrompt } from './composants/pwa/InstallPrompt';
 import { OfflineBanner } from './composants/pwa/OfflineBanner';
 import { UpdateNotification } from './composants/pwa/UpdateNotification';
@@ -126,11 +128,15 @@ const CoquilleEspaceTravail: React.FC = () => {
     definir_modale_nouvel_etablissement_ouverte,
     simuler_role_etablissement,
     basculer_statut_etablissement,
+    session_support_active,
+    quitter_session_support,
     deconnecter,
   } = utiliserErp();
 
   const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
     useState(false);
+  const [modale_reactivation_ouverte, definir_modale_reactivation_ouverte] = useState(false);
+  const [motif_reactivation, definir_motif_reactivation] = useState('');
 
   const textes = DICTIONNAIRE_I18N[langue_active];
   const etablissement_suspendu = etablissement_actif.statut === 'SUSPENDU';
@@ -371,6 +377,26 @@ const CoquilleEspaceTravail: React.FC = () => {
       <div className="flex-1 flex flex-col min-w-0">
         <BarreSuperieure />
 
+        {session_support_active && (
+          <div className="no-print bg-amber-50 dark:bg-amber-950/50 border-b border-amber-300 dark:border-amber-800 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-amber-950 dark:text-amber-200 font-medium">
+              <Eye className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>{t_ui("Mode support exceptionnel (lecture seule)")}</strong> —{' '}
+                {etablissement_actif.nom_court} · {t_ui("Expire le")}{' '}
+                <span className="font-mono">
+                  {session_support_active.expire_le
+                    ? new Date(session_support_active.expire_le).toLocaleString()
+                    : '—'}
+                </span>
+              </span>
+            </div>
+            <Bouton variante="secondaire" taille="sm" onClick={quitter_session_support}>
+              {t_ui("Quitter le mode support")}
+            </Bouton>
+          </div>
+        )}
+
         {etablissement_suspendu && utilisateur_actif.est_super_admin_plateforme && (
           <div className="no-print bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900/70 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 text-red-800 dark:text-red-200 font-medium">
@@ -382,7 +408,10 @@ const CoquilleEspaceTravail: React.FC = () => {
             <Bouton
               variante="secondaire"
               taille="sm"
-              onClick={() => basculer_statut_etablissement(etablissement_actif.id)}
+              onClick={() => {
+                definir_motif_reactivation('');
+                definir_modale_reactivation_ouverte(true);
+              }}
             >
               {textes.reactiver_etablissement}
             </Bouton>
@@ -454,18 +483,75 @@ const CoquilleEspaceTravail: React.FC = () => {
         libelle_confirmation={t_ui("Oui, me déconnecter")}
         libelle_annulation={t_ui("Rester connecté")}
       />
+      <Modale
+        ouverte={modale_reactivation_ouverte}
+        sur_fermeture={() => definir_modale_reactivation_ouverte(false)}
+        titre={textes.reactiver_etablissement}
+        sous_titre={etablissement_actif.nom}
+        classe_largeur_max="max-w-md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!motif_reactivation.trim()) return;
+            basculer_statut_etablissement(etablissement_actif.id, motif_reactivation.trim());
+            definir_modale_reactivation_ouverte(false);
+          }}
+          className="space-y-4 text-xs"
+        >
+          <div>
+            <label className="block font-semibold mb-1">
+              {t_ui("Motif de réactivation (journalisé en audit) *")}
+            </label>
+            <textarea
+              rows={3}
+              required
+              minLength={3}
+              value={motif_reactivation}
+              onChange={(e) => definir_motif_reactivation(e.target.value)}
+              placeholder={t_ui("Ex: Régularisation de facturation confirmée...")}
+              className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Bouton
+              type="button"
+              variante="secondaire"
+              taille="sm"
+              onClick={() => definir_modale_reactivation_ouverte(false)}
+            >
+              {t_ui("Annuler")}
+            </Bouton>
+            <Bouton
+              type="submit"
+              variante="principal"
+              taille="sm"
+              disabled={motif_reactivation.trim().length < 3}
+            >
+              {textes.reactiver_etablissement}
+            </Bouton>
+          </div>
+        </form>
+      </Modale>
     </div>
   );
 };
 
 const RouteurPrincipal: React.FC = () => {
   utiliserTraduction();
-  const { mode_affichage, jeton_invitation_actif, chargement_session_backend } = utiliserErp();
+  const {
+    mode_affichage,
+    verification_publique_ouverte,
+    jeton_invitation_actif,
+    chargement_session_backend,
+  } = utiliserErp();
 
   return (
     <>
       <OfflineBanner />
-      {chargement_session_backend ? (
+      {verification_publique_ouverte ? (
+        <VueVerificationPublique />
+      ) : chargement_session_backend ? (
         <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300">
           <Loader2 className="w-6 h-6 animate-spin text-indigo-600 dark:text-indigo-400" />
           <span className="text-xs font-medium">{t_ui("Restauration de votre session...")}</span>

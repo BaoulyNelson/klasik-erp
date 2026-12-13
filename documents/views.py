@@ -4,16 +4,21 @@ import time
 
 from django.db import transaction
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 
 from api.mixins import TenantScopedViewSetMixin
-from documents.models import DocumentOfficielEmis
+from documents.models import DocumentOfficielEmis, JournalVerificationDocument
 from documents.serializers import DocumentOfficielSerializer
 from scolarite.views import _verifier_abonnement_et_quota_apprenants
 from securite.services import enregistrer_audit
+
+
+class VerifDocumentThrottle(AnonRateThrottle):
+    scope = "document_verify"
 
 
 class DocumentOfficielViewSet(TenantScopedViewSetMixin):
@@ -57,20 +62,44 @@ class DocumentOfficielViewSet(TenantScopedViewSetMixin):
         )
 
 
+def _ip_client_verif(request) -> str | None:
+    transmis = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if transmis:
+        return transmis.split(",")[0].strip()[:45] or None
+    ip = str(request.META.get("REMOTE_ADDR") or "").strip()
+    return ip[:45] if ip else None
+
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
+@throttle_classes([VerifDocumentThrottle])
 def verifier_document_public_vue(request):
-    empreinte = str(request.query_params.get("empreinte") or "").strip()
+    empreinte = str(request.query_params.get("empreinte") or "").strip().upper()
     if not empreinte:
         return Response({"detail": "Empreinte de vérification requise."}, status=status.HTTP_400_BAD_REQUEST)
 
     doc = (
         DocumentOfficielEmis.objects.select_related("id_etablissement")
-        .filter(empreinte_verification=empreinte)
+        .filter(empreinte_verification__iexact=empreinte)
         .first()
     )
-    if not doc:
+    ip = _ip_client_verif(request)
+    if not doc or getattr(doc.id_etablissement, "est_supprime", False):
+        JournalVerificationDocument.objects.create(
+            empreinte_saisie=empreinte[:120],
+            document=None,
+            valide=False,
+            adresse_ip=ip,
+        )
         return Response({"valide": False}, status=status.HTTP_404_NOT_FOUND)
+
+    JournalVerificationDocument.objects.create(
+        empreinte_saisie=empreinte[:120],
+        document=doc,
+        valide=True,
+        adresse_ip=ip,
+    )
+    verifications_totales = JournalVerificationDocument.objects.filter(document=doc, valide=True).count()
 
     return Response(
         {
@@ -80,5 +109,7 @@ def verifier_document_public_vue(request):
             "emis_le": doc.emis_le,
             "etablissement": doc.id_etablissement.nom,
             "autorite_tutelle": doc.id_etablissement.autorite_tutelle,
+            "code_pays": doc.id_etablissement.code_pays,
+            "verifications_totales": verifications_totales,
         }
     )

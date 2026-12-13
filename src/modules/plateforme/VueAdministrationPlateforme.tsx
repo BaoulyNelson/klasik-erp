@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Eye,
   Filter,
   Globe,
@@ -25,6 +26,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Settings,
   ShieldCheck,
   ShieldOff,
   Sparkles,
@@ -47,6 +49,10 @@ import { LogoPlateforme } from '../../composants/interface/LogoPlateforme';
 import { Modale } from '../../composants/interface/Modale';
 import { ModaleConfirmationAction } from '../../composants/interface/ModaleConfirmationAction';
 import { LogoMoyenPaiement } from '../../composants/paiements/LogoMoyenPaiement';
+import { ModaleGestionEtablissement } from './composants/ModaleGestionEtablissement';
+import { PanneauAnalytiquePlateforme } from './composants/PanneauAnalytiquePlateforme';
+import { PanneauGouvernancePlateforme } from './composants/PanneauGouvernancePlateforme';
+import { TiroirSupervisionTenant } from './composants/TiroirSupervisionTenant';
 import {
   convertir_prix_forfait_devise_vers_usd,
   convertir_prix_forfait_usd_vers_devise,
@@ -63,15 +69,52 @@ import { obtenir_nom_pays_localise } from '../../configuration/regions_devises';
 import { obtenir_libelle_role_etablissement } from '../../configuration/roles_permissions';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import {
+  AnnonceGlobalePlateforme,
+  AutoriteTutelleConfig,
+  CodePromoSaas,
   CompteUtilisateur,
   ConfigurationEtablissement,
   ConfigurationPlateforme,
   ConfigurationTarifsForfaits,
+  FactureSaas,
+  JournalAuditPlateforme,
+  MetriquesPlateforme,
+  ModeleConfigurationType,
+  OrganisationReseau,
+  PaiementSaas,
+  SantePlateforme,
+  SauvegardeTenantLog,
+  SessionActiveUtilisateur,
+  SessionSupportExceptionnel,
+  StatsFunnelCreation,
+  TentativeConnexion,
+  TicketSupportPlateforme,
+  TypeEtablissementConfig,
   UtilisateurPlateforme,
 } from '../../modeles/erp';
 import {
+  actions_lot_etablissements_api,
+  charger_etablissements_plateforme_api,
+  charger_funnel_statistiques_api,
+  charger_metriques_plateforme_api,
+  charger_sante_plateforme_api,
   est_mode_backend_actif,
+  lister_annonces_plateforme_api,
+  lister_audit_plateforme_api,
+  lister_codes_promo_api,
+  lister_factures_saas_api,
+  lister_modeles_config_api,
+  lister_organisations_reseau_api,
+  lister_paiements_saas_api,
+  lister_sauvegardes_plateforme_api,
+  lister_sessions_plateforme_api,
+  lister_sessions_support_plateforme_api,
+  lister_tentatives_connexion_plateforme_api,
+  lister_tickets_support_plateforme_api,
   lister_tout_api,
+  lister_tutelles_config_api,
+  lister_types_etab_config_api,
+  telecharger_export_reseau_csv_api,
   verifier_document_public_api,
 } from '../../services/client_api_django';
 import {
@@ -82,6 +125,7 @@ import {
 import { traiter_logo_plateforme_carre } from '../../utilitaires/image_logo';
 
 type OngletPlateforme = 'reseau' | 'forfaits' | 'utilisateurs' | 'marque';
+type SousOngletReseau = 'tableau' | 'analytique' | 'gouvernance';
 type FiltreSecuriteUtilisateur =
   | 'TOUS'
   | 'ACTIFS'
@@ -160,12 +204,13 @@ export const VueAdministrationPlateforme: React.FC = () => {
     tous_les_apprenants,
     tous_les_paiements,
     tous_les_documents,
-    changer_etablissement,
-    mettre_a_jour_etablissement,
     basculer_statut_etablissement,
     supprimer_etablissement,
-    definir_modale_nouvel_etablissement_ouverte,
+    restaurer_etablissement,
+    mettre_a_jour_etablissement,
+    changer_etablissement,
     definir_route_active,
+    definir_modale_nouvel_etablissement_ouverte,
     ajouter_toast,
     modifier_utilisateur_plateforme,
     basculer_actif_utilisateur_plateforme,
@@ -175,9 +220,10 @@ export const VueAdministrationPlateforme: React.FC = () => {
   } = utiliserErp();
 
   const [onglet_actif, definir_onglet_actif] = useState<OngletPlateforme>(lire_onglet_initial_url);
+  const [sous_onglet_reseau, definir_sous_onglet_reseau] = useState<SousOngletReseau>('tableau');
   const [actualisation_en_cours, definir_actualisation_en_cours] = useState(false);
 
-  // Filtres Réseau
+  // Filtres, tri, pagination & sélection en lot Réseau
   const [recherche_reseau, definir_recherche_reseau] = useState('');
   const [filtre_paiement_saas, definir_filtre_paiement_saas] = useState<
     'TOUS' | StatutAbonnementSaas
@@ -188,6 +234,49 @@ export const VueAdministrationPlateforme: React.FC = () => {
   const [filtre_statut_etab, definir_filtre_statut_etab] = useState<
     'TOUS' | 'ACTIF' | 'SUSPENDU'
   >('TOUS');
+  const [filtre_pays_reseau, definir_filtre_pays_reseau] = useState('TOUS');
+  const [filtre_type_reseau, definir_filtre_type_reseau] = useState('TOUS');
+  const [inclure_supprimes, definir_inclure_supprimes] = useState(false);
+  const [tri_reseau, definir_tri_reseau] = useState<'nom' | 'apprenants' | 'statut'>('nom');
+  const [page_reseau, definir_page_reseau] = useState(1);
+  const [ids_selectionnes, definir_ids_selectionnes] = useState<string[]>([]);
+  const [motif_action_lot, definir_motif_action_lot] = useState('');
+
+  // Tiroirs Supervision & Gestion tenant + Gouvernance plateforme
+  const [etab_supervision, definir_etab_supervision] =
+    useState<ConfigurationEtablissement | null>(null);
+  const [etab_gestion, definir_etab_gestion] =
+    useState<ConfigurationEtablissement | null>(null);
+  const [etablissements_avec_corbeille, definir_etablissements_avec_corbeille] = useState<
+    ConfigurationEtablissement[] | null
+  >(null);
+  const [metriques_plateforme, definir_metriques_plateforme] =
+    useState<MetriquesPlateforme | null>(null);
+  const [sante_plateforme, definir_sante_plateforme] = useState<SantePlateforme | null>(null);
+  const [stats_funnel, definir_stats_funnel] = useState<StatsFunnelCreation | null>(null);
+  const [paiements_saas, definir_paiements_saas] = useState<PaiementSaas[]>([]);
+  const [factures_saas, definir_factures_saas] = useState<FactureSaas[]>([]);
+  const [codes_promo, definir_codes_promo] = useState<CodePromoSaas[]>([]);
+  const [organisations, definir_organisations] = useState<OrganisationReseau[]>([]);
+  const [types_config, definir_types_config] = useState<TypeEtablissementConfig[]>([]);
+  const [tutelles_config, definir_tutelles_config] = useState<AutoriteTutelleConfig[]>([]);
+  const [modeles_config, definir_modeles_config] = useState<ModeleConfigurationType[]>([]);
+  const [sessions_support, definir_sessions_support] = useState<SessionSupportExceptionnel[]>([]);
+  const [tickets_support, definir_tickets_support] = useState<TicketSupportPlateforme[]>([]);
+  const [annonces_plateforme, definir_annonces_plateforme] = useState<AnnonceGlobalePlateforme[]>(
+    []
+  );
+  const [audit_plateforme, definir_audit_plateforme] = useState<JournalAuditPlateforme[]>([]);
+  const [sauvegardes_plateforme, definir_sauvegardes_plateforme] = useState<SauvegardeTenantLog[]>(
+    []
+  );
+  const [sessions_plateforme, definir_sessions_plateforme] = useState<SessionActiveUtilisateur[]>(
+    []
+  );
+  const [tentatives_connexion, definir_tentatives_connexion] = useState<TentativeConnexion[]>([]);
+  const [motif_suspension_cible, definir_motif_suspension_cible] = useState('');
+  const [motif_suppression_cible, definir_motif_suppression_cible] = useState('');
+  const [confirmation_nom_suppression, definir_confirmation_nom_suppression] = useState('');
 
   // Gestion Forfaits
   const [enregistrement_forfaits, definir_enregistrement_forfaits] = useState(false);
@@ -269,6 +358,70 @@ export const VueAdministrationPlateforme: React.FC = () => {
     }
   }, [utilisateurs]);
 
+  const charger_donnees_gouvernance = useCallback(async () => {
+    if (!est_mode_backend_actif()) return;
+    const resultats = await Promise.allSettled([
+      charger_metriques_plateforme_api(),
+      charger_sante_plateforme_api(),
+      charger_funnel_statistiques_api(),
+      lister_paiements_saas_api(),
+      lister_factures_saas_api(),
+      lister_codes_promo_api(),
+      lister_organisations_reseau_api(),
+      lister_types_etab_config_api(),
+      lister_tutelles_config_api(),
+      lister_modeles_config_api(),
+      lister_sessions_support_plateforme_api(),
+      lister_tickets_support_plateforme_api(),
+      lister_annonces_plateforme_api(),
+      lister_audit_plateforme_api(),
+      lister_sauvegardes_plateforme_api(),
+      lister_sessions_plateforme_api(),
+      lister_tentatives_connexion_plateforme_api(),
+      inclure_supprimes ? charger_etablissements_plateforme_api(true) : Promise.resolve(null),
+    ]);
+    const val = <T,>(idx: number): T | null => {
+      const r = resultats[idx];
+      return r && r.status === 'fulfilled' ? (r.value as T) : null;
+    };
+    const met = val<MetriquesPlateforme>(0);
+    if (met) definir_metriques_plateforme(met);
+    const san = val<SantePlateforme>(1);
+    if (san) definir_sante_plateforme(san);
+    const fun = val<StatsFunnelCreation>(2);
+    if (fun) definir_stats_funnel(fun);
+    const pai = val<PaiementSaas[]>(3);
+    if (pai) definir_paiements_saas(pai);
+    const fac = val<FactureSaas[]>(4);
+    if (fac) definir_factures_saas(fac);
+    const pro = val<CodePromoSaas[]>(5);
+    if (pro) definir_codes_promo(pro);
+    const org = val<OrganisationReseau[]>(6);
+    if (org) definir_organisations(org);
+    const typ = val<TypeEtablissementConfig[]>(7);
+    if (typ) definir_types_config(typ);
+    const tut = val<AutoriteTutelleConfig[]>(8);
+    if (tut) definir_tutelles_config(tut);
+    const mod = val<ModeleConfigurationType[]>(9);
+    if (mod) definir_modeles_config(mod);
+    const sup = val<SessionSupportExceptionnel[]>(10);
+    if (sup) definir_sessions_support(sup);
+    const tks = val<TicketSupportPlateforme[]>(11);
+    if (tks) definir_tickets_support(tks);
+    const ann = val<AnnonceGlobalePlateforme[]>(12);
+    if (ann) definir_annonces_plateforme(ann);
+    const aud = val<JournalAuditPlateforme[]>(13);
+    if (aud) definir_audit_plateforme(aud);
+    const sau = val<SauvegardeTenantLog[]>(14);
+    if (sau) definir_sauvegardes_plateforme(sau);
+    const ses = val<SessionActiveUtilisateur[]>(15);
+    if (ses) definir_sessions_plateforme(ses);
+    const ten = val<TentativeConnexion[]>(16);
+    if (ten) definir_tentatives_connexion(ten);
+    const etabs_corb = val<ConfigurationEtablissement[] | null>(17);
+    if (etabs_corb) definir_etablissements_avec_corbeille(etabs_corb);
+  }, [inclure_supprimes]);
+
   const actualiser_donnees = useCallback(
     async (silencieux = false) => {
       definir_actualisation_en_cours(true);
@@ -280,6 +433,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
             '/api/plateforme/utilisateurs/'
           );
           definir_utilisateurs_globaux(comptes);
+          await charger_donnees_gouvernance();
         } else {
           definir_utilisateurs_globaux(utilisateurs.map(convertir_compte_en_plateforme));
         }
@@ -302,13 +456,24 @@ export const VueAdministrationPlateforme: React.FC = () => {
         definir_actualisation_en_cours(false);
       }
     },
-    [actualiser_donnees_plateforme, utilisateurs, ajouter_toast]
+    [actualiser_donnees_plateforme, charger_donnees_gouvernance, utilisateurs, ajouter_toast]
   );
 
   useEffect(() => {
     void actualiser_donnees(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!est_mode_backend_actif()) return;
+    if (inclure_supprimes) {
+      void charger_etablissements_plateforme_api(true)
+        .then((liste) => definir_etablissements_avec_corbeille(liste))
+        .catch(() => undefined);
+    } else {
+      definir_etablissements_avec_corbeille(null);
+    }
+  }, [inclure_supprimes]);
 
   const catalogue_forfaits = useMemo(
     () =>
@@ -351,26 +516,41 @@ export const VueAdministrationPlateforme: React.FC = () => {
     }
   };
 
+  const etablissements_reseau = useMemo(() => {
+    if (inclure_supprimes) {
+      return est_mode_backend_actif() && etablissements_avec_corbeille
+        ? etablissements_avec_corbeille
+        : etablissements;
+    }
+    return etablissements.filter((e) => !e.est_supprime);
+  }, [inclure_supprimes, etablissements_avec_corbeille, etablissements]);
+
   const demandes_paiement_attente = useMemo(
     () =>
-      etablissements.filter(
-        (etab) => resoudre_statut_abonnement_saas(etab) === 'EN_ATTENTE_PAIEMENT'
+      etablissements_reseau.filter(
+        (etab) => !etab.est_supprime && resoudre_statut_abonnement_saas(etab) === 'EN_ATTENTE_PAIEMENT'
       ),
-    [etablissements]
+    [etablissements_reseau]
   );
 
   const indicateurs = useMemo(() => {
-    const etablissements_actifs = etablissements.filter((etab) => etab.statut !== 'SUSPENDU').length;
-    const nombre_pays = new Set(etablissements.map((etab) => etab.code_pays)).size;
-    const total_apprenants = tous_les_apprenants.length;
-    const total_documents = tous_les_documents.length;
-    const nombre_essais = etablissements.filter(
+    const etabs_hors_corbeille = etablissements_reseau.filter((e) => !e.est_supprime);
+    const etablissements_actifs = etabs_hors_corbeille.filter((etab) => etab.statut !== 'SUSPENDU').length;
+    const nombre_pays = new Set(etabs_hors_corbeille.map((etab) => etab.code_pays)).size;
+    const mode_backend = est_mode_backend_actif();
+    const total_apprenants = mode_backend
+      ? etabs_hors_corbeille.reduce((s, e) => s + (e.nombre_apprenants_total ?? 0), 0)
+      : tous_les_apprenants.length;
+    const total_documents = mode_backend
+      ? etabs_hors_corbeille.reduce((s, e) => s + (e.nombre_documents_total ?? 0), 0)
+      : tous_les_documents.length;
+    const nombre_essais = etabs_hors_corbeille.filter(
       (etab) => resoudre_statut_abonnement_saas(etab) === 'ESSAI_14J'
     ).length;
-    const abonnements_payes = etablissements.filter(
+    const abonnements_payes = etabs_hors_corbeille.filter(
       (etab) => resoudre_statut_abonnement_saas(etab) === 'PAYE'
     ).length;
-    const abonnements_gratuits = etablissements.filter(
+    const abonnements_gratuits = etabs_hors_corbeille.filter(
       (etab) => resoudre_statut_abonnement_saas(etab) === 'GRATUIT'
     ).length;
 
@@ -385,18 +565,26 @@ export const VueAdministrationPlateforme: React.FC = () => {
       0
     );
 
-    const revenu_mensuel_usd = etablissements.reduce((somme, etab) => {
-      if (resoudre_statut_abonnement_saas(etab) !== 'PAYE') return somme;
-      return (
-        somme +
-        obtenir_definition_forfait(etab.offre_saas, langue, configuration_plateforme.tarifs_forfaits_usd)
-          .prix_mensuel_usd
-      );
-    }, 0);
+    const revenu_mensuel_usd =
+      metriques_plateforme?.mrr_usd ??
+      etabs_hors_corbeille.reduce((somme, etab) => {
+        if (resoudre_statut_abonnement_saas(etab) !== 'PAYE') return somme;
+        return (
+          somme +
+          obtenir_definition_forfait(etab.offre_saas, langue, configuration_plateforme.tarifs_forfaits_usd)
+            .prix_mensuel_usd
+        );
+      }, 0);
 
-    const total_encaisse_pivot = tous_les_paiements
-      .filter((paiement) => paiement.statut === 'VALIDE')
-      .reduce((somme, paiement) => somme + paiement.montant_htg, 0);
+    const total_encaisse_pivot = mode_backend
+      ? convertir_devise_vers_pivot(
+          metriques_plateforme?.revenu_saas_valide_usd ?? 0,
+          'USD',
+          etablissement_actif.taux_change_usd
+        )
+      : tous_les_paiements
+          .filter((paiement) => paiement.statut === 'VALIDE')
+          .reduce((somme, paiement) => somme + paiement.montant_htg, 0);
 
     const utilisateurs_actifs = utilisateurs_globaux.filter((u) => u.est_actif).length;
     const utilisateurs_2fa = utilisateurs_globaux.filter((u) => u.double_facteur_actif).length;
@@ -410,7 +598,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
       nombre_essais,
       abonnements_payes,
       abonnements_gratuits,
-      nombre_paiements_attente: demandes_paiement_attente.length,
+      nombre_paiements_attente:
+        metriques_plateforme?.paiements_saas_en_attente ?? demandes_paiement_attente.length,
       revenu_attente_pivot_htg: convertir_devise_vers_pivot(
         revenu_attente_usd,
         'USD',
@@ -427,7 +616,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
       total_encaisse_pivot,
     };
   }, [
-    etablissements,
+    etablissements_reseau,
+    metriques_plateforme,
     tous_les_apprenants,
     tous_les_documents,
     tous_les_paiements,
@@ -440,7 +630,14 @@ export const VueAdministrationPlateforme: React.FC = () => {
 
   const proprietaires_par_etablissement = useMemo(() => {
     const carte = new Map<string, { nom_complet: string; courriel: string }>();
-    for (const etab of etablissements) {
+    for (const etab of etablissements_reseau) {
+      if (etab.proprietaire_nom || etab.proprietaire_courriel) {
+        carte.set(etab.id, {
+          nom_complet: (etab.proprietaire_nom || etab.nom_direction || '').trim(),
+          courriel: (etab.proprietaire_courriel || etab.courriel || '').trim(),
+        });
+        continue;
+      }
       const utilisateur_designe = etab.id_proprietaire
         ? utilisateurs_globaux.find((u) => u.id === etab.id_proprietaire)
         : undefined;
@@ -451,7 +648,6 @@ export const VueAdministrationPlateforme: React.FC = () => {
         });
         continue;
       }
-
       const utilisateurs_etab = utilisateurs_globaux.filter(
         (u) =>
           !u.est_super_admin_plateforme &&
@@ -469,45 +665,30 @@ export const VueAdministrationPlateforme: React.FC = () => {
         });
         continue;
       }
-
-      const admin_etab = utilisateurs_etab.find((u) =>
-        u.affiliations.some(
-          (aff) => aff.id_etablissement === etab.id && aff.id_role === 'ADMIN_ETAB'
-        )
-      );
-      if (admin_etab) {
-        carte.set(etab.id, {
-          nom_complet: admin_etab.nom_complet,
-          courriel: admin_etab.courriel,
-        });
-        continue;
-      }
-
-      const premier_affilie = utilisateurs_etab[0];
-      if (premier_affilie) {
-        carte.set(etab.id, {
-          nom_complet: premier_affilie.nom_complet,
-          courriel: premier_affilie.courriel,
-        });
-        continue;
-      }
-
       carte.set(etab.id, {
-        nom_complet: (etab.proprietaire_nom || etab.nom_direction || '').trim(),
-        courriel: (etab.proprietaire_courriel || etab.courriel || '').trim(),
+        nom_complet: (etab.nom_direction || '').trim(),
+        courriel: (etab.courriel || '').trim(),
       });
     }
     return carte;
-  }, [etablissements, utilisateurs_globaux]);
+  }, [etablissements_reseau, utilisateurs_globaux]);
+
+  const pays_disponibles_reseau = useMemo(
+    () => Array.from(new Set(etablissements_reseau.map((e) => e.code_pays))).sort(),
+    [etablissements_reseau]
+  );
 
   const etablissements_filtres = useMemo(() => {
     const req = recherche_reseau.trim().toLocaleLowerCase(locale);
-    return etablissements.filter((etab) => {
+    const liste = etablissements_reseau.filter((etab) => {
+      if (!inclure_supprimes && etab.est_supprime) return false;
       if (filtre_paiement_saas !== 'TOUS') {
         if (resoudre_statut_abonnement_saas(etab) !== filtre_paiement_saas) return false;
       }
       if (filtre_offre_saas !== 'TOUS' && etab.offre_saas !== filtre_offre_saas) return false;
       if (filtre_statut_etab !== 'TOUS' && etab.statut !== filtre_statut_etab) return false;
+      if (filtre_pays_reseau !== 'TOUS' && etab.code_pays !== filtre_pays_reseau) return false;
+      if (filtre_type_reseau !== 'TOUS' && etab.type !== filtre_type_reseau) return false;
       if (!req) return true;
       const proprietaire = proprietaires_par_etablissement.get(etab.id);
       return (
@@ -521,15 +702,38 @@ export const VueAdministrationPlateforme: React.FC = () => {
         (proprietaire?.courriel ?? '').toLocaleLowerCase(locale).includes(req)
       );
     });
+    const get_effectif = (e: ConfigurationEtablissement) =>
+      est_mode_backend_actif()
+        ? (e.nombre_apprenants_total ?? 0)
+        : tous_les_apprenants.filter((a) => a.id_etablissement === e.id).length;
+
+    return [...liste].sort((a, b) => {
+      if (tri_reseau === 'apprenants') return get_effectif(b) - get_effectif(a);
+      if (tri_reseau === 'statut') return (a.statut ?? 'ACTIF').localeCompare(b.statut ?? 'ACTIF');
+      return a.nom.localeCompare(b.nom, locale);
+    });
   }, [
-    etablissements,
+    etablissements_reseau,
+    inclure_supprimes,
     recherche_reseau,
     filtre_paiement_saas,
     filtre_offre_saas,
     filtre_statut_etab,
+    filtre_pays_reseau,
+    filtre_type_reseau,
     proprietaires_par_etablissement,
+    tri_reseau,
+    tous_les_apprenants,
     locale,
   ]);
+
+  const TAILLE_PAGE_RESEAU = 15;
+  const total_pages_reseau = Math.max(1, Math.ceil(etablissements_filtres.length / TAILLE_PAGE_RESEAU));
+  const page_reseau_courante = Math.min(page_reseau, total_pages_reseau);
+  const etablissements_pagines = useMemo(() => {
+    const debut = (page_reseau_courante - 1) * TAILLE_PAGE_RESEAU;
+    return etablissements_filtres.slice(debut, debut + TAILLE_PAGE_RESEAU);
+  }, [etablissements_filtres, page_reseau_courante]);
 
   const utilisateurs_filtres = useMemo(() => {
     const requete = recherche_utilisateurs.trim().toLocaleLowerCase(locale);
@@ -967,7 +1171,9 @@ export const VueAdministrationPlateforme: React.FC = () => {
             <Carte rembourrage="petit">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {t_ui("Volume encaissé consolidé")}
+                  {est_mode_backend_actif()
+                    ? t_ui("Revenu SaaS encaissé")
+                    : t_ui("Volume encaissé consolidé")}
                 </span>
                 <Globe className="w-4 h-4 text-slate-400 shrink-0" />
               </div>
@@ -1151,353 +1357,664 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </Carte>
           )}
 
-          {/* Tableau consolidé des établissements dans le monde */}
-          <Carte rembourrage="aucun">
-            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Globe className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                <h3 className="text-sm font-display font-bold">
-                  {t_ui("Réseau mondial des établissements ({p0})", {
-                    p0: etablissements_filtres.length,
-                  })}
-                </h3>
-              </div>
+          {/* Sous-onglets internes du Réseau : Tableau / Analytique / Gouvernance */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+            {(
+              [
+                { id: 'tableau', label: 'Réseau & Établissements' },
+                { id: 'analytique', label: 'Analytique SaaS & Entonnoir' },
+                { id: 'gouvernance', label: 'Gouvernance, Santé & Audit' },
+              ] as { id: SousOngletReseau; label: string }[]
+            ).map((s_tab) => (
+              <button
+                key={s_tab.id}
+                type="button"
+                onClick={() => definir_sous_onglet_reseau(s_tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  sous_onglet_reseau === s_tab.id
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                {t_ui(s_tab.label)}
+              </button>
+            ))}
+          </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[220px] flex-1 sm:flex-none">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="search"
-                    value={recherche_reseau}
-                    onChange={(e) => definir_recherche_reseau(e.target.value)}
-                    placeholder={t_ui("Rechercher établissement, ville, référence...")}
-                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
+          {sous_onglet_reseau === 'analytique' ? (
+            <PanneauAnalytiquePlateforme
+              etablissements={etablissements_reseau}
+              metriques={metriques_plateforme}
+              stats_funnel={stats_funnel}
+              sur_etablissement_relance={() => void charger_donnees_gouvernance()}
+            />
+          ) : sous_onglet_reseau === 'gouvernance' ? (
+            <PanneauGouvernancePlateforme
+              mode="gouvernance"
+              etablissements={etablissements_reseau}
+              utilisateurs_globaux={utilisateurs_globaux}
+              paiements_saas={paiements_saas}
+              factures_saas={factures_saas}
+              codes_promo={codes_promo}
+              organisations={organisations}
+              types_config={types_config}
+              tutelles_config={tutelles_config}
+              modeles_config={modeles_config}
+              tickets={tickets_support}
+              annonces={annonces_plateforme}
+              audit_logs={audit_plateforme}
+              sauvegardes={sauvegardes_plateforme}
+              sessions_plateforme={sessions_plateforme}
+              tentatives_connexion={tentatives_connexion}
+              sante={sante_plateforme}
+              sur_rafraichir_tout={charger_donnees_gouvernance}
+            />
+          ) : (
+            /* Tableau consolidé des établissements dans le monde */
+            <Carte rembourrage="aucun">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <h3 className="text-sm font-display font-bold">
+                      {t_ui("Réseau mondial des établissements ({p0})", {
+                        p0: etablissements_filtres.length,
+                      })}
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative min-w-[210px] flex-1 sm:flex-none">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="search"
+                        value={recherche_reseau}
+                        onChange={(e) => {
+                          definir_recherche_reseau(e.target.value);
+                          definir_page_reseau(1);
+                        }}
+                        placeholder={t_ui("Rechercher établissement, ville, référence...")}
+                        className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <select
+                      value={filtre_pays_reseau}
+                      onChange={(e) => {
+                        definir_filtre_pays_reseau(e.target.value);
+                        definir_page_reseau(1);
+                      }}
+                      aria-label={t_ui("Filtrer par pays")}
+                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="TOUS">{t_ui("Tous pays")}</option>
+                      {pays_disponibles_reseau.map((cp) => (
+                        <option key={cp} value={cp}>
+                          {cp}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={filtre_type_reseau}
+                      onChange={(e) => {
+                        definir_filtre_type_reseau(e.target.value);
+                        definir_page_reseau(1);
+                      }}
+                      aria-label={t_ui("Filtrer par type")}
+                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="TOUS">{t_ui("Tous types")}</option>
+                      <option value="SCOLAIRE">SCOLAIRE</option>
+                      <option value="PRO">PRO</option>
+                      <option value="UNIVERSITE">UNIVERSITE</option>
+                    </select>
+                    <select
+                      value={filtre_paiement_saas}
+                      onChange={(e) => {
+                        definir_filtre_paiement_saas(e.target.value as typeof filtre_paiement_saas);
+                        definir_page_reseau(1);
+                      }}
+                      aria-label={t_ui("Filtrer par paiement SaaS")}
+                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="TOUS">{t_ui("Tous paiements SaaS")}</option>
+                      <option value="EN_ATTENTE_PAIEMENT">{t_ui("Paiement en attente")}</option>
+                      <option value="ESSAI_14J">{t_ui("Essai 14j")}</option>
+                      <option value="PAYE">{t_ui("Payé")}</option>
+                      <option value="GRATUIT">{t_ui("Gratuit")}</option>
+                    </select>
+                    <select
+                      value={filtre_offre_saas}
+                      onChange={(e) => {
+                        definir_filtre_offre_saas(e.target.value as typeof filtre_offre_saas);
+                        definir_page_reseau(1);
+                      }}
+                      aria-label={t_ui("Filtrer par forfait SaaS")}
+                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="TOUS">{t_ui("Tous forfaits")}</option>
+                      <option value="Gratuit">{t_ui("Gratuit")}</option>
+                      <option value="Essentiel">{t_ui("Essentiel")}</option>
+                      <option value="Croissance">{t_ui("Croissance")}</option>
+                      <option value="Institutionnel">{t_ui("Institutionnel")}</option>
+                    </select>
+                    <select
+                      value={filtre_statut_etab}
+                      onChange={(e) => {
+                        definir_filtre_statut_etab(e.target.value as typeof filtre_statut_etab);
+                        definir_page_reseau(1);
+                      }}
+                      aria-label={t_ui("Filtrer par statut")}
+                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="TOUS">{t_ui("Tous statuts")}</option>
+                      <option value="ACTIF">{t_ui("Actif")}</option>
+                      <option value="SUSPENDU">{t_ui("Suspendu")}</option>
+                    </select>
+                    <select
+                      value={tri_reseau}
+                      onChange={(e) => definir_tri_reseau(e.target.value as typeof tri_reseau)}
+                      aria-label={t_ui("Trier par")}
+                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="nom">{t_ui("Tri : Nom")}</option>
+                      <option value="apprenants">{t_ui("Tri : Effectif")}</option>
+                      <option value="statut">{t_ui("Tri : Statut")}</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={inclure_supprimes}
+                        onChange={(e) => {
+                          definir_inclure_supprimes(e.target.checked);
+                          definir_page_reseau(1);
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                      <span>{t_ui("Corbeille")}</span>
+                    </label>
+                    {est_mode_backend_actif() && (
+                      <Bouton
+                        type="button"
+                        variante="secondaire"
+                        taille="sm"
+                        onClick={() => void telecharger_export_reseau_csv_api()}
+                        title={t_ui("Exporter les métadonnées réseau (CSV sans PII)")}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>CSV</span>
+                      </Bouton>
+                    )}
+                    {(recherche_reseau ||
+                      filtre_paiement_saas !== 'TOUS' ||
+                      filtre_offre_saas !== 'TOUS' ||
+                      filtre_statut_etab !== 'TOUS' ||
+                      filtre_pays_reseau !== 'TOUS' ||
+                      filtre_type_reseau !== 'TOUS') && (
+                      <Bouton
+                        variante="fantome"
+                        taille="sm"
+                        onClick={() => {
+                          definir_recherche_reseau('');
+                          definir_filtre_paiement_saas('TOUS');
+                          definir_filtre_offre_saas('TOUS');
+                          definir_filtre_statut_etab('TOUS');
+                          definir_filtre_pays_reseau('TOUS');
+                          definir_filtre_type_reseau('TOUS');
+                          definir_page_reseau(1);
+                        }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>{t_ui("Réinitialiser")}</span>
+                      </Bouton>
+                    )}
+                  </div>
                 </div>
-                <select
-                  value={filtre_paiement_saas}
-                  onChange={(e) =>
-                    definir_filtre_paiement_saas(e.target.value as typeof filtre_paiement_saas)
-                  }
-                  aria-label={t_ui("Filtrer par paiement SaaS")}
-                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="TOUS">{t_ui("Tous paiements SaaS")}</option>
-                  <option value="EN_ATTENTE_PAIEMENT">{t_ui("Paiement en attente")}</option>
-                  <option value="ESSAI_14J">{t_ui("Essai 14j")}</option>
-                  <option value="PAYE">{t_ui("Payé")}</option>
-                  <option value="GRATUIT">{t_ui("Gratuit")}</option>
-                </select>
-                <select
-                  value={filtre_offre_saas}
-                  onChange={(e) =>
-                    definir_filtre_offre_saas(e.target.value as typeof filtre_offre_saas)
-                  }
-                  aria-label={t_ui("Filtrer par forfait SaaS")}
-                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="TOUS">{t_ui("Tous forfaits")}</option>
-                  <option value="Gratuit">{t_ui("Gratuit")}</option>
-                  <option value="Essentiel">{t_ui("Essentiel")}</option>
-                  <option value="Croissance">{t_ui("Croissance")}</option>
-                  <option value="Institutionnel">{t_ui("Institutionnel")}</option>
-                </select>
-                <select
-                  value={filtre_statut_etab}
-                  onChange={(e) =>
-                    definir_filtre_statut_etab(e.target.value as typeof filtre_statut_etab)
-                  }
-                  aria-label={t_ui("Filtrer par statut")}
-                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="TOUS">{t_ui("Tous statuts")}</option>
-                  <option value="ACTIF">{t_ui("Actif")}</option>
-                  <option value="SUSPENDU">{t_ui("Suspendu")}</option>
-                </select>
-                {(recherche_reseau ||
-                  filtre_paiement_saas !== 'TOUS' ||
-                  filtre_offre_saas !== 'TOUS' ||
-                  filtre_statut_etab !== 'TOUS') && (
-                  <Bouton
-                    variante="fantome"
-                    taille="sm"
-                    onClick={() => {
-                      definir_recherche_reseau('');
-                      definir_filtre_paiement_saas('TOUS');
-                      definir_filtre_offre_saas('TOUS');
-                      definir_filtre_statut_etab('TOUS');
-                    }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>{t_ui("Réinitialiser")}</span>
-                  </Bouton>
+
+                {/* Actions groupées sur la sélection */}
+                {ids_selectionnes.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/60 text-xs">
+                    <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                      {t_ui("{p0} établissement(s) sélectionné(s)", {
+                        p0: ids_selectionnes.length,
+                      })}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={motif_action_lot}
+                        onChange={(e) => definir_motif_action_lot(e.target.value)}
+                        placeholder={t_ui("Motif action groupée (min. 3 car.)...")}
+                        className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                      <Bouton
+                        type="button"
+                        variante="secondaire"
+                        taille="sm"
+                        disabled={motif_action_lot.trim().length < 3}
+                        onClick={async () => {
+                          const motif = motif_action_lot.trim();
+                          if (est_mode_backend_actif()) {
+                            await actions_lot_etablissements_api(ids_selectionnes, 'SUSPENDRE', motif);
+                            await actualiser_donnees(true);
+                          } else {
+                            ids_selectionnes.forEach((id) => basculer_statut_etablissement(id, motif));
+                          }
+                          definir_ids_selectionnes([]);
+                          definir_motif_action_lot('');
+                        }}
+                      >
+                        <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                        <span>{t_ui("Suspendre")}</span>
+                      </Bouton>
+                      <Bouton
+                        type="button"
+                        variante="principal"
+                        taille="sm"
+                        disabled={motif_action_lot.trim().length < 3}
+                        onClick={async () => {
+                          const motif = motif_action_lot.trim();
+                          if (est_mode_backend_actif()) {
+                            await actions_lot_etablissements_api(ids_selectionnes, 'ACTIVER', motif);
+                            await actualiser_donnees(true);
+                          } else {
+                            ids_selectionnes.forEach((id) => basculer_statut_etablissement(id, motif));
+                          }
+                          definir_ids_selectionnes([]);
+                          definir_motif_action_lot('');
+                        }}
+                      >
+                        <PlayCircle className="w-3.5 h-3.5" />
+                        <span>{t_ui("Activer")}</span>
+                      </Bouton>
+                      <button
+                        type="button"
+                        onClick={() => definir_ids_selectionnes([])}
+                        className="text-slate-500 hover:underline px-1 cursor-pointer"
+                      >
+                        {t_ui("Annuler")}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-slate-500">
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Établissement")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Propriétaire")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Pays & Fuseau")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Tutelle & Devise")}</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Apprenants / Quota")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Statut")}</th>
-                    <th className="px-4 py-2.5 text-left font-semibold">{t_ui("Plan SaaS & Paiement")}</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">{t_ui("Actions")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {etablissements_filtres.map((etab) => {
-                    const effectif = tous_les_apprenants.filter(
-                      (apprenant) => apprenant.id_etablissement === etab.id
-                    ).length;
-                    const def_forfait = obtenir_definition_forfait(
-                      etab.offre_saas,
-                      langue,
-                      configuration_plateforme.tarifs_forfaits_usd
-                    );
-                    const quota = def_forfait.quota_apprenants;
-                    const taux_quota =
-                      quota && quota > 0 ? Math.min(100, Math.round((effectif / quota) * 100)) : 0;
-                    const statut_abo = resoudre_statut_abonnement_saas(etab);
-                    const proprietaire = proprietaires_par_etablissement.get(etab.id) ?? {
-                      nom_complet: (etab.proprietaire_nom || etab.nom_direction || '').trim(),
-                      courriel: (etab.proprietaire_courriel || etab.courriel || '').trim(),
-                    };
-                    const peut_basculer =
-                      !est_mode_backend_actif() || etab.id_proprietaire === utilisateur_actif.id;
-
-                    return (
-                      <tr key={etab.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2.5">
-                            <LogoEtablissement
-                              type={etab.type}
-                              code={etab.code}
-                              url_logo={etab.url_logo}
-                              nom={etab.nom}
-                              taille="petit"
-                            />
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                {etab.nom}
-                              </div>
-                              <div className="flex items-center gap-1.5 mt-0.5">
-                                <BadgeTypeEtablissement type={etab.type} compact />
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  {etab.code}
-                                </span>
-                              </div>
+              {/* Cartes mobiles (< md) */}
+              <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                {etablissements_pagines.map((etab) => {
+                  const effectif = est_mode_backend_actif()
+                    ? (etab.nombre_apprenants_total ?? 0)
+                    : tous_les_apprenants.filter((a) => a.id_etablissement === etab.id).length;
+                  const def_forfait = obtenir_definition_forfait(
+                    etab.offre_saas,
+                    langue,
+                    configuration_plateforme.tarifs_forfaits_usd
+                  );
+                  const quota = etab.quota_apprenants_personnalise ?? def_forfait.quota_apprenants;
+                  const statut_abo = resoudre_statut_abonnement_saas(etab);
+                  return (
+                    <div key={etab.id} className="p-4 space-y-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <LogoEtablissement
+                            type={etab.type}
+                            code={etab.code}
+                            url_logo={etab.url_logo}
+                            nom={etab.nom}
+                            taille="petit"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{etab.nom}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {etab.code} · {etab.nom_pays} · {effectif}/{quota ?? '∞'}
                             </div>
                           </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-slate-800 dark:text-slate-200">
-                            {proprietaire.nom_complet || t_ui("Propriétaire non renseigné")}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                            {proprietaire.courriel || t_ui("Courriel non renseigné")}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-slate-800 dark:text-slate-200">
-                            {etab.nom_pays} ({etab.code_pays}) · {etab.ville}
-                          </div>
-                          <div className="text-[11px] text-slate-500">{etab.fuseau_horaire}</div>
-                        </td>
-                        <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                          <div>{etab.autorite_tutelle}</div>
-                          <div className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
-                            {etab.devise_defaut}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                            {effectif}
-                            <span className="text-slate-400 font-normal">
-                              {' '}
-                              / {quota !== null ? quota : '∞'}
-                            </span>
-                          </div>
-                          {quota !== null && (
-                            <div className="w-20 ml-auto h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-1">
-                              <div
-                                className={`h-full rounded-full ${
-                                  effectif > quota
-                                    ? 'bg-red-500'
-                                    : taux_quota >= 85
-                                      ? 'bg-amber-500'
-                                      : 'bg-indigo-500'
-                                }`}
-                                style={{ width: `${taux_quota}%` }}
-                              />
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                              etab.statut === 'SUSPENDU'
-                                ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                            }`}
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border shrink-0 ${
+                            etab.est_supprime
+                              ? 'bg-slate-200 text-slate-700 border-slate-300'
+                              : etab.statut === 'SUSPENDU'
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}
+                        >
+                          {etab.est_supprime
+                            ? t_ui("Corbeille")
+                            : etab.statut === 'SUSPENDU'
+                              ? t_ui("Suspendu")
+                              : t_ui("Actif")}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                          {t_ui(etab.offre_saas)} ·{' '}
+                          {formater_statut_abonnement_saas(statut_abo, langue).libelle}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Bouton
+                            variante="secondaire"
+                            taille="sm"
+                            onClick={() => definir_etab_supervision(etab)}
                           >
-                            {etab.statut === 'SUSPENDU' ? t_ui("Suspendu") : t_ui("Actif")}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-col gap-1 min-w-[175px]">
-                            <select
-                              value={etab.offre_saas}
-                              onChange={(e) => {
-                                const nouvelle_offre = e.target
-                                  .value as ConfigurationEtablissement['offre_saas'];
-                                mettre_a_jour_etablissement(etab.id, {
-                                  offre_saas: nouvelle_offre,
-                                  statut_abonnement_saas:
-                                    nouvelle_offre === 'Gratuit'
-                                      ? 'GRATUIT'
-                                      : etab.statut_abonnement_saas === 'GRATUIT' ||
-                                          !etab.statut_abonnement_saas
-                                        ? 'PAYE'
-                                        : etab.statut_abonnement_saas,
-                                });
-                              }}
-                              className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                            <span>{t_ui("Ouvrir")}</span>
+                          </Bouton>
+                          <Bouton
+                            variante="principal"
+                            taille="sm"
+                            onClick={() => definir_etab_gestion(etab)}
+                          >
+                            <Settings className="w-3.5 h-3.5" />
+                            <span>{t_ui("Gérer")}</span>
+                          </Bouton>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Tableau Desktop (>= md) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-slate-500">
+                      <th className="px-3 py-2.5 text-left w-8">
+                        <input
+                          type="checkbox"
+                          checked={
+                            etablissements_pagines.length > 0 &&
+                            etablissements_pagines.every((e) => ids_selectionnes.includes(e.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              definir_ids_selectionnes(etablissements_pagines.map((x) => x.id));
+                            } else {
+                              definir_ids_selectionnes([]);
+                            }
+                          }}
+                          aria-label={t_ui("Tout sélectionner")}
+                          className="rounded border-slate-300"
+                        />
+                      </th>
+                      <th className="px-3 py-2.5 text-left font-semibold">{t_ui("Établissement")}</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">{t_ui("Propriétaire")}</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">{t_ui("Pays & Fuseau")}</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">{t_ui("Apprenants / Quota")}</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">{t_ui("Statut")}</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">{t_ui("Forfait & Paiement")}</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">{t_ui("Actions")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {etablissements_pagines.map((etab) => {
+                      const effectif = est_mode_backend_actif()
+                        ? (etab.nombre_apprenants_total ?? 0)
+                        : tous_les_apprenants.filter(
+                            (apprenant) => apprenant.id_etablissement === etab.id
+                          ).length;
+                      const def_forfait = obtenir_definition_forfait(
+                        etab.offre_saas,
+                        langue,
+                        configuration_plateforme.tarifs_forfaits_usd
+                      );
+                      const quota = etab.quota_apprenants_personnalise ?? def_forfait.quota_apprenants;
+                      const taux_quota =
+                        quota && quota > 0
+                          ? Math.min(100, Math.round((effectif / quota) * 100))
+                          : 0;
+                      const statut_abo = resoudre_statut_abonnement_saas(etab);
+                      const proprietaire = proprietaires_par_etablissement.get(etab.id) ?? {
+                        nom_complet: (etab.proprietaire_nom || etab.nom_direction || '').trim(),
+                        courriel: (etab.proprietaire_courriel || etab.courriel || '').trim(),
+                      };
+
+                      return (
+                        <tr key={etab.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                          <td className="px-3 py-3">
+                            <input
+                              type="checkbox"
+                              checked={ids_selectionnes.includes(etab.id)}
+                              onChange={(e) =>
+                                definir_ids_selectionnes((prev) =>
+                                  e.target.checked
+                                    ? [...prev, etab.id]
+                                    : prev.filter((x) => x !== etab.id)
+                                )
+                              }
+                              aria-label={etab.nom}
+                              className="rounded border-slate-300"
+                            />
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="flex items-center gap-2.5">
+                              <LogoEtablissement
+                                type={etab.type}
+                                code={etab.code}
+                                url_logo={etab.url_logo}
+                                nom={etab.nom}
+                                taille="petit"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                  {etab.nom}
+                                </div>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                  <BadgeTypeEtablissement type={etab.type} compact />
+                                  <span className="font-mono text-[10px] text-slate-400">
+                                    {etab.code}
+                                  </span>
+                                  {etab.organisation_nom && (
+                                    <span className="text-[10px] text-indigo-600 dark:text-indigo-400">
+                                      · {etab.organisation_nom}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {proprietaire.nom_complet || t_ui("Propriétaire non renseigné")}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {proprietaire.courriel || t_ui("Courriel non renseigné")}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {etab.nom_pays} ({etab.code_pays}) · {etab.ville}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {etab.fuseau_horaire} · {etab.devise_defaut}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                              {effectif}
+                              <span className="text-slate-400 font-normal">
+                                {' '}
+                                / {quota !== null ? quota : '∞'}
+                              </span>
+                            </div>
+                            {quota !== null && (
+                              <div className="w-20 ml-auto h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-1">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    effectif > quota
+                                      ? 'bg-red-500'
+                                      : taux_quota >= 85
+                                        ? 'bg-amber-500'
+                                        : 'bg-indigo-500'
+                                  }`}
+                                  style={{ width: `${taux_quota}%` }}
+                                />
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                                etab.est_supprime
+                                  ? 'bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                                  : etab.statut === 'SUSPENDU'
+                                    ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                              }`}
                             >
-                              {catalogue_forfaits.map((f) => (
-                                <option key={f.nom} value={f.nom}>
-                                  {t_ui(f.nom)} ({f.libelle_prix})
-                                </option>
-                              ))}
-                            </select>
-                            {etab.offre_saas !== 'Gratuit' && (
-                              <div className="flex items-center gap-1">
-                                <select
-                                  value={statut_abo}
-                                  onChange={(e) =>
-                                    mettre_a_jour_etablissement(etab.id, {
-                                      statut_abonnement_saas: e.target.value as NonNullable<
-                                        ConfigurationEtablissement['statut_abonnement_saas']
-                                      >,
-                                    })
-                                  }
-                                  className={`flex-1 px-2 py-0.5 rounded border text-[11px] ${
+                              {etab.est_supprime
+                                ? t_ui("Corbeille")
+                                : etab.statut === 'SUSPENDU'
+                                  ? t_ui("Suspendu")
+                                  : t_ui("Actif")}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-semibold text-slate-800 dark:text-slate-200">
+                                  {t_ui(etab.offre_saas)}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                                     statut_abo === 'EN_ATTENTE_PAIEMENT'
-                                      ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 font-semibold'
-                                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
+                                      ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 font-semibold'
+                                      : statut_abo === 'PAYE'
+                                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                                   }`}
                                 >
-                                  <option value="PAYE">{t_ui("Payé")}</option>
-                                  <option value="ESSAI_14J">{t_ui("Essai 14j (non payé)")}</option>
-                                  <option value="EN_ATTENTE_PAIEMENT">
-                                    {t_ui("En attente paiement")}
-                                  </option>
-                                </select>
-                                {statut_abo === 'EN_ATTENTE_PAIEMENT' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => valider_paiement_etablissement(etab)}
-                                    title={t_ui("Valider le paiement")}
-                                    aria-label={t_ui("Valider le paiement")}
-                                    className="p-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
-                                  >
-                                    <Check className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                            {etab.reference_paiement_saas && (
-                              <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                                {etab.moyen_paiement_saas && (
-                                  <LogoMoyenPaiement
-                                    moyen={obtenir_moyen_paiement_saas(etab.moyen_paiement_saas)}
-                                    taille="sm"
-                                  />
-                                )}
-                                <span className="truncate">
-                                  {t_ui("Réf.")} {etab.reference_paiement_saas}
+                                  {formater_statut_abonnement_saas(statut_abo, langue).libelle}
                                 </span>
                               </div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <Bouton
-                              variante="secondaire"
-                              taille="sm"
-                              disabled={!peut_basculer}
-                              title={
-                                peut_basculer
-                                  ? t_ui("Ouvrir cet établissement")
-                                  : t_ui("Vous ne pouvez ouvrir que vos propres établissements.")
-                              }
-                              onClick={() => {
-                                changer_etablissement(etab.id);
-                                if (peut_basculer) definir_route_active('tableau_de_bord');
-                              }}
-                            >
-                              <span>{t_ui("Ouvrir")}</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </Bouton>
-                            <Bouton
-                              variante={etab.statut === 'SUSPENDU' ? 'principal' : 'fantome'}
-                              taille="sm"
-                              title={
-                                etab.statut === 'SUSPENDU'
-                                  ? t_ui("Réactiver {p0}", { p0: etab.nom_court })
-                                  : t_ui("Suspendre {p0}", { p0: etab.nom_court })
-                              }
-                              onClick={() => {
-                                if (etab.statut === 'SUSPENDU') {
-                                  basculer_statut_etablissement(etab.id);
-                                } else {
-                                  definir_cible_suspension(etab);
-                                }
-                              }}
-                            >
-                              {etab.statut === 'SUSPENDU' ? (
-                                <>
-                                  <PlayCircle className="w-3.5 h-3.5" />
-                                  <span>{t_ui("Réactiver")}</span>
-                                </>
-                              ) : (
-                                <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                              {etab.reference_paiement_saas && (
+                                <div className="flex items-center gap-1 text-[10px] font-mono text-slate-500">
+                                  {etab.moyen_paiement_saas && (
+                                    <LogoMoyenPaiement
+                                      moyen={obtenir_moyen_paiement_saas(etab.moyen_paiement_saas)}
+                                      taille="sm"
+                                    />
+                                  )}
+                                  <span>
+                                    {t_ui("Réf.")} {etab.reference_paiement_saas}
+                                  </span>
+                                </div>
                               )}
-                            </Bouton>
-                            <Bouton
-                              variante="fantome"
-                              taille="sm"
-                              disabled={etablissements.length <= 1}
-                              title={
-                                etablissements.length <= 1
-                                  ? t_ui("Au moins un établissement doit rester actif")
-                                  : t_ui("Supprimer {p0}", { p0: etab.nom_court })
-                              }
-                              onClick={() => definir_cible_suppression(etab)}
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-red-500" />
-                            </Bouton>
-                          </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <Bouton
+                                variante="secondaire"
+                                taille="sm"
+                                title={t_ui("Superviser et demander un accès support lecture seule")}
+                                onClick={() => definir_etab_supervision(etab)}
+                              >
+                                <span>{t_ui("Ouvrir")}</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </Bouton>
+                              <Bouton
+                                variante="principal"
+                                taille="sm"
+                                title={t_ui("Gérer forfait, paiements SaaS, modules & sécurité")}
+                                onClick={() => definir_etab_gestion(etab)}
+                              >
+                                <Settings className="w-3.5 h-3.5" />
+                                <span>{t_ui("Gérer")}</span>
+                              </Bouton>
+                              {etab.est_supprime ? (
+                                <Bouton
+                                  variante="fantome"
+                                  taille="sm"
+                                  title={t_ui("Restaurer l'établissement")}
+                                  onClick={() => void restaurer_etablissement(etab.id, 'Restauration rapide console')}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
+                                </Bouton>
+                              ) : (
+                                <>
+                                  <Bouton
+                                    variante="fantome"
+                                    taille="sm"
+                                    title={
+                                      etab.statut === 'SUSPENDU'
+                                        ? t_ui("Réactiver {p0}", { p0: etab.nom_court })
+                                        : t_ui("Suspendre {p0}", { p0: etab.nom_court })
+                                    }
+                                    onClick={() => {
+                                      definir_motif_suspension_cible('');
+                                      definir_cible_suspension(etab);
+                                    }}
+                                  >
+                                    {etab.statut === 'SUSPENDU' ? (
+                                      <PlayCircle className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                                    )}
+                                  </Bouton>
+                                  <Bouton
+                                    variante="fantome"
+                                    taille="sm"
+                                    disabled={etablissements_reseau.filter((x) => !x.est_supprime).length <= 1}
+                                    title={t_ui("Archiver {p0} en corbeille", { p0: etab.nom_court })}
+                                    onClick={() => {
+                                      definir_motif_suppression_cible('');
+                                      definir_confirmation_nom_suppression('');
+                                      definir_cible_suppression(etab);
+                                    }}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 text-red-500" />
+                                  </Bouton>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {etablissements_pagines.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                          {t_ui("Aucun établissement ne correspond aux critères sélectionnés.")}
                         </td>
                       </tr>
-                    );
-                  })}
-                  {etablissements_filtres.length === 0 && (
-                    <tr>
-                      <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                        {t_ui("Aucun établissement ne correspond aux critères sélectionnés.")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </Carte>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination */}
+              {total_pages_reseau > 1 && (
+                <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                  <span className="text-slate-500">
+                    {t_ui("Page {p0} / {p1}", {
+                      p0: page_reseau_courante,
+                      p1: total_pages_reseau,
+                    })}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Bouton
+                      variante="secondaire"
+                      taille="sm"
+                      disabled={page_reseau_courante <= 1}
+                      onClick={() => definir_page_reseau((p) => Math.max(1, p - 1))}
+                    >
+                      {t_ui("Précédent")}
+                    </Bouton>
+                    <Bouton
+                      variante="secondaire"
+                      taille="sm"
+                      disabled={page_reseau_courante >= total_pages_reseau}
+                      onClick={() =>
+                        definir_page_reseau((p) => Math.min(total_pages_reseau, p + 1))
+                      }
+                    >
+                      {t_ui("Suivant")}
+                    </Bouton>
+                  </div>
+                </div>
+              )}
+            </Carte>
+          )}
 
           {/* Portail universel de vérification QR multi-établissements */}
           <Carte className="space-y-3">
@@ -1570,6 +2087,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
         </>
       ) : onglet_actif === 'forfaits' ? (
         /* Onglet Forfaits & tarifs — Refonte visuelle complète */
+        <div className="space-y-6">
         <form onSubmit={enregistrer_tarifs_forfaits} className="space-y-5">
           <Carte className="space-y-5">
             {/* Barre d'en-tête structurée */}
@@ -1620,17 +2138,22 @@ export const VueAdministrationPlateforme: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
               {catalogue_forfaits.map((forfait) => {
                 const tarif = tarifs_ebauche[forfait.nom];
-                const etabs_offre = etablissements.filter((e) => e.offre_saas === forfait.nom);
-                const apprenants_offre = tous_les_apprenants.filter((a) =>
-                  etabs_offre.some((e) => e.id === a.id_etablissement)
-                ).length;
+                const etabs_offre = etablissements_reseau.filter(
+                  (e) => !e.est_supprime && e.offre_saas === forfait.nom
+                );
+                const apprenants_offre = est_mode_backend_actif()
+                  ? etabs_offre.reduce((s, e) => s + (e.nombre_apprenants_total ?? 0), 0)
+                  : tous_les_apprenants.filter((a) =>
+                      etabs_offre.some((e) => e.id === a.id_etablissement)
+                    ).length;
                 const etabs_depassement =
                   tarif.quota_apprenants !== null
-                    ? etabs_offre.filter(
-                        (e) =>
-                          tous_les_apprenants.filter((a) => a.id_etablissement === e.id).length >
-                          (tarif.quota_apprenants ?? 0)
-                      ).length
+                    ? etabs_offre.filter((e) => {
+                        const eff = est_mode_backend_actif()
+                          ? (e.nombre_apprenants_total ?? 0)
+                          : tous_les_apprenants.filter((a) => a.id_etablissement === e.id).length;
+                        return eff > (tarif.quota_apprenants ?? 0);
+                      }).length
                     : 0;
                 const est_illimite = tarif.quota_apprenants === null;
                 const prix_devise = convertir_prix_forfait_usd_vers_devise(
@@ -1810,6 +2333,30 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </div>
           </Carte>
         </form>
+
+          <PanneauGouvernancePlateforme
+            mode="facturation"
+            etablissements={etablissements_reseau}
+            utilisateurs_globaux={utilisateurs_globaux}
+            paiements_saas={paiements_saas}
+            factures_saas={factures_saas}
+            codes_promo={codes_promo}
+            organisations={organisations}
+            types_config={types_config}
+            tutelles_config={tutelles_config}
+            modeles_config={modeles_config}
+            tickets={tickets_support}
+            annonces={annonces_plateforme}
+            audit_logs={audit_plateforme}
+            sauvegardes={sauvegardes_plateforme}
+            sessions_plateforme={sessions_plateforme}
+            tentatives_connexion={tentatives_connexion}
+            sante={sante_plateforme}
+            sur_rafraichir_tout={async () => {
+              await actualiser_donnees(true);
+            }}
+          />
+        </div>
       ) : onglet_actif === 'utilisateurs' ? (
         /* Onglet Utilisateurs globaux avec icônes d'action directes */
         <div className="space-y-4">
@@ -2166,6 +2713,29 @@ export const VueAdministrationPlateforme: React.FC = () => {
               </table>
             </div>
           </Carte>
+
+          <PanneauGouvernancePlateforme
+            mode="securite"
+            etablissements={etablissements_reseau}
+            utilisateurs_globaux={utilisateurs_globaux}
+            paiements_saas={paiements_saas}
+            factures_saas={factures_saas}
+            codes_promo={codes_promo}
+            organisations={organisations}
+            types_config={types_config}
+            tutelles_config={tutelles_config}
+            modeles_config={modeles_config}
+            tickets={tickets_support}
+            annonces={annonces_plateforme}
+            audit_logs={audit_plateforme}
+            sauvegardes={sauvegardes_plateforme}
+            sessions_plateforme={sessions_plateforme}
+            tentatives_connexion={tentatives_connexion}
+            sante={sante_plateforme}
+            sur_rafraichir_tout={async () => {
+              await actualiser_donnees(true);
+            }}
+          />
         </div>
       ) : (
         /* Onglet Identité & Marque blanche */
@@ -2494,6 +3064,29 @@ export const VueAdministrationPlateforme: React.FC = () => {
               </div>
             </div>
           </Carte>
+
+          <div className="lg:col-span-12">
+            <PanneauGouvernancePlateforme
+              mode="marque_drapeaux"
+              etablissements={etablissements_reseau}
+              utilisateurs_globaux={utilisateurs_globaux}
+              paiements_saas={paiements_saas}
+              factures_saas={factures_saas}
+              codes_promo={codes_promo}
+              organisations={organisations}
+              types_config={types_config}
+              tutelles_config={tutelles_config}
+              modeles_config={modeles_config}
+              tickets={tickets_support}
+              annonces={annonces_plateforme}
+              audit_logs={audit_plateforme}
+              sauvegardes={sauvegardes_plateforme}
+              sessions_plateforme={sessions_plateforme}
+              tentatives_connexion={tentatives_connexion}
+              sante={sante_plateforme}
+              sur_rafraichir_tout={charger_donnees_gouvernance}
+            />
+          </div>
         </div>
       )}
 
@@ -2796,69 +3389,172 @@ export const VueAdministrationPlateforme: React.FC = () => {
         libelle_confirmation={t_ui("Suspendre le compte")}
       />
 
-      <ModaleConfirmationAction
+      {/* Modale mise en corbeille logique avec motif et confirmation du nom */}
+      <Modale
         ouverte={Boolean(cible_suppression)}
         sur_fermeture={() => definir_cible_suppression(null)}
-        sur_confirmation={() => {
-          if (cible_suppression) supprimer_etablissement(cible_suppression.id);
-        }}
-        tonalite="danger"
-        titre={t_ui("Supprimer définitivement {p0}", { p0: cible_suppression?.nom_court ?? '' })}
-        sous_titre={t_ui("{p0} · Code {p1}", {
-          p0: cible_suppression?.nom ?? '',
-          p1: cible_suppression?.code ?? '',
-        })}
-        description={t_ui("Cette opération supprime l’établissement du réseau SaaS et purge l’intégralité de ses dossiers apprenants, paiements et documents.")}
-        elements_impact={
-          cible_suppression
-            ? [
-                {
-                  libelle: t_ui("Pays & Devise"),
-                  valeur: `${cible_suppression.nom_pays} (${cible_suppression.devise_defaut})`,
-                },
-                {
-                  libelle: t_ui("Apprenants supprimés"),
-                  valeur: tous_les_apprenants.filter(
-                    (apprenant) => apprenant.id_etablissement === cible_suppression.id
-                  ).length,
-                },
-                {
-                  libelle: t_ui("Transactions & Reçus"),
-                  valeur: tous_les_paiements.filter(
-                    (paiement) => paiement.id_etablissement === cible_suppression.id
-                  ).length,
-                },
-                {
-                  libelle: t_ui("Documents officiels"),
-                  valeur: tous_les_documents.filter(
-                    (doc) => doc.id_etablissement === cible_suppression.id
-                  ).length,
-                },
-              ]
-            : undefined
+        titre={t_ui("Archiver {p0} en corbeille", { p0: cible_suppression?.nom_court ?? '' })}
+        sous_titre={
+          cible_suppression ? `${cible_suppression.nom} · ${cible_suppression.code}` : undefined
         }
-        note_irreversible={t_ui("Suppression permanente et irréversible sur l’ensemble de la base multi-établissements.")}
-        phrase_requise={cible_suppression?.code}
-        libelle_phrase_requise={t_ui("Pour confirmer la suppression, saisissez le code de l’établissement")}
-        libelle_confirmation={t_ui("Supprimer définitivement")}
-      />
+        classe_largeur_max="max-w-lg"
+      >
+        {cible_suppression && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const ok = await supprimer_etablissement(
+                cible_suppression.id,
+                motif_suppression_cible.trim(),
+                confirmation_nom_suppression.trim()
+              );
+              if (ok) definir_cible_suppression(null);
+            }}
+            className="space-y-4 text-xs"
+          >
+            <div className="p-3 rounded-lg border border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30 text-red-900 dark:text-red-200">
+              {t_ui("L’établissement est placé en corbeille (suppression logique avec restauration possible pendant le délai de rétention).")}
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="p-2 rounded border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-400">{t_ui("Apprenants")}</div>
+                <div className="font-mono font-bold">
+                  {est_mode_backend_actif()
+                    ? (cible_suppression.nombre_apprenants_total ?? 0)
+                    : tous_les_apprenants.filter((a) => a.id_etablissement === cible_suppression.id)
+                        .length}
+                </div>
+              </div>
+              <div className="p-2 rounded border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-400">{t_ui("Unités")}</div>
+                <div className="font-mono font-bold">
+                  {cible_suppression.nombre_unites_total ?? 0}
+                </div>
+              </div>
+              <div className="p-2 rounded border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-400">{t_ui("Documents QR")}</div>
+                <div className="font-mono font-bold">
+                  {est_mode_backend_actif()
+                    ? (cible_suppression.nombre_documents_total ?? 0)
+                    : tous_les_documents.filter((d) => d.id_etablissement === cible_suppression.id)
+                        .length}
+                </div>
+              </div>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">{t_ui("Motif de mise en corbeille *")}</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={motif_suppression_cible}
+                onChange={(e) => definir_motif_suppression_cible(e.target.value)}
+                placeholder={t_ui("Ex: Résiliation demandée par l'établissement")}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">
+                {t_ui("Saisissez exactement le nom « {p0} » *", { p0: cible_suppression.nom })}
+              </label>
+              <input
+                type="text"
+                required
+                value={confirmation_nom_suppression}
+                onChange={(e) => definir_confirmation_nom_suppression(e.target.value)}
+                placeholder={cible_suppression.nom}
+                className="w-full px-3 py-2 rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-slate-950 font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <Bouton
+                type="button"
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_cible_suppression(null)}
+              >
+                {t_ui("Annuler")}
+              </Bouton>
+              <Bouton
+                type="submit"
+                variante="danger"
+                taille="sm"
+                disabled={
+                  motif_suppression_cible.trim().length < 3 ||
+                  confirmation_nom_suppression.trim() !== cible_suppression.nom.trim()
+                }
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{t_ui("Archiver en corbeille")}</span>
+              </Bouton>
+            </div>
+          </form>
+        )}
+      </Modale>
 
-      <ModaleConfirmationAction
+      {/* Modale Suspension / Réactivation avec motif obligatoire */}
+      <Modale
         ouverte={Boolean(cible_suspension)}
         sur_fermeture={() => definir_cible_suspension(null)}
-        sur_confirmation={() => {
-          if (cible_suspension) basculer_statut_etablissement(cible_suspension.id);
-        }}
-        tonalite="avertissement"
-        titre={t_ui("Suspendre {p0}", { p0: cible_suspension?.nom_court ?? '' })}
-        sous_titre={t_ui("{p0} · Code {p1}", {
-          p0: cible_suspension?.nom ?? '',
-          p1: cible_suspension?.code ?? '',
-        })}
-        description={t_ui("Tous les utilisateurs de cet établissement (hors Super Admin) verront immédiatement un écran de blocage opérationnel jusqu’à réactivation.")}
-        note_irreversible={t_ui("Les données restent intégralement conservées et peuvent être réactivées à tout moment.")}
-        libelle_confirmation={t_ui("Suspendre l’établissement")}
-      />
+        titre={
+          cible_suspension?.statut === 'SUSPENDU'
+            ? t_ui("Réactiver {p0}", { p0: cible_suspension?.nom_court ?? '' })
+            : t_ui("Suspendre {p0}", { p0: cible_suspension?.nom_court ?? '' })
+        }
+        sous_titre={
+          cible_suspension ? `${cible_suspension.nom} · ${cible_suspension.code}` : undefined
+        }
+        classe_largeur_max="max-w-md"
+      >
+        {cible_suspension && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              basculer_statut_etablissement(cible_suspension.id, motif_suspension_cible.trim());
+              definir_cible_suspension(null);
+            }}
+            className="space-y-4 text-xs"
+          >
+            <p className="text-slate-600 dark:text-slate-300">
+              {cible_suspension.statut === 'SUSPENDU'
+                ? t_ui("Les accès opérationnels seront immédiatement rétablis pour cet établissement.")
+                : t_ui("Tous les utilisateurs de cet établissement verront un écran de blocage jusqu'à réactivation.")}
+            </p>
+            <div>
+              <label className="block font-semibold mb-1">{t_ui("Motif administratif *")}</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={motif_suspension_cible}
+                onChange={(e) => definir_motif_suspension_cible(e.target.value)}
+                placeholder={t_ui("Ex: Impayé SaaS / Vérification conformité...")}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <Bouton
+                type="button"
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_cible_suspension(null)}
+              >
+                {t_ui("Annuler")}
+              </Bouton>
+              <Bouton
+                type="submit"
+                variante="principal"
+                taille="sm"
+                disabled={motif_suspension_cible.trim().length < 3}
+              >
+                {cible_suspension.statut === 'SUSPENDU'
+                  ? t_ui("Réactiver")
+                  : t_ui("Suspendre l’établissement")}
+              </Bouton>
+            </div>
+          </form>
+        )}
+      </Modale>
 
       <ModaleConfirmationAction
         ouverte={confirmation_reinit_marque}
@@ -2870,6 +3566,27 @@ export const VueAdministrationPlateforme: React.FC = () => {
         description={t_ui("Le nom de la plateforme, le logo personnalisé, le slogan et les coordonnées opérateur seront remis à leurs valeurs par défaut.")}
         note_irreversible={t_ui("Votre logo téléversé et vos textes personnalisés actuels seront perdus.")}
         libelle_confirmation={t_ui("Réinitialiser la marque")}
+      />
+
+      {/* Tiroirs modulaires Supervision & Gestion Tenant */}
+      <TiroirSupervisionTenant
+        etablissement={etab_supervision}
+        sur_fermeture={() => definir_etab_supervision(null)}
+        sessions_support={sessions_support}
+        sur_sessions_mises_a_jour={definir_sessions_support}
+        sur_ouvrir_gestion={(etab) => definir_etab_gestion(etab)}
+      />
+
+      <ModaleGestionEtablissement
+        etablissement={etab_gestion}
+        sur_fermeture={() => definir_etab_gestion(null)}
+        organisations={organisations}
+        paiements_saas={paiements_saas}
+        factures_saas={factures_saas}
+        sur_etablissement_mis_a_jour={() => {
+          void actualiser_donnees(true);
+        }}
+        sur_donnees_facturation_mises_a_jour={charger_donnees_gouvernance}
       />
     </div>
   );

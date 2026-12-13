@@ -1,10 +1,13 @@
 import {
   AbonnementService,
+  AnnonceGlobalePlateforme,
   Apprenant,
   ArticleActualite,
   ArticleInventaire,
   AttributionBadge,
+  AutoriteTutelleConfig,
   BulletinPaie,
+  CodePromoSaas,
   CompteUtilisateur,
   ConfigurationEtablissement,
   ConfigurationPlateforme,
@@ -20,26 +23,43 @@ import {
   EntreeCahierTextes,
   EntreeJournalAudit,
   EvenementCalendrierAcademique,
+  FactureSaas,
   FicheAncienEtudiant,
   FilDiscussionDirecte,
   IdentifiantPermission,
   IncidentDiscipline,
   InscriptionApprenant,
   InvitationUtilisateur,
+  JournalAuditPlateforme,
   LivreBibliotheque,
   LotImportation,
   MessageCommunication,
+  MetriquesPlateforme,
+  ModeleConfigurationType,
   NoteEvaluation,
   NotificationSysteme,
+  OrganisationReseau,
   PaiementEnregistre,
+  PaiementSaas,
   PartenaireStage,
   PersonnelEnseignant,
   PresenceEnregistree,
   PretMateriel,
   RemiseDevoirLms,
   RessourcePedagogiqueLms,
+  ResultatVerificationDocumentPublic,
+  RolePlateforme,
+  SantePlateforme,
+  SauvegardeTenantLog,
+  SessionActiveUtilisateur,
+  SessionSupportExceptionnel,
   SoutenanceMemoire,
+  StatsFunnelCreation,
+  TentativeConnexion,
+  TicketSupportPlateforme,
+  TypeEtablissementConfig,
   UniteAcademique,
+  UtilisateurPlateforme,
   VisiteInfirmerie,
 } from '../modeles/erp';
 
@@ -369,6 +389,18 @@ export interface ReponseSessionApi {
   access?: string;
 }
 
+export interface ReponseDefi2faApi {
+  necessite_2fa: true;
+  jeton_2fa_temporaire: string;
+  utilisateur_masque: string;
+}
+
+export type ReponseConnexionApi = ReponseSessionApi | ReponseDefi2faApi;
+
+export function est_defi_2fa_reponse(res: ReponseConnexionApi): res is ReponseDefi2faApi {
+  return Boolean((res as ReponseDefi2faApi).necessite_2fa);
+}
+
 export function normaliser_utilisateur_api(brut: CompteUtilisateur): CompteUtilisateur {
   return {
     ...brut,
@@ -381,10 +413,41 @@ export function normaliser_utilisateur_api(brut: CompteUtilisateur): CompteUtili
 export async function connexion_api(
   courriel: string,
   mot_de_passe: string
-): Promise<ReponseSessionApi> {
-  const res = await requete_api<ReponseSessionApi>('/api/auth/token/', {
+): Promise<ReponseConnexionApi> {
+  const res = await requete_api<ReponseConnexionApi>('/api/auth/token/', {
     methode: 'POST',
     corps: { courriel, mot_de_passe },
+    sans_reessai_auth: true,
+  });
+  if (est_defi_2fa_reponse(res)) return res;
+  if (res.access) definir_jeton_acces_memoire(res.access);
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function connexion_google_api(id_token: string): Promise<ReponseConnexionApi> {
+  const res = await requete_api<ReponseConnexionApi>('/api/auth/google/', {
+    methode: 'POST',
+    corps: { id_token },
+    sans_reessai_auth: true,
+  });
+  if (est_defi_2fa_reponse(res)) return res;
+  if (res.access) definir_jeton_acces_memoire(res.access);
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function verifier_connexion_2fa_api(
+  jeton_2fa_temporaire: string,
+  code: string
+): Promise<ReponseSessionApi> {
+  const res = await requete_api<ReponseSessionApi>('/api/auth/2fa/verifier-connexion/', {
+    methode: 'POST',
+    corps: { jeton_2fa_temporaire, code },
     sans_reessai_auth: true,
   });
   if (res.access) definir_jeton_acces_memoire(res.access);
@@ -394,17 +457,72 @@ export async function connexion_api(
   };
 }
 
-export async function connexion_google_api(id_token: string): Promise<ReponseSessionApi> {
-  const res = await requete_api<ReponseSessionApi>('/api/auth/google/', {
+export async function configurer_2fa_api(renouveler = false): Promise<{
+  secret: string;
+  otpauth_uri: string;
+  double_facteur_actif: boolean;
+}> {
+  return requete_api('/api/auth/2fa/configurer/', {
     methode: 'POST',
-    corps: { id_token },
-    sans_reessai_auth: true,
+    corps: { renouveler },
   });
-  if (res.access) definir_jeton_acces_memoire(res.access);
+}
+
+export async function activer_2fa_api(code: string): Promise<{
+  ok: boolean;
+  codes_secours: string[];
+  utilisateur: CompteUtilisateur;
+}> {
+  const res = await requete_api<{
+    ok: boolean;
+    codes_secours: string[];
+    utilisateur: CompteUtilisateur;
+  }>('/api/auth/2fa/activer/', {
+    methode: 'POST',
+    corps: { code },
+  });
   return {
     ...res,
     utilisateur: normaliser_utilisateur_api(res.utilisateur),
   };
+}
+
+export async function desactiver_2fa_api(payload: {
+  mot_de_passe?: string;
+  code?: string;
+}): Promise<{ ok: boolean; utilisateur: CompteUtilisateur }> {
+  const res = await requete_api<{ ok: boolean; utilisateur: CompteUtilisateur }>(
+    '/api/auth/2fa/desactiver/',
+    {
+      methode: 'POST',
+      corps: payload,
+    }
+  );
+  return {
+    ...res,
+    utilisateur: normaliser_utilisateur_api(res.utilisateur),
+  };
+}
+
+export async function regenerer_codes_secours_2fa_api(payload: {
+  mot_de_passe?: string;
+  code?: string;
+}): Promise<{ ok: boolean; codes_secours: string[] }> {
+  return requete_api('/api/auth/2fa/codes-secours/', {
+    methode: 'POST',
+    corps: payload,
+  });
+}
+
+export async function lister_mes_sessions_api(): Promise<SessionActiveUtilisateur[]> {
+  return requete_api('/api/auth/sessions/');
+}
+
+export async function revoquer_ma_session_api(id_session: string): Promise<{ ok: boolean }> {
+  return requete_api(`/api/auth/sessions/${encodeURIComponent(id_session)}/revoquer/`, {
+    methode: 'POST',
+    corps: {},
+  });
 }
 
 export async function obtenir_client_id_google_api(): Promise<string> {
@@ -619,17 +737,15 @@ export async function activer_invitation_api(
   };
 }
 
-export async function verifier_document_public_api(empreinte: string) {
-  return requete_api<{
-    valide: boolean;
-    numero_document: string;
-    type_document: string;
-    emis_le: string;
-    etablissement: string;
-    autorite_tutelle: string;
-  }>(`/api/documents/verifier/?empreinte=${encodeURIComponent(empreinte.trim())}`, {
-    sans_reessai_auth: true,
-  });
+export async function verifier_document_public_api(
+  empreinte: string
+): Promise<ResultatVerificationDocumentPublic> {
+  return requete_api<ResultatVerificationDocumentPublic>(
+    `/api/documents/verifier/?empreinte=${encodeURIComponent(empreinte.trim())}`,
+    {
+      sans_reessai_auth: true,
+    }
+  );
 }
 
 export interface DonneesHydratationEtablissement {
@@ -785,4 +901,472 @@ export async function hydrater_donnees_etablissement_api(
   }
 
   return sortie;
+}
+
+// ---------- Gouvernance SaaS Plateforme, Facturation, Support & Catalogue ----------
+
+export async function charger_catalogue_configuration_api(): Promise<{
+  types_etablissements: TypeEtablissementConfig[];
+  autorites_tutelle: AutoriteTutelleConfig[];
+  modeles_configuration: ModeleConfigurationType[];
+  annonces_actives: AnnonceGlobalePlateforme[];
+}> {
+  return requete_api('/api/plateforme/catalogue-configuration/', { sans_reessai_auth: true });
+}
+
+export async function valider_code_promo_api(
+  code: string,
+  offre_saas: string
+): Promise<{
+  valide: boolean;
+  code: string;
+  montant_usd_brut: number;
+  reduction_usd: number;
+  montant_usd_net: number;
+}> {
+  return requete_api('/api/plateforme/valider-code-promo/', {
+    methode: 'POST',
+    corps: { code, offre_saas },
+  });
+}
+
+export async function suivre_evenement_funnel_api(payload: {
+  id_session_navigateur: string;
+  etape: number;
+  action: 'ENTREE' | 'VALIDATION' | 'ABANDON' | 'TERMINEE';
+  type_etablissement?: string;
+  code_pays?: string;
+  offre_saas?: string;
+}): Promise<void> {
+  if (!est_mode_backend_actif()) return;
+  try {
+    await requete_api('/api/plateforme/funnel-evenement/', {
+      methode: 'POST',
+      corps: payload,
+      sans_reessai_auth: true,
+      keepalive: true,
+      delai_ms: 5000,
+    });
+  } catch {
+    // Télémétrie non bloquante
+  }
+}
+
+export async function charger_etablissements_plateforme_api(
+  inclure_supprimes = false
+): Promise<ConfigurationEtablissement[]> {
+  const q = inclure_supprimes ? '?inclure_supprimes=1' : '';
+  return lister_tout_api<ConfigurationEtablissement>(`/api/plateforme/etablissements/${q}`);
+}
+
+export async function basculer_statut_etablissement_plateforme_api(
+  id: string,
+  motif: string
+): Promise<ConfigurationEtablissement> {
+  return requete_api(`/api/plateforme/etablissements/${encodeURIComponent(id)}/basculer_statut/`, {
+    methode: 'POST',
+    corps: { motif },
+  });
+}
+
+export async function modifier_etablissement_plateforme_api(
+  id: string,
+  payload: Record<string, unknown>
+): Promise<ConfigurationEtablissement> {
+  return requete_api(`/api/plateforme/etablissements/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function supprimer_etablissement_plateforme_api(
+  id: string,
+  motif: string,
+  confirmation_nom: string
+): Promise<ConfigurationEtablissement> {
+  return requete_api(`/api/plateforme/etablissements/${encodeURIComponent(id)}/`, {
+    methode: 'DELETE',
+    corps: { motif, confirmation_nom },
+  });
+}
+
+export async function restaurer_etablissement_plateforme_api(
+  id: string,
+  motif: string
+): Promise<ConfigurationEtablissement> {
+  return requete_api(`/api/plateforme/etablissements/${encodeURIComponent(id)}/restaurer/`, {
+    methode: 'POST',
+    corps: { motif },
+  });
+}
+
+export async function relancer_essai_etablissement_api(
+  id: string
+): Promise<{ ok: boolean; destinataire: string }> {
+  return requete_api(`/api/plateforme/etablissements/${encodeURIComponent(id)}/relancer-essai/`, {
+    methode: 'POST',
+    corps: {},
+  });
+}
+
+export async function actions_lot_etablissements_api(
+  ids: string[],
+  action: 'SUSPENDRE' | 'ACTIVER',
+  motif: string
+): Promise<{ ok: boolean; modifies: number }> {
+  return requete_api('/api/plateforme/etablissements/actions-lot/', {
+    methode: 'POST',
+    corps: { ids, action, motif },
+  });
+}
+
+async function telecharger_export_csv_authentifie(chemin: string, nom_defaut: string): Promise<void> {
+  if (!est_mode_backend_actif()) return;
+  const url = construire_url_api(chemin);
+  const entetes: Record<string, string> = {};
+  if (jeton_acces_memoire) entetes.Authorization = `Bearer ${jeton_acces_memoire}`;
+  const res = await fetch_avec_delai(url, { method: 'GET', credentials: 'include', headers: entetes });
+  if (!res.ok) throw new ErreurApiDjango('Export CSV impossible.', res.status);
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  const href = URL.createObjectURL(blob);
+  a.href = href;
+  a.download = nom_defaut;
+  a.click();
+  URL.revokeObjectURL(href);
+}
+
+export async function telecharger_export_reseau_csv_api(): Promise<void> {
+  await telecharger_export_csv_authentifie(
+    '/api/plateforme/etablissements/export-reseau-csv/',
+    'reseau-etablissements-agregats.csv'
+  );
+}
+
+export async function telecharger_export_audit_plateforme_csv_api(): Promise<void> {
+  await telecharger_export_csv_authentifie(
+    '/api/plateforme/audit/export-csv/',
+    'journal-audit-plateforme.csv'
+  );
+}
+
+export async function charger_metriques_plateforme_api(): Promise<MetriquesPlateforme> {
+  return requete_api('/api/plateforme/metriques/');
+}
+
+export async function charger_sante_plateforme_api(): Promise<SantePlateforme> {
+  return requete_api('/api/plateforme/sante/');
+}
+
+export async function charger_funnel_statistiques_api(): Promise<StatsFunnelCreation> {
+  return requete_api('/api/plateforme/funnel/');
+}
+
+export async function lister_paiements_saas_api(): Promise<PaiementSaas[]> {
+  return lister_tout_api('/api/plateforme/paiements-saas/');
+}
+
+export async function valider_paiement_saas_api(id: string, motif = ''): Promise<PaiementSaas> {
+  return requete_api(`/api/plateforme/paiements-saas/${encodeURIComponent(id)}/valider/`, {
+    methode: 'POST',
+    corps: { motif },
+  });
+}
+
+export async function refuser_paiement_saas_api(id: string, motif: string): Promise<PaiementSaas> {
+  return requete_api(`/api/plateforme/paiements-saas/${encodeURIComponent(id)}/refuser/`, {
+    methode: 'POST',
+    corps: { motif },
+  });
+}
+
+export async function rembourser_paiement_saas_api(id: string, motif: string): Promise<PaiementSaas> {
+  return requete_api(`/api/plateforme/paiements-saas/${encodeURIComponent(id)}/rembourser/`, {
+    methode: 'POST',
+    corps: { motif },
+  });
+}
+
+export async function lister_factures_saas_api(): Promise<FactureSaas[]> {
+  return lister_tout_api('/api/plateforme/factures-saas/');
+}
+
+export async function lister_codes_promo_api(): Promise<CodePromoSaas[]> {
+  return lister_tout_api('/api/plateforme/codes-promo/');
+}
+
+export async function creer_code_promo_api(
+  payload: Partial<CodePromoSaas> & { code: string }
+): Promise<CodePromoSaas> {
+  return requete_api('/api/plateforme/codes-promo/', { methode: 'POST', corps: payload });
+}
+
+export async function modifier_code_promo_api(
+  id: string,
+  payload: Partial<CodePromoSaas>
+): Promise<CodePromoSaas> {
+  return requete_api(`/api/plateforme/codes-promo/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function supprimer_code_promo_api(id: string): Promise<void> {
+  return requete_api(`/api/plateforme/codes-promo/${encodeURIComponent(id)}/`, {
+    methode: 'DELETE',
+  });
+}
+
+export async function lister_organisations_reseau_api(): Promise<OrganisationReseau[]> {
+  return lister_tout_api('/api/plateforme/organisations/');
+}
+
+export async function creer_organisation_reseau_api(
+  payload: Partial<OrganisationReseau>
+): Promise<OrganisationReseau> {
+  return requete_api('/api/plateforme/organisations/', { methode: 'POST', corps: payload });
+}
+
+export async function modifier_organisation_reseau_api(
+  id: string,
+  payload: Partial<OrganisationReseau>
+): Promise<OrganisationReseau> {
+  return requete_api(`/api/plateforme/organisations/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function lister_types_etab_config_api(): Promise<TypeEtablissementConfig[]> {
+  return lister_tout_api('/api/plateforme/types-etablissements/');
+}
+
+export async function creer_type_etab_config_api(
+  payload: Partial<TypeEtablissementConfig>
+): Promise<TypeEtablissementConfig> {
+  return requete_api('/api/plateforme/types-etablissements/', { methode: 'POST', corps: payload });
+}
+
+export async function modifier_type_etab_config_api(
+  id: string,
+  payload: Partial<TypeEtablissementConfig>
+): Promise<TypeEtablissementConfig> {
+  return requete_api(`/api/plateforme/types-etablissements/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function lister_tutelles_config_api(): Promise<AutoriteTutelleConfig[]> {
+  return lister_tout_api('/api/plateforme/autorites-tutelle/');
+}
+
+export async function creer_tutelle_config_api(
+  payload: Partial<AutoriteTutelleConfig>
+): Promise<AutoriteTutelleConfig> {
+  return requete_api('/api/plateforme/autorites-tutelle/', { methode: 'POST', corps: payload });
+}
+
+export async function modifier_tutelle_config_api(
+  id: string,
+  payload: Partial<AutoriteTutelleConfig>
+): Promise<AutoriteTutelleConfig> {
+  return requete_api(`/api/plateforme/autorites-tutelle/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function lister_modeles_config_api(): Promise<ModeleConfigurationType[]> {
+  return lister_tout_api('/api/plateforme/modeles-configuration/');
+}
+
+export async function creer_modele_config_api(
+  payload: Partial<ModeleConfigurationType>
+): Promise<ModeleConfigurationType> {
+  return requete_api('/api/plateforme/modeles-configuration/', { methode: 'POST', corps: payload });
+}
+
+export async function modifier_modele_config_api(
+  id: string,
+  payload: Partial<ModeleConfigurationType>
+): Promise<ModeleConfigurationType> {
+  return requete_api(`/api/plateforme/modeles-configuration/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function lister_sessions_support_plateforme_api(): Promise<SessionSupportExceptionnel[]> {
+  return lister_tout_api('/api/plateforme/sessions-support/');
+}
+
+export async function demander_session_support_api(
+  id_etablissement: string,
+  motif: string,
+  duree_minutes = 60
+): Promise<SessionSupportExceptionnel> {
+  return requete_api('/api/plateforme/sessions-support/', {
+    methode: 'POST',
+    corps: { id_etablissement, motif, duree_minutes },
+  });
+}
+
+export async function revoquer_session_support_plateforme_api(
+  id_session: string
+): Promise<SessionSupportExceptionnel> {
+  return requete_api(
+    `/api/plateforme/sessions-support/${encodeURIComponent(id_session)}/revoquer/`,
+    { methode: 'POST', corps: {} }
+  );
+}
+
+export async function lister_sessions_support_tenant_api(
+  id_etablissement: string
+): Promise<SessionSupportExceptionnel[]> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/sessions-support/`,
+    { id_etablissement }
+  );
+}
+
+export async function approuver_session_support_tenant_api(
+  id_etablissement: string,
+  session_id: string,
+  duree_minutes?: number
+): Promise<SessionSupportExceptionnel> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/support-exceptionnel/approuver/`,
+    {
+      methode: 'POST',
+      id_etablissement,
+      corps: { session_id, ...(duree_minutes ? { duree_minutes } : {}) },
+    }
+  );
+}
+
+export async function revoquer_session_support_tenant_api(
+  id_etablissement: string,
+  session_id: string
+): Promise<SessionSupportExceptionnel> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/support-exceptionnel/revoquer/`,
+    {
+      methode: 'POST',
+      id_etablissement,
+      corps: { session_id },
+    }
+  );
+}
+
+export async function lister_tickets_support_plateforme_api(): Promise<TicketSupportPlateforme[]> {
+  return lister_tout_api('/api/plateforme/tickets/');
+}
+
+export async function mettre_a_jour_ticket_plateforme_api(
+  id: string,
+  payload: Partial<TicketSupportPlateforme>
+): Promise<TicketSupportPlateforme> {
+  return requete_api(`/api/plateforme/tickets/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function lister_tickets_support_tenant_api(
+  id_etablissement: string
+): Promise<TicketSupportPlateforme[]> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/tickets-support/`,
+    { id_etablissement }
+  );
+}
+
+export async function creer_ticket_support_tenant_api(
+  id_etablissement: string,
+  payload: { sujet: string; categorie: string; priorite: string; message_initial: string }
+): Promise<TicketSupportPlateforme> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/tickets-support/`,
+    {
+      methode: 'POST',
+      id_etablissement,
+      corps: payload,
+    }
+  );
+}
+
+export async function lister_annonces_plateforme_api(): Promise<AnnonceGlobalePlateforme[]> {
+  return lister_tout_api('/api/plateforme/annonces/');
+}
+
+export async function creer_annonce_plateforme_api(
+  payload: Partial<AnnonceGlobalePlateforme>
+): Promise<AnnonceGlobalePlateforme> {
+  return requete_api('/api/plateforme/annonces/', { methode: 'POST', corps: payload });
+}
+
+export async function modifier_annonce_plateforme_api(
+  id: string,
+  payload: Partial<AnnonceGlobalePlateforme>
+): Promise<AnnonceGlobalePlateforme> {
+  return requete_api(`/api/plateforme/annonces/${encodeURIComponent(id)}/`, {
+    methode: 'PATCH',
+    corps: payload,
+  });
+}
+
+export async function supprimer_annonce_plateforme_api(id: string): Promise<void> {
+  return requete_api(`/api/plateforme/annonces/${encodeURIComponent(id)}/`, {
+    methode: 'DELETE',
+  });
+}
+
+export async function lister_audit_plateforme_api(): Promise<JournalAuditPlateforme[]> {
+  return lister_tout_api('/api/plateforme/audit/');
+}
+
+export async function lister_sauvegardes_plateforme_api(): Promise<SauvegardeTenantLog[]> {
+  return lister_tout_api('/api/plateforme/sauvegardes/');
+}
+
+export async function declencher_sauvegarde_plateforme_api(payload: {
+  id_etablissement?: string;
+  type_operation: SauvegardeTenantLog['type_operation'];
+  note?: string;
+}): Promise<SauvegardeTenantLog> {
+  return requete_api('/api/plateforme/sauvegardes/', { methode: 'POST', corps: payload });
+}
+
+export async function lister_sessions_plateforme_api(): Promise<SessionActiveUtilisateur[]> {
+  return requete_api('/api/plateforme/sessions/');
+}
+
+export async function revoquer_session_plateforme_api(
+  id_session: string
+): Promise<SessionActiveUtilisateur> {
+  return requete_api(`/api/plateforme/sessions/${encodeURIComponent(id_session)}/revoquer/`, {
+    methode: 'POST',
+    corps: {},
+  });
+}
+
+export async function lister_tentatives_connexion_plateforme_api(
+  succes?: 'true' | 'false'
+): Promise<TentativeConnexion[]> {
+  const q = succes ? `?succes=${succes}` : '';
+  return requete_api(`/api/plateforme/tentatives-connexion/${q}`);
+}
+
+export async function changer_role_plateforme_utilisateur_api(
+  id_utilisateur: string,
+  role_plateforme: RolePlateforme
+): Promise<UtilisateurPlateforme> {
+  return requete_api(
+    `/api/plateforme/utilisateurs/${encodeURIComponent(id_utilisateur)}/role-plateforme/`,
+    {
+      methode: 'PATCH',
+      corps: { role_plateforme },
+    }
+  );
 }

@@ -45,6 +45,13 @@ export type IdentifiantRole =
   | 'APPRENANT'
   | 'AUDITEUR';
 
+export type RolePlateforme =
+  | 'SUPER_ADMIN'
+  | 'SUPPORT_PLATEFORME'
+  | 'FINANCE_PLATEFORME'
+  | 'AUDIT_PLATEFORME'
+  | '';
+
 export type IdentifiantPermission =
   | 'tableau_de_bord:voir'
   | 'admissions:voir'
@@ -208,9 +215,35 @@ export interface ConfigurationEtablissement {
   date_paiement_saas?: string | null;
   bloquer_documents_si_impaye: boolean;
   statut?: 'ACTIF' | 'SUSPENDU';
+  motif_statut?: string;
+  est_supprime?: boolean;
+  supprime_le?: string | null;
+  purge_prevue_le?: string | null;
+  derniere_activite_le?: string | null;
+  date_expiration_abonnement?: string | null;
+  quota_apprenants_personnalise?: number | null;
+  modele_configuration_version?: string;
+  anomalies_detectees?: string[];
+  id_organisation?: string | null;
+  organisation_nom?: string;
+  cree_le?: string;
   id_proprietaire?: string;
   proprietaire_nom?: string;
   proprietaire_courriel?: string;
+  proprietaire_telephone?: string;
+  proprietaire_derniere_connexion?: string | null;
+  administrateurs_affilies?: Array<{
+    nom_complet: string;
+    courriel: string;
+    id_role: IdentifiantRole;
+    fonction_locale: string;
+  }>;
+  nombre_apprenants_total?: number;
+  nombre_unites_total?: number;
+  nombre_enseignants_total?: number;
+  nombre_documents_total?: number;
+  modules_actifs_compte?: number;
+  onboarding_progression?: number;
   comptes_bancaires?: CompteBancaire[];
 }
 
@@ -244,10 +277,15 @@ export interface CompteUtilisateur {
   langue_preferee?: 'Français' | 'Créole haïtien' | 'English' | 'Español';
   preferences_notifications?: PreferencesNotificationsUtilisateur;
   est_super_admin_plateforme?: boolean;
+  role_plateforme?: RolePlateforme;
   est_actif?: boolean;
   double_facteur_actif?: boolean;
+  double_facteur_configure_le?: string | null;
+  totp_configure?: boolean;
+  codes_secours_restants?: number;
   doit_changer_mot_de_passe?: boolean;
   mot_de_passe_mis_a_jour_le?: string;
+  derniere_activite_le?: string | null;
   tentatives_connexion_echouees?: number;
   verrouille_jusqua?: string;
   affiliations: AffiliationEtablissement[];
@@ -262,10 +300,12 @@ export interface UtilisateurPlateforme {
   initiales_avatar: string;
   url_avatar?: string;
   est_super_admin_plateforme: boolean;
+  role_plateforme?: RolePlateforme;
   est_actif: boolean;
   double_facteur_actif?: boolean;
   doit_changer_mot_de_passe?: boolean;
   verrouille_jusqua?: string | null;
+  derniere_activite_le?: string | null;
   langue_preferee?: CompteUtilisateur['langue_preferee'];
   poste?: string;
   cree_le: string;
@@ -942,4 +982,280 @@ export interface ConfigurationPlateforme {
   entite_legale: string;
   autoriser_creation_autonome: boolean;
   tarifs_forfaits_usd?: ConfigurationTarifsForfaits;
+  parametres_systeme?: Record<string, unknown>;
+  modeles_messages?: Record<string, unknown>;
+  drapeaux_fonctionnalites?: Record<string, boolean>;
+}
+
+export interface OrganisationReseau {
+  id: string;
+  nom: string;
+  code: string;
+  code_pays: string;
+  courriel_contact: string;
+  telephone_contact: string;
+  est_actif: boolean;
+  cree_le: string;
+  nombre_etablissements: number;
+}
+
+export interface TypeEtablissementConfig {
+  id: string;
+  code: string;
+  libelle: string;
+  categorie_systeme: TypeEtablissement;
+  description: string;
+  icone: string;
+  couleur: string;
+  est_actif: boolean;
+  est_systeme: boolean;
+  ordre: number;
+}
+
+export interface AutoriteTutelleConfig {
+  id: string;
+  code_pays: string;
+  nom: string;
+  sigle: string;
+  type_cible: string;
+  est_actif: boolean;
+}
+
+export interface ModeleConfigurationType {
+  id: string;
+  nom: string;
+  type_etablissement: string;
+  code_pays: string;
+  version: string;
+  unites_defaut: Array<Record<string, unknown>>;
+  elements_defaut: Array<Record<string, unknown>>;
+  regles_defaut: Record<string, unknown>;
+  est_actif: boolean;
+  cree_le: string;
+}
+
+export interface CodePromoSaas {
+  id: string;
+  code: string;
+  type_reduction: 'POURCENTAGE' | 'MONTANT_USD';
+  valeur: number;
+  offres_applicables: string[];
+  utilisations_max?: number | null;
+  utilisations_actuelles: number;
+  expire_le?: string | null;
+  est_actif: boolean;
+  cree_le: string;
+}
+
+export interface PaiementSaas {
+  id: string;
+  id_etablissement: string;
+  etablissement_nom: string;
+  etablissement_code: string;
+  offre_saas: string;
+  moyen_paiement_saas: string;
+  reference_paiement: string;
+  devise: string;
+  taux_change_usd: number;
+  montant_usd_brut: number;
+  reduction_usd: number;
+  montant_usd_net: number;
+  montant_devise_paiement: number;
+  code_promo: string;
+  statut: 'EN_ATTENTE' | 'VALIDE' | 'REFUSE' | 'REMBOURSE';
+  motif_decision: string;
+  reference_doublon_detectee: boolean;
+  valide_par_courriel?: string;
+  cree_le: string;
+  traite_le?: string | null;
+}
+
+export interface FactureSaas {
+  id: string;
+  numero_facture: string;
+  id_etablissement: string;
+  etablissement_nom: string;
+  id_paiement: string;
+  offre_saas: string;
+  periode_debut: string;
+  periode_fin: string;
+  montant_usd: number;
+  devise: string;
+  montant_devise: number;
+  statut: 'PAYEE' | 'REMBOURSEE' | 'ANNULEE';
+  cree_le: string;
+}
+
+export interface JournalAuditPlateforme {
+  id: string;
+  acteur?: string | null;
+  acteur_courriel: string;
+  role_plateforme: string;
+  action: string;
+  cible_type: string;
+  cible_id: string;
+  motif: string;
+  details: Record<string, unknown>;
+  adresse_ip?: string | null;
+  horodatage: string;
+}
+
+export interface SessionSupportExceptionnel {
+  id: string;
+  id_etablissement: string;
+  etablissement_nom: string;
+  admin_support: string;
+  admin_support_courriel: string;
+  approuve_par?: string | null;
+  approuve_par_courriel?: string;
+  motif: string;
+  statut: 'EN_ATTENTE' | 'ACTIVE' | 'EXPIREE' | 'REVOQUEE';
+  duree_minutes: number;
+  cree_le: string;
+  approuvee_le?: string | null;
+  expire_le?: string | null;
+  revoquee_le?: string | null;
+}
+
+export interface TicketSupportPlateforme {
+  id: string;
+  id_etablissement?: string | null;
+  etablissement_nom?: string;
+  cree_par?: string | null;
+  cree_par_courriel?: string;
+  sujet: string;
+  categorie: 'FACTURATION' | 'TECHNIQUE' | 'ACCES' | 'AUTRE';
+  priorite: 'BASSE' | 'NORMALE' | 'HAUTE' | 'CRITIQUE';
+  statut: 'OUVERT' | 'EN_COURS' | 'RESOLU' | 'FERME';
+  message_initial: string;
+  reponse_plateforme: string;
+  assigne_a?: string | null;
+  assigne_a_courriel?: string;
+  cree_le: string;
+  mis_a_jour_le: string;
+}
+
+export interface AnnonceGlobalePlateforme {
+  id: string;
+  titre: string;
+  message: string;
+  niveau: 'INFO' | 'AVERTISSEMENT' | 'MAINTENANCE';
+  est_active: boolean;
+  cible_roles: string[];
+  date_debut: string;
+  date_fin?: string | null;
+}
+
+export interface SessionActiveUtilisateur {
+  id: string;
+  utilisateur: string;
+  utilisateur_courriel: string;
+  utilisateur_nom: string;
+  adresse_ip?: string | null;
+  agent_utilisateur: string;
+  methode_connexion: string;
+  cree_le: string;
+  derniere_activite_le: string;
+  revoquee: boolean;
+  revoquee_le?: string | null;
+}
+
+export interface TentativeConnexion {
+  id: number;
+  identifiant: string;
+  utilisateur?: string | null;
+  succes: boolean;
+  motif_echec: string;
+  adresse_ip?: string | null;
+  agent_utilisateur: string;
+  horodatage: string;
+}
+
+export interface SauvegardeTenantLog {
+  id: string;
+  id_etablissement?: string | null;
+  etablissement_nom?: string;
+  type_operation: 'EXPORT_METADONNEES' | 'VERIFICATION_INTEGRITE' | 'PURGE_RGPD';
+  statut: 'TERMINEE' | 'EN_COURS' | 'ECHEC';
+  taille_octets: number;
+  declenche_par?: string | null;
+  declenche_par_courriel?: string;
+  note: string;
+  cree_le: string;
+}
+
+export interface MetriquesPlateforme {
+  total_etablissements: number;
+  etablissements_actifs: number;
+  etablissements_suspendus: number;
+  etablissements_supprimes: number;
+  actifs_30_jours: number;
+  mrr_usd: number;
+  arr_usd: number;
+  revenu_saas_valide_usd: number;
+  paiements_saas_en_attente: number;
+  taux_conversion_essai_pct: number;
+  taux_attrition_pct: number;
+  repartition_par_type: Record<string, number>;
+  repartition_par_pays: Record<string, number>;
+  essais_expirant_bientot: Array<{
+    id: string;
+    nom: string;
+    code: string;
+    offre_saas: string;
+    date_fin_essai_saas: string;
+  }>;
+  tickets_ouverts: number;
+  sessions_support_actives: number;
+  notice_saisonnalite: string;
+}
+
+export interface SantePlateforme {
+  base_donnees_ok: boolean;
+  latence_db_ms: number;
+  media_octets_utilises: number;
+  disque_total_octets: number;
+  disque_libre_octets: number;
+  requetes_api_24h: number;
+  erreurs_5xx_24h: number;
+  echecs_connexion_24h: number;
+  alertes_quotas: Array<{
+    etablissement_id: string;
+    etablissement_nom: string;
+    apprenants: number;
+    quota: number;
+    taux_pct: number;
+  }>;
+  horodatage: string;
+}
+
+export interface StatsFunnelCreation {
+  par_etape: Array<{
+    etape: number;
+    entrees: number;
+    validations: number;
+    abandons: number;
+    terminees: number;
+  }>;
+  evenements_recents: Array<{
+    id: number;
+    id_session_navigateur: string;
+    etape: number;
+    action: string;
+    type_etablissement: string;
+    code_pays: string;
+    offre_saas: string;
+    horodatage: string;
+  }>;
+}
+
+export interface ResultatVerificationDocumentPublic {
+  valide: boolean;
+  numero_document: string;
+  type_document: string;
+  emis_le: string;
+  etablissement: string;
+  autorite_tutelle: string;
+  code_pays?: string;
+  verifications_totales?: number;
 }

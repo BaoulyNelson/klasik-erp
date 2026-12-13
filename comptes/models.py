@@ -1,4 +1,4 @@
-"""Modèles Utilisateur personnalisé et AffiliationEtablissement (RBAC multi-tenant)."""
+"""Modèles Utilisateur personnalisé, AffiliationEtablissement, 2FA, sessions et journaux de connexion."""
 import time
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
@@ -24,6 +24,7 @@ class UtilisateurManager(BaseUserManager):
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
         extra_fields.setdefault("est_super_admin_plateforme", True)
+        extra_fields.setdefault("role_plateforme", "SUPER_ADMIN")
         extra_fields.setdefault("est_actif", True)
         extra_fields.setdefault("nom_complet", "Super Administrateur")
         extra_fields.setdefault("initiales_avatar", "SA")
@@ -36,6 +37,13 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
         ("Créole haïtien", "Créole haïtien"),
         ("English", "English"),
         ("Español", "Español"),
+    ]
+    ROLES_PLATEFORME = [
+        ("", "Aucun (utilisateur tenant uniquement)"),
+        ("SUPER_ADMIN", "Super-Admin complet"),
+        ("SUPPORT", "Support client plateforme"),
+        ("FINANCE", "Finance & Facturation SaaS"),
+        ("TECHNIQUE", "Supervision technique & santé"),
     ]
 
     id = models.CharField(max_length=64, primary_key=True)
@@ -56,12 +64,17 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
         blank=True,
     )
     est_super_admin_plateforme = models.BooleanField(default=False)
+    role_plateforme = models.CharField(max_length=24, choices=ROLES_PLATEFORME, blank=True, default="")
     est_actif = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     double_facteur_actif = models.BooleanField(default=False)
+    secret_totp_2fa = models.CharField(max_length=64, blank=True, default="")
+    codes_secours_2fa_hashes = models.JSONField(default=list, blank=True)
+    double_facteur_configure_le = models.DateTimeField(null=True, blank=True)
     doit_changer_mot_de_passe = models.BooleanField(default=False)
     mot_de_passe_mis_a_jour_le = models.DateTimeField(null=True, blank=True)
+    derniere_activite_le = models.DateTimeField(null=True, blank=True)
     tentatives_connexion_echouees = models.PositiveIntegerField(default=0)
     verrouille_jusqua = models.DateTimeField(null=True, blank=True)
     ids_apprenants_lies = models.JSONField(default=list, blank=True)
@@ -74,6 +87,8 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
 
     def save(self, *args, **kwargs):
         self.is_active = self.est_actif
+        if self.est_super_admin_plateforme and not self.role_plateforme:
+            self.role_plateforme = "SUPER_ADMIN"
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:
@@ -204,3 +219,50 @@ class JetonReinitialisation(models.Model):
         return f"OTP {self.utilisateur.courriel} (exp: {self.expire_le.isoformat()})"
 
 
+class SessionActiveUtilisateur(models.Model):
+    """Session authentifiée traçable et révocable (JWT / OAuth)."""
+
+    id = models.CharField(max_length=64, primary_key=True)
+    utilisateur = models.ForeignKey(
+        Utilisateur,
+        on_delete=models.CASCADE,
+        related_name="sessions_actives",
+    )
+    jti_refresh = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    adresse_ip = models.GenericIPAddressField(null=True, blank=True)
+    agent_utilisateur = models.CharField(max_length=255, blank=True, default="")
+    methode_connexion = models.CharField(max_length=32, default="MOT_DE_PASSE")
+    cree_le = models.DateTimeField(auto_now_add=True)
+    derniere_activite_le = models.DateTimeField(auto_now=True)
+    revoquee = models.BooleanField(default=False)
+    revoquee_le = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-derniere_activite_le"]
+        indexes = [
+            models.Index(fields=["utilisateur", "revoquee"]),
+        ]
+
+
+class TentativeConnexion(models.Model):
+    """Journal de sécurité des connexions réussies ou échouées."""
+
+    identifiant = models.CharField(max_length=160, db_index=True)
+    utilisateur = models.ForeignKey(
+        Utilisateur,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tentatives_connexion",
+    )
+    succes = models.BooleanField(default=False)
+    motif_echec = models.CharField(max_length=120, blank=True, default="")
+    adresse_ip = models.GenericIPAddressField(null=True, blank=True)
+    agent_utilisateur = models.CharField(max_length=255, blank=True, default="")
+    horodatage = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-horodatage"]
+        indexes = [
+            models.Index(fields=["succes", "horodatage"]),
+        ]

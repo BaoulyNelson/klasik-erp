@@ -24,11 +24,14 @@ import {
 import { obtenir_terminologie } from '../../configuration/terminologie';
 import { utiliserErp } from '../../contexte/ContexteErp';
 import {
+  AutoriteTutelleConfig,
   CodeDevise,
   CodePays,
   ConfigurationEtablissement,
   ElementPedagogique,
+  OrganisationReseau,
   TypeEtablissement,
+  TypeEtablissementConfig,
   UniteAcademique,
 } from '../../modeles/erp';
 import { traiter_image_logo } from '../../utilitaires/image_logo';
@@ -41,7 +44,13 @@ import {
   valider_telephone_pays,
 } from '../../utilitaires/validation_metier';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import { est_mode_backend_actif } from '../../services/client_api_django';
+import {
+  charger_catalogue_configuration_api,
+  est_mode_backend_actif,
+  lister_organisations_reseau_api,
+  suivre_evenement_funnel_api,
+  valider_code_promo_api,
+} from '../../services/client_api_django';
 import { BoutonConnexionGoogle } from '../authentification/BoutonConnexionGoogle';
 import { AvatarUtilisateur } from '../interface/AvatarUtilisateur';
 import { BadgeTypeEtablissement } from '../interface/BadgeTypeEtablissement';
@@ -119,11 +128,33 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   const [recu_paiement_etape5, definir_recu_paiement_etape5] =
     useState<DonneesRecuPaiementSaas | null>(null);
   const [url_logo, definir_url_logo] = useState<string | undefined>(undefined);
+  const [id_organisation, definir_id_organisation] = useState('');
+  const [organisations_dispo, definir_organisations_dispo] = useState<OrganisationReseau[]>([]);
+  const [types_dynamiques, definir_types_dynamiques] = useState<TypeEtablissementConfig[]>([]);
+  const [tutelles_dynamiques, definir_tutelles_dynamiques] = useState<AutoriteTutelleConfig[]>([]);
+  const [autorite_tutelle_saisie, definir_autorite_tutelle_saisie] = useState('');
+  const [code_promo_saisi, definir_code_promo_saisi] = useState('');
+  const [promo_valide, definir_promo_valide] = useState<{
+    code: string;
+    montant_usd_brut: number;
+    reduction_usd: number;
+    montant_usd_net: number;
+  } | null>(null);
+  const [erreur_promo, definir_erreur_promo] = useState<string | null>(null);
+  const [verification_promo_en_cours, definir_verification_promo_en_cours] = useState(false);
+
   const ref_champ_logo = useRef<HTMLInputElement>(null);
   const ref_utilisateur_prerempli = useRef<string | null>(null);
+  const ref_session_funnel = useRef<string>(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `fun-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const ref_creation_terminee = useRef(false);
 
   useEffect(() => {
     if (modale_nouvel_etablissement_ouverte) {
+      ref_creation_terminee.current = false;
       definir_offre_saas(offre_saas_creation_selectionnee);
       definir_mode_activation_saas('ESSAI_14J');
       definir_moyen_paiement_saas('MONCASH');
@@ -131,8 +162,43 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       definir_simuler_paiement_dev(false);
       definir_recu_paiement_etape5(null);
       definir_erreur_google(null);
+      definir_id_organisation('');
+      definir_code_promo_saisi('');
+      definir_promo_valide(null);
+      definir_erreur_promo(null);
+      definir_autorite_tutelle_saisie('');
+
+      if (est_mode_backend_actif()) {
+        void charger_catalogue_configuration_api()
+          .then((cat) => {
+            definir_types_dynamiques(cat.types_etablissements ?? []);
+            definir_tutelles_dynamiques(cat.autorites_tutelle ?? []);
+          })
+          .catch(() => undefined);
+        if (utilisateur_actif.est_super_admin_plateforme) {
+          void lister_organisations_reseau_api()
+            .then((orgs) => definir_organisations_dispo(orgs))
+            .catch(() => undefined);
+        }
+      }
     }
-  }, [modale_nouvel_etablissement_ouverte, offre_saas_creation_selectionnee]);
+  }, [
+    modale_nouvel_etablissement_ouverte,
+    offre_saas_creation_selectionnee,
+    utilisateur_actif.est_super_admin_plateforme,
+  ]);
+
+  useEffect(() => {
+    if (!modale_nouvel_etablissement_ouverte) return;
+    void suivre_evenement_funnel_api({
+      id_session_navigateur: ref_session_funnel.current,
+      etape,
+      action: 'ENTREE',
+      type_etablissement: type,
+      code_pays,
+      offre_saas,
+    });
+  }, [modale_nouvel_etablissement_ouverte, etape, type, code_pays, offre_saas]);
 
   useEffect(() => {
     if (!modale_nouvel_etablissement_ouverte) return;
@@ -308,9 +374,53 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     }
   };
 
-  const gerer_fermeture = () => {
+  const gerer_fermeture = (est_terminee = false) => {
+    if (!est_terminee && !ref_creation_terminee.current) {
+      void suivre_evenement_funnel_api({
+        id_session_navigateur: ref_session_funnel.current,
+        etape,
+        action: 'ABANDON',
+        type_etablissement: type,
+        code_pays,
+        offre_saas,
+      });
+    }
     definir_modale_nouvel_etablissement_ouverte(false);
     definir_etape(1);
+  };
+
+  const verifier_code_promo = async () => {
+    const code_net = code_promo_saisi.trim().toUpperCase();
+    if (!code_net) {
+      definir_promo_valide(null);
+      definir_erreur_promo(null);
+      return;
+    }
+    if (!est_mode_backend_actif()) {
+      definir_erreur_promo(t_ui("Les codes promo nécessitent la connexion au serveur."));
+      return;
+    }
+    definir_verification_promo_en_cours(true);
+    definir_erreur_promo(null);
+    try {
+      const res = await valider_code_promo_api(code_net, offre_saas);
+      definir_promo_valide({
+        code: res.code,
+        montant_usd_brut: res.montant_usd_brut,
+        reduction_usd: res.reduction_usd,
+        montant_usd_net: res.montant_usd_net,
+      });
+      ajouter_toast({
+        titre: t_ui("Code promo appliqué : {p0}", { p0: res.code }),
+        description: `-$${res.reduction_usd.toFixed(2)} USD`,
+        variante: 'success',
+      });
+    } catch (err) {
+      definir_promo_valide(null);
+      definir_erreur_promo(err instanceof Error ? err.message : t_ui("Code promotionnel invalide."));
+    } finally {
+      definir_verification_promo_en_cours(false);
+    }
   };
 
   const gerer_fichier_logo = async (evenement: React.ChangeEvent<HTMLInputElement>) => {
@@ -408,14 +518,17 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       'USD',
       132
     );
+    const montant_net_usd = promo_valide
+      ? promo_valide.montant_usd_net
+      : forfait_choisi.prix_mensuel_usd;
     const conversion_saas = calculer_conversion_moyen_paiement(
-      forfait_choisi.prix_mensuel_usd,
+      montant_net_usd,
       moyen_def,
       langue
     );
     const paiement_saisi = offre_saas !== 'Gratuit' && mode_activation_saas === 'PAYE';
 
-    const nouvel_etablissement: ConfigurationEtablissement = {
+    const nouvel_etablissement: ConfigurationEtablissement & { code_promo?: string } = {
       id,
       code: code_propre,
       nom: nom.trim(),
@@ -424,7 +537,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       code_pays,
       nom_pays: nom_pays_effectif,
       fuseau_horaire: fuseau_effectif,
-      autorite_tutelle: profil_pays.autorite_tutelle,
+      autorite_tutelle: autorite_tutelle_saisie.trim() || profil_pays.autorite_tutelle,
       ville: ville.trim(),
       adresse: `${ville.trim()}, ${nom_pays_effectif}`,
       telephone: validation_telephone.numero_normalise,
@@ -477,6 +590,8 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       coordonnees_paiement_saas: paiement_saisi ? moyen_def.coordonnees_resume : undefined,
       date_paiement_saas: paiement_saisi ? new Date().toISOString() : undefined,
       bloquer_documents_si_impaye: true,
+      ...(id_organisation ? { id_organisation } : {}),
+      ...(paiement_saisi && promo_valide ? { code_promo: promo_valide.code } : {}),
     };
 
     const id_unite = `u-init-${Date.now()}`;
@@ -534,7 +649,16 @@ export const ModaleNouvelEtablissement: React.FC = () => {
         }
       );
       if (!ok) return;
-      gerer_fermeture();
+      ref_creation_terminee.current = true;
+      void suivre_evenement_funnel_api({
+        id_session_navigateur: ref_session_funnel.current,
+        etape: 6,
+        action: 'TERMINEE',
+        type_etablissement: type,
+        code_pays,
+        offre_saas,
+      });
+      gerer_fermeture(true);
       definir_nom('');
       definir_code('');
       definir_telephone_local('');
@@ -551,7 +675,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   return (
     <Modale
       ouverte={modale_nouvel_etablissement_ouverte}
-      sur_fermeture={gerer_fermeture}
+      sur_fermeture={() => gerer_fermeture(false)}
       titre={t_ui("Assistant de création d’établissement (6 étapes)")}
       sous_titre={t_ui("Pré-remplissage intelligent des unités, tarifs et terminologie")}
       classe_largeur_max={etape === 5 && offre_saas !== 'Gratuit' && mode_activation_saas === 'PAYE' ? 'max-w-3xl' : 'max-w-2xl'}
@@ -566,14 +690,24 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               <span>{t_ui("Précédent")}</span>
             </Bouton>
           ) : (
-            <Bouton variante="fantome" onClick={gerer_fermeture}>
+            <Bouton variante="fantome" onClick={() => gerer_fermeture(false)}>
               {t_ui("Annuler")}
             </Bouton>
           )}
           {etape < 6 ? (
             <Bouton
               variante="principal"
-              onClick={() => definir_etape((precedente) => (precedente + 1) as typeof etape)}
+              onClick={() => {
+                void suivre_evenement_funnel_api({
+                  id_session_navigateur: ref_session_funnel.current,
+                  etape,
+                  action: 'VALIDATION',
+                  type_etablissement: type,
+                  code_pays,
+                  offre_saas,
+                });
+                definir_etape((precedente) => (precedente + 1) as typeof etape);
+              }}
               disabled={
                 (etape === 2 && !etape2_valide) ||
                 (etape === 3 && !etape3_valide) ||
@@ -691,6 +825,27 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               </button>
             );
           })}
+          {types_dynamiques.filter((t_dyn) => t_dyn.est_actif && !t_dyn.est_systeme).length > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
+              <div className="font-semibold text-slate-500">
+                {t_ui("Spécialisations plateforme disponibles")}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {types_dynamiques
+                  .filter((t_dyn) => t_dyn.est_actif && !t_dyn.est_systeme)
+                  .map((t_dyn) => (
+                    <button
+                      key={t_dyn.id}
+                      type="button"
+                      onClick={() => gerer_selection_type(t_dyn.categorie_systeme)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {t_dyn.libelle} ({t_dyn.categorie_systeme})
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -835,6 +990,46 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                 )}
               </div>
             </>
+          )}
+          {tutelles_dynamiques.filter((t) => t.est_actif && t.code_pays === code_pays).length > 0 && (
+            <div className="sm:col-span-3">
+              <label className="block font-semibold mb-1">{t_ui("Autorité de tutelle")}</label>
+              <select
+                value={autorite_tutelle_saisie}
+                onChange={(e) => definir_autorite_tutelle_saisie(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="">{profil_pays.autorite_tutelle}</option>
+                {tutelles_dynamiques
+                  .filter((t) => t.est_actif && t.code_pays === code_pays)
+                  .map((t) => (
+                    <option key={t.id} value={t.sigle || t.nom}>
+                      {t.sigle} — {t.nom}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
+          {utilisateur_actif.est_super_admin_plateforme && organisations_dispo.length > 0 && (
+            <div className="sm:col-span-3">
+              <label className="block font-semibold mb-1">
+                {t_ui("Organisation / Réseau multi-campus (optionnel)")}
+              </label>
+              <select
+                value={id_organisation}
+                onChange={(e) => definir_id_organisation(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="">{t_ui("Établissement indépendant")}</option>
+                {organisations_dispo
+                  .filter((o) => o.est_actif)
+                  .map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.nom} ({org.code})
+                    </option>
+                  ))}
+              </select>
+            </div>
           )}
           <div className="sm:col-span-3 flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 mt-1">
             <LogoEtablissement
@@ -1127,48 +1322,94 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                 </div>
 
                 {mode_activation_saas === 'PAYE' && (
-                  <PanneauPaiementSaas
-                    type_operation_recu="ABONNEMENT"
-                    titre_objet={`${t_ui("Forfait")} ${t_ui(offre_saas)}`}
-                    montant_usd={
-                      obtenir_definition_forfait(
-                        offre_saas,
-                        langue,
-                        configuration_plateforme.tarifs_forfaits_usd,
-                        'USD',
-                        132
-                      ).prix_mensuel_usd
-                    }
-                    payeur_nom={nom.trim() || t_ui("Nouvel établissement")}
-                    payeur_detail={courriel_admin.trim() || nom_pays_effectif}
-                    nom_plateforme={configuration_plateforme.nom_plateforme}
-                    id_moyen_initial={moyen_paiement_saas}
-                    reference_initiale={reference_paiement_saas}
-                    recu_initial={recu_paiement_etape5}
-                    libelle_bouton_soumission={t_ui("Valider le règlement pour l'étape finale")}
-                    sur_changement_brouillon={(brouillon) => {
-                      definir_moyen_paiement_saas(brouillon.moyen.id);
-                      definir_reference_paiement_saas(brouillon.reference);
-                      definir_simuler_paiement_dev(brouillon.simuler_confirmation);
-                      if (!brouillon.confirme) {
-                        definir_recu_paiement_etape5(null);
+                  <div className="space-y-3">
+                    {est_mode_backend_actif() && (
+                      <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-1.5">
+                        <label className="block font-semibold">
+                          {t_ui("Code promotionnel SaaS (optionnel)")}
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={code_promo_saisi}
+                            onChange={(e) => {
+                              definir_code_promo_saisi(e.target.value.toUpperCase());
+                              definir_promo_valide(null);
+                              definir_erreur_promo(null);
+                            }}
+                            placeholder="RENTREE26"
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono uppercase"
+                          />
+                          <Bouton
+                            type="button"
+                            variante="secondaire"
+                            taille="sm"
+                            disabled={verification_promo_en_cours || !code_promo_saisi.trim()}
+                            onClick={() => void verifier_code_promo()}
+                          >
+                            {t_ui("Appliquer")}
+                          </Bouton>
+                        </div>
+                        {promo_valide && (
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                            {t_ui("Réduction appliquée : -${p0} USD → Net ${p1} USD/mois", {
+                              p0: promo_valide.reduction_usd.toFixed(2),
+                              p1: promo_valide.montant_usd_net.toFixed(2),
+                            })}
+                          </div>
+                        )}
+                        {erreur_promo && (
+                          <div className="text-[11px] text-red-600 dark:text-red-400">
+                            {erreur_promo}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <PanneauPaiementSaas
+                      type_operation_recu="ABONNEMENT"
+                      titre_objet={`${t_ui("Forfait")} ${t_ui(offre_saas)}`}
+                      montant_usd={
+                        promo_valide
+                          ? promo_valide.montant_usd_net
+                          : obtenir_definition_forfait(
+                              offre_saas,
+                              langue,
+                              configuration_plateforme.tarifs_forfaits_usd,
+                              'USD',
+                              132
+                            ).prix_mensuel_usd
                       }
-                    }}
-                    sur_confirmer={({ moyen, reference, simuler_confirmation, recu }) => {
-                      definir_moyen_paiement_saas(moyen.id);
-                      definir_reference_paiement_saas(reference);
-                      definir_simuler_paiement_dev(simuler_confirmation);
-                      definir_recu_paiement_etape5(recu);
-                      ajouter_toast({
-                        titre: simuler_confirmation
-                          ? t_ui("Confirmation simulée prête")
-                          : t_ui("Confirmation de règlement prête"),
-                        description: `${moyen.nom} · ${recu.montant_formate} (${reference})`,
-                        variante: 'success',
-                      });
-                      return recu;
-                    }}
-                  />
+                      payeur_nom={nom.trim() || t_ui("Nouvel établissement")}
+                      payeur_detail={courriel_admin.trim() || nom_pays_effectif}
+                      nom_plateforme={configuration_plateforme.nom_plateforme}
+                      id_moyen_initial={moyen_paiement_saas}
+                      reference_initiale={reference_paiement_saas}
+                      recu_initial={recu_paiement_etape5}
+                      libelle_bouton_soumission={t_ui("Valider le règlement pour l'étape finale")}
+                      sur_changement_brouillon={(brouillon) => {
+                        definir_moyen_paiement_saas(brouillon.moyen.id);
+                        definir_reference_paiement_saas(brouillon.reference);
+                        definir_simuler_paiement_dev(brouillon.simuler_confirmation);
+                        if (!brouillon.confirme) {
+                          definir_recu_paiement_etape5(null);
+                        }
+                      }}
+                      sur_confirmer={({ moyen, reference, simuler_confirmation, recu }) => {
+                        definir_moyen_paiement_saas(moyen.id);
+                        definir_reference_paiement_saas(reference);
+                        definir_simuler_paiement_dev(simuler_confirmation);
+                        definir_recu_paiement_etape5(recu);
+                        ajouter_toast({
+                          titre: simuler_confirmation
+                            ? t_ui("Confirmation simulée prête")
+                            : t_ui("Confirmation de règlement prête"),
+                          description: `${moyen.nom} · ${recu.montant_formate} (${reference})`,
+                          variante: 'success',
+                        });
+                        return recu;
+                      }}
+                    />
+                  </div>
                 )}
               </div>
             )}

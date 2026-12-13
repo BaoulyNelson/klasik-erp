@@ -1,4 +1,4 @@
-"""Sérialiseurs pour ConfigurationPlateforme et Etablissement (multi-pays ISO)."""
+"""Sérialiseurs ConfigurationPlateforme, Etablissement et Gouvernance SaaS (multi-pays ISO)."""
 import math
 
 from rest_framework import serializers
@@ -11,7 +11,24 @@ from api.validators import (
     valider_telephone_pays,
 )
 from comptes.models import AffiliationEtablissement
-from etablissements.models import CompteBancaire, ConfigurationPlateforme, Etablissement
+from etablissements.models import (
+    AnnonceGlobalePlateforme,
+    AutoriteTutelleConfig,
+    CodePromoSaas,
+    CompteBancaire,
+    ConfigurationPlateforme,
+    Etablissement,
+    EvenementFunnelCreation,
+    FactureSaas,
+    JournalAuditPlateforme,
+    ModeleConfigurationType,
+    OrganisationReseau,
+    PaiementSaas,
+    SauvegardeTenantLog,
+    SessionSupportExceptionnel,
+    TicketSupportPlateforme,
+    TypeEtablissementConfig,
+)
 
 
 class ConfigurationPlateformeSerializer(serializers.ModelSerializer):
@@ -34,14 +51,15 @@ class ConfigurationPlateformeSerializer(serializers.ModelSerializer):
             "entite_legale",
             "autoriser_creation_autonome",
             "tarifs_forfaits_usd",
+            "parametres_systeme",
+            "modeles_messages",
+            "drapeaux_fonctionnalites",
         ]
 
     def validate_tarifs_forfaits_usd(self, valeur):
         offres = {"Gratuit", "Essentiel", "Croissance", "Institutionnel"}
         if not isinstance(valeur, dict) or set(valeur) != offres:
-            raise serializers.ValidationError(
-                "Les quatre forfaits doivent être configurés."
-            )
+            raise serializers.ValidationError("Les quatre forfaits doivent être configurés.")
 
         tarifs_valides = {}
         for offre, tarif in valeur.items():
@@ -57,9 +75,7 @@ class ConfigurationPlateformeSerializer(serializers.ModelSerializer):
                 or (offre == "Gratuit" and prix != 0)
             ):
                 raise serializers.ValidationError(f"Prix invalide pour {offre}.")
-            if quota is not None and (
-                type(quota) is not int or quota < 1
-            ):
+            if quota is not None and (type(quota) is not int or quota < 1):
                 raise serializers.ValidationError(f"Quota invalide pour {offre}.")
             tarifs_valides[offre] = {
                 "prix_mensuel_usd": prix,
@@ -82,6 +98,7 @@ class CompteBancaireSerializer(serializers.ModelSerializer):
 
 class EtablissementSerializer(serializers.ModelSerializer):
     comptes_bancaires = CompteBancaireSerializer(many=True, read_only=True)
+    organisation_nom = serializers.CharField(source="id_organisation.nom", read_only=True, default="")
 
     class Meta:
         model = Etablissement
@@ -117,6 +134,7 @@ class EtablissementSerializer(serializers.ModelSerializer):
             "offre_saas",
             "statut_abonnement_saas",
             "date_fin_essai_saas",
+            "date_expiration_abonnement",
             "reference_paiement_saas",
             "moyen_paiement_saas",
             "devise_paiement_saas",
@@ -126,6 +144,16 @@ class EtablissementSerializer(serializers.ModelSerializer):
             "date_paiement_saas",
             "bloquer_documents_si_impaye",
             "statut",
+            "motif_statut",
+            "est_supprime",
+            "supprime_le",
+            "purge_prevue_le",
+            "derniere_activite_le",
+            "quota_apprenants_personnalise",
+            "modele_configuration_version",
+            "anomalies_detectees",
+            "id_organisation",
+            "organisation_nom",
             "comptes_bancaires",
         ]
 
@@ -174,29 +202,37 @@ class EtablissementParametresTenantSerializer(EtablissementSerializer):
         read_only_fields = [
             "id",
             "statut",
+            "motif_statut",
+            "est_supprime",
+            "supprime_le",
+            "purge_prevue_le",
             "statut_abonnement_saas",
             "date_fin_essai_saas",
+            "date_expiration_abonnement",
             "devise_paiement_saas",
             "taux_change_paiement_saas",
             "montant_paiement_saas",
             "coordonnees_paiement_saas",
             "date_paiement_saas",
+            "quota_apprenants_personnalise",
         ]
 
 
 class EtablissementPlateformeSerializer(EtablissementSerializer):
-    """Serializer enrichi réservé exclusivement au Super-admin Plateforme."""
+    """Serializer agrégé réservé au Super-admin Plateforme (zéro donnée personnelle apprenant)."""
 
-    id_proprietaire = serializers.CharField(
-        source="proprietaire_id",
-        read_only=True,
-        allow_null=True,
-    )
+    id_proprietaire = serializers.CharField(source="proprietaire_id", read_only=True, allow_null=True)
     proprietaire_nom = serializers.SerializerMethodField()
     proprietaire_courriel = serializers.SerializerMethodField()
     proprietaire_telephone = serializers.SerializerMethodField()
+    proprietaire_derniere_connexion = serializers.SerializerMethodField()
     administrateurs_affilies = serializers.SerializerMethodField()
     nombre_apprenants_total = serializers.SerializerMethodField()
+    nombre_unites_total = serializers.SerializerMethodField()
+    nombre_enseignants_total = serializers.SerializerMethodField()
+    nombre_documents_total = serializers.SerializerMethodField()
+    modules_actifs_compte = serializers.SerializerMethodField()
+    onboarding_progression = serializers.SerializerMethodField()
 
     class Meta(EtablissementSerializer.Meta):
         fields = [
@@ -206,8 +242,14 @@ class EtablissementPlateformeSerializer(EtablissementSerializer):
             "proprietaire_nom",
             "proprietaire_courriel",
             "proprietaire_telephone",
+            "proprietaire_derniere_connexion",
             "administrateurs_affilies",
             "nombre_apprenants_total",
+            "nombre_unites_total",
+            "nombre_enseignants_total",
+            "nombre_documents_total",
+            "modules_actifs_compte",
+            "onboarding_progression",
         ]
 
     def _resoudre_directeur_principal(self, obj: Etablissement):
@@ -235,6 +277,12 @@ class EtablissementPlateformeSerializer(EtablissementSerializer):
         titulaire = self._resoudre_directeur_principal(obj)
         return titulaire.telephone if titulaire and titulaire.telephone else obj.telephone
 
+    def get_proprietaire_derniere_connexion(self, obj: Etablissement):
+        titulaire = self._resoudre_directeur_principal(obj)
+        if titulaire and titulaire.derniere_activite_le:
+            return titulaire.derniere_activite_le.isoformat()
+        return None
+
     def get_administrateurs_affilies(self, obj: Etablissement) -> list[dict]:
         affs = AffiliationEtablissement.objects.filter(
             etablissement=obj, id_role__in=["DIRECTEUR", "ADMIN_ETAB"]
@@ -251,3 +299,214 @@ class EtablissementPlateformeSerializer(EtablissementSerializer):
 
     def get_nombre_apprenants_total(self, obj: Etablissement) -> int:
         return obj.apprenants.count()
+
+    def get_nombre_unites_total(self, obj: Etablissement) -> int:
+        return obj.unites.count()
+
+    def get_nombre_enseignants_total(self, obj: Etablissement) -> int:
+        return obj.enseignants.count()
+
+    def get_nombre_documents_total(self, obj: Etablissement) -> int:
+        return obj.documents_emis.count()
+
+    def get_modules_actifs_compte(self, obj: Etablissement) -> int:
+        if not isinstance(obj.services_actifs, dict):
+            return 0
+        return sum(1 for v in obj.services_actifs.values() if v)
+
+    def get_onboarding_progression(self, obj: Etablissement) -> int:
+        etapes = [
+            obj.unites.exists(),
+            obj.elements_pedagogiques.exists(),
+            obj.apprenants.exists(),
+            bool(obj.url_logo or obj.code_sceau),
+            obj.comptes_bancaires.filter(actif=True).exists(),
+        ]
+        return int(round((sum(1 for e in etapes if e) / len(etapes)) * 100))
+
+
+class OrganisationReseauSerializer(serializers.ModelSerializer):
+    nombre_etablissements = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OrganisationReseau
+        fields = [
+            "id",
+            "nom",
+            "code",
+            "code_pays",
+            "courriel_contact",
+            "telephone_contact",
+            "est_actif",
+            "cree_le",
+            "nombre_etablissements",
+        ]
+
+    def get_nombre_etablissements(self, obj: OrganisationReseau) -> int:
+        return obj.etablissements.filter(est_supprime=False).count()
+
+
+class TypeEtablissementConfigSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TypeEtablissementConfig
+        fields = "__all__"
+
+
+class AutoriteTutelleConfigSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AutoriteTutelleConfig
+        fields = "__all__"
+
+
+class ModeleConfigurationTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ModeleConfigurationType
+        fields = "__all__"
+
+
+class CodePromoSaasSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CodePromoSaas
+        fields = "__all__"
+
+
+class PaiementSaasSerializer(serializers.ModelSerializer):
+    etablissement_nom = serializers.CharField(source="id_etablissement.nom", read_only=True)
+    etablissement_code = serializers.CharField(source="id_etablissement.code", read_only=True)
+    valide_par_courriel = serializers.CharField(source="valide_par.courriel", read_only=True, default="")
+
+    class Meta:
+        model = PaiementSaas
+        fields = [
+            "id",
+            "id_etablissement",
+            "etablissement_nom",
+            "etablissement_code",
+            "offre_saas",
+            "moyen_paiement_saas",
+            "reference_paiement",
+            "devise",
+            "taux_change_usd",
+            "montant_usd_brut",
+            "reduction_usd",
+            "montant_usd_net",
+            "montant_devise_paiement",
+            "code_promo",
+            "statut",
+            "motif_decision",
+            "reference_doublon_detectee",
+            "valide_par_courriel",
+            "cree_le",
+            "traite_le",
+        ]
+
+
+class FactureSaasSerializer(serializers.ModelSerializer):
+    etablissement_nom = serializers.CharField(source="id_etablissement.nom", read_only=True)
+
+    class Meta:
+        model = FactureSaas
+        fields = [
+            "id",
+            "numero_facture",
+            "id_etablissement",
+            "etablissement_nom",
+            "id_paiement",
+            "offre_saas",
+            "periode_debut",
+            "periode_fin",
+            "montant_usd",
+            "devise",
+            "montant_devise",
+            "statut",
+            "cree_le",
+        ]
+
+
+class JournalAuditPlateformeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = JournalAuditPlateforme
+        fields = "__all__"
+
+
+class SessionSupportExceptionnelSerializer(serializers.ModelSerializer):
+    etablissement_nom = serializers.CharField(source="id_etablissement.nom", read_only=True)
+    admin_support_courriel = serializers.CharField(source="admin_support.courriel", read_only=True)
+    approuve_par_courriel = serializers.CharField(source="approuve_par.courriel", read_only=True, default="")
+
+    class Meta:
+        model = SessionSupportExceptionnel
+        fields = [
+            "id",
+            "id_etablissement",
+            "etablissement_nom",
+            "admin_support",
+            "admin_support_courriel",
+            "approuve_par",
+            "approuve_par_courriel",
+            "motif",
+            "statut",
+            "duree_minutes",
+            "cree_le",
+            "approuvee_le",
+            "expire_le",
+            "revoquee_le",
+        ]
+
+
+class TicketSupportPlateformeSerializer(serializers.ModelSerializer):
+    etablissement_nom = serializers.CharField(source="id_etablissement.nom", read_only=True, default="")
+    cree_par_courriel = serializers.CharField(source="cree_par.courriel", read_only=True, default="")
+    assigne_a_courriel = serializers.CharField(source="assigne_a.courriel", read_only=True, default="")
+
+    class Meta:
+        model = TicketSupportPlateforme
+        fields = [
+            "id",
+            "id_etablissement",
+            "etablissement_nom",
+            "cree_par",
+            "cree_par_courriel",
+            "sujet",
+            "categorie",
+            "priorite",
+            "statut",
+            "message_initial",
+            "reponse_plateforme",
+            "assigne_a",
+            "assigne_a_courriel",
+            "cree_le",
+            "mis_a_jour_le",
+        ]
+
+
+class AnnonceGlobalePlateformeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AnnonceGlobalePlateforme
+        fields = "__all__"
+
+
+class EvenementFunnelCreationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EvenementFunnelCreation
+        fields = "__all__"
+
+
+class SauvegardeTenantLogSerializer(serializers.ModelSerializer):
+    etablissement_nom = serializers.CharField(source="id_etablissement.nom", read_only=True, default="")
+    declenche_par_courriel = serializers.CharField(source="declenche_par.courriel", read_only=True, default="")
+
+    class Meta:
+        model = SauvegardeTenantLog
+        fields = [
+            "id",
+            "id_etablissement",
+            "etablissement_nom",
+            "type_operation",
+            "statut",
+            "taille_octets",
+            "declenche_par",
+            "declenche_par_courriel",
+            "note",
+            "cree_le",
+        ]

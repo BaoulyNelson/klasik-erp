@@ -28,9 +28,24 @@ from api.validators import (
 )
 from campus_numerique.models import DevoirLms
 from communication.models import FilDiscussionDirecte, NotificationSysteme
-from comptes.models import AffiliationEtablissement, InvitationUtilisateur, Utilisateur
+from comptes.models import (
+    AffiliationEtablissement,
+    InvitationUtilisateur,
+    SessionActiveUtilisateur,
+    Utilisateur,
+)
+from comptes.totp import code_totp_pour_instant
 from config.settings import _construire_configuration_base_de_donnees
-from etablissements.models import ConfigurationPlateforme, Etablissement
+from documents.models import DocumentOfficielEmis, JournalVerificationDocument
+from etablissements.models import (
+    CodePromoSaas,
+    ConfigurationPlateforme,
+    Etablissement,
+    FactureSaas,
+    JournalAuditPlateforme,
+    PaiementSaas,
+    SessionSupportExceptionnel,
+)
 from pedagogie.models import ElementPedagogique, NoteEvaluation
 from scolarite.models import Apprenant, UniteAcademique
 
@@ -1707,4 +1722,347 @@ class TestsSecuriteEtIsolationApi(TestCase):
                 id_role="DIRECTEUR",
             ).exists()
         )
+
+
+class TestsGouvernanceIsolationEt2FA(TestCase):
+    def setUp(self):
+        cache.clear()
+        ConfigurationPlateforme.objects.get_or_create(pk=1)
+        self.etab = Etablissement.objects.create(
+            id="etb-iso-1",
+            code="ISO1",
+            nom="Institut Modèle Isolation",
+            nom_court="Institut ISO1",
+            type="SCOLAIRE",
+            code_pays="HT",
+            nom_pays="Haïti",
+            fuseau_horaire="America/Port-au-Prince",
+            autorite_tutelle="MENFP",
+            ville="Port-au-Prince",
+            adresse="10 Rue Capois",
+            telephone="+509 3700 0001",
+            courriel="direction@iso1.edu.ht",
+            annee_academique="2026-2027",
+            libelle_periode_courante="1er Trimestre",
+            devise_defaut="HTG",
+            taux_change_usd=132.0,
+            nom_direction="Directeur Isolation",
+            code_sceau="SCEAU-ISO1",
+            offre_saas="Essentiel",
+            statut_abonnement_saas="ESSAI_14J",
+            date_fin_essai_saas=date.today() + timedelta(days=5),
+        )
+        self.unite = UniteAcademique.objects.create(
+            id="uni-iso-1",
+            id_etablissement=self.etab,
+            code="TERM-A",
+            nom="Terminale A",
+            categorie="Secondaire",
+            niveau_ou_duree="12e année",
+        )
+        self.apprenant = Apprenant.objects.create(
+            id="app-iso-1",
+            id_etablissement=self.etab,
+            matricule="ISO1-2026-001",
+            prenom="Nadège",
+            nom="Pierre",
+            sexe="F",
+            date_naissance=date(2007, 5, 14),
+            lieu_naissance="Port-au-Prince",
+            telephone="+509 3811 2233",
+            adresse="Delmas 33",
+            id_unite=self.unite,
+            libelle_niveau="Terminale A",
+            date_inscription=date(2026, 9, 1),
+        )
+        self.super_admin = Utilisateur.objects.create_superuser(
+            courriel="superadmin.gov@klasik.edu",
+            password="SuperPassword!2026",
+            nom_complet="Opérateur Plateforme",
+            telephone="+509 3700 9900",
+            est_super_admin_plateforme=True,
+            role_plateforme="SUPER_ADMIN",
+        )
+        self.directeur = Utilisateur.objects.create_user(
+            courriel="directeur.iso1@iso1.edu.ht",
+            password="DirPassword!2026",
+            nom_complet="Directeur Isolation",
+            telephone="+509 3700 0002",
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=self.directeur,
+            etablissement=self.etab,
+            id_role="DIRECTEUR",
+        )
+        self.client_api = APIClient()
+
+    def test_super_admin_non_affilie_isole_des_donnees_metier_api_et_django_admin(self):
+        from django.contrib import admin as django_admin
+        from django.test import RequestFactory
+
+        self.client_api.force_authenticate(user=self.super_admin)
+
+        # Bloqué sur toutes les données métier tenant sans session support exceptionnelle
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/apprenants/").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/paiements/").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/documents/").status_code,
+            403,
+        )
+
+        # Autorisé sur la console plateforme qui retourne uniquement des agrégats sans PII apprenant
+        rep_plt = self.client_api.get("/api/plateforme/etablissements/")
+        self.assertEqual(rep_plt.status_code, 200)
+        ligne = next(item for item in rep_plt.data if item["id"] == self.etab.id)
+        self.assertEqual(ligne["nombre_apprenants_total"], 1)
+        self.assertEqual(ligne["nombre_unites_total"], 1)
+        self.assertNotIn("apprenants", ligne)
+
+        # Isolation Django Admin : les tables métier doivent refuser accès même au superuser
+        req = RequestFactory().get("/admin/")
+        req.user = self.super_admin
+        modele_admin = django_admin.site._registry[Apprenant]
+        self.assertFalse(modele_admin.has_module_permission(req))
+        self.assertFalse(modele_admin.has_view_permission(req, self.apprenant))
+
+    def test_session_support_exceptionnel_lecture_seule_et_revocation(self):
+        # 1. Super-Admin demande une session support
+        self.client_api.force_authenticate(user=self.super_admin)
+        rep_demande = self.client_api.post(
+            "/api/plateforme/sessions-support/",
+            {
+                "id_etablissement": self.etab.id,
+                "motif": "Diagnostic erreur de configuration unités",
+                "duree_minutes": 30,
+            },
+            format="json",
+        )
+        self.assertEqual(rep_demande.status_code, 201, rep_demande.data)
+        session_id = rep_demande.data["id"]
+
+        # Encore EN_ATTENTE : accès toujours interdit
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/apprenants/").status_code,
+            403,
+        )
+
+        # 2. Le directeur approuve la session support
+        self.client_api.force_authenticate(user=self.directeur)
+        rep_appro = self.client_api.post(
+            f"/api/etablissements/{self.etab.id}/support-exceptionnel/approuver/",
+            {"session_id": session_id, "duree_minutes": 45},
+            format="json",
+        )
+        self.assertEqual(rep_appro.status_code, 200, rep_appro.data)
+        self.assertEqual(rep_appro.data["statut"], "ACTIVE")
+
+        # 3. Super-Admin peut lire en GET, mais toute écriture reste interdite (403)
+        self.client_api.force_authenticate(user=self.super_admin)
+        rep_get = self.client_api.get(f"/api/etablissements/{self.etab.id}/apprenants/")
+        self.assertEqual(rep_get.status_code, 200)
+        rep_post = self.client_api.post(
+            f"/api/etablissements/{self.etab.id}/apprenants/",
+            {"matricule": "HACK-1", "prenom": "X", "nom": "Y"},
+            format="json",
+        )
+        self.assertEqual(rep_post.status_code, 403)
+
+        # 4. Révocation immédiate coupe immédiatement le GET
+        rep_rev = self.client_api.post(
+            f"/api/plateforme/sessions-support/{session_id}/revoquer/",
+            {},
+            format="json",
+        )
+        self.assertEqual(rep_rev.status_code, 200)
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/apprenants/").status_code,
+            403,
+        )
+
+    def test_gouvernance_motif_obligatoire_corbeille_et_restauration(self):
+        self.client_api.force_authenticate(user=self.super_admin)
+
+        # basculer_statut sans motif -> 400
+        rep_sans_motif = self.client_api.post(
+            f"/api/plateforme/etablissements/{self.etab.id}/basculer_statut/",
+            {"motif": ""},
+            format="json",
+        )
+        self.assertEqual(rep_sans_motif.status_code, 400)
+
+        # basculer_statut avec motif -> 200 + audit
+        rep_suspend = self.client_api.post(
+            f"/api/plateforme/etablissements/{self.etab.id}/basculer_statut/",
+            {"motif": "Maintenance demandée par l'institution"},
+            format="json",
+        )
+        self.assertEqual(rep_suspend.status_code, 200)
+        self.assertEqual(rep_suspend.data["statut"], "SUSPENDU")
+        self.assertTrue(
+            JournalAuditPlateforme.objects.filter(cible_id=self.etab.id).exists()
+        )
+
+        # Suppression sans confirmation_nom exacte -> 400
+        rep_mauvais_nom = self.client_api.delete(
+            f"/api/plateforme/etablissements/{self.etab.id}/",
+            {"motif": "Fermeture fin contrat", "confirmation_nom": "MAUVAIS NOM"},
+            format="json",
+        )
+        self.assertEqual(rep_mauvais_nom.status_code, 400)
+
+        # Suppression avec confirmation exacte -> 200 soft delete
+        rep_supp = self.client_api.delete(
+            f"/api/plateforme/etablissements/{self.etab.id}/",
+            {"motif": "Fermeture fin contrat", "confirmation_nom": self.etab.nom},
+            format="json",
+        )
+        self.assertEqual(rep_supp.status_code, 200)
+        self.etab.refresh_from_db()
+        self.assertTrue(self.etab.est_supprime)
+
+        # Restauration -> 200
+        rep_rest = self.client_api.post(
+            f"/api/plateforme/etablissements/{self.etab.id}/restaurer/",
+            {"motif": "Réouverture établissement"},
+            format="json",
+        )
+        self.assertEqual(rep_rest.status_code, 200)
+        self.etab.refresh_from_db()
+        self.assertFalse(self.etab.est_supprime)
+        self.assertEqual(self.etab.statut, "ACTIF")
+
+    def test_2fa_totp_enrollement_defi_connexion_et_codes_secours_usage_unique(self):
+        # 1. Configuration et activation 2FA
+        self.client_api.force_authenticate(user=self.directeur)
+        rep_conf = self.client_api.post("/api/auth/2fa/configurer/", {}, format="json")
+        self.assertEqual(rep_conf.status_code, 200)
+        secret = rep_conf.data["secret"]
+        self.assertIn("otpauth://totp/", rep_conf.data["otpauth_uri"])
+
+        code_valide = code_totp_pour_instant(secret)
+        rep_act = self.client_api.post("/api/auth/2fa/activer/", {"code": code_valide}, format="json")
+        self.assertEqual(rep_act.status_code, 200, rep_act.data)
+        codes_secours = rep_act.data["codes_secours"]
+        self.assertEqual(len(codes_secours), 8)
+
+        # 2. Connexion : doit demander la 2FA
+        client_anon = APIClient()
+        rep_login = client_anon.post(
+            "/api/auth/token/",
+            {"courriel": self.directeur.courriel, "mot_de_passe": "DirPassword!2026"},
+            format="json",
+        )
+        self.assertEqual(rep_login.status_code, 200)
+        self.assertTrue(rep_login.data["necessite_2fa"])
+        jeton_tmp = rep_login.data["jeton_2fa_temporaire"]
+
+        # 3. Validation avec code TOTP
+        rep_verif = client_anon.post(
+            "/api/auth/2fa/verifier-connexion/",
+            {"jeton_2fa_temporaire": jeton_tmp, "code": code_totp_pour_instant(secret)},
+            format="json",
+        )
+        self.assertEqual(rep_verif.status_code, 200, rep_verif.data)
+        self.assertIn("access", rep_verif.data)
+
+        # 4. Validation avec un code de secours puis rejet si réutilisé
+        rep_login_2 = client_anon.post(
+            "/api/auth/token/",
+            {"courriel": self.directeur.courriel, "mot_de_passe": "DirPassword!2026"},
+            format="json",
+        )
+        jeton_tmp_2 = rep_login_2.data["jeton_2fa_temporaire"]
+        code_secours_1 = codes_secours[0]
+        rep_sec_ok = client_anon.post(
+            "/api/auth/2fa/verifier-connexion/",
+            {"jeton_2fa_temporaire": jeton_tmp_2, "code": code_secours_1},
+            format="json",
+        )
+        self.assertEqual(rep_sec_ok.status_code, 200)
+
+        rep_login_3 = client_anon.post(
+            "/api/auth/token/",
+            {"courriel": self.directeur.courriel, "mot_de_passe": "DirPassword!2026"},
+            format="json",
+        )
+        rep_sec_reutilise = client_anon.post(
+            "/api/auth/2fa/verifier-connexion/",
+            {"jeton_2fa_temporaire": rep_login_3.data["jeton_2fa_temporaire"], "code": code_secours_1},
+            format="json",
+        )
+        self.assertEqual(rep_sec_reutilise.status_code, 401)
+        self.assertGreaterEqual(SessionActiveUtilisateur.objects.filter(utilisateur=self.directeur).count(), 2)
+
+    def test_paiement_saas_code_promo_et_facture_generee(self):
+        CodePromoSaas.objects.create(
+            id="prm-rentree",
+            code="RENTREE25",
+            description="Remise rentrée 25%",
+            type_reduction="POURCENTAGE",
+            valeur=25.0,
+            est_actif=True,
+        )
+        self.client_api.force_authenticate(user=self.directeur)
+        rep_paiement = self.client_api.post(
+            f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/",
+            {
+                "offre_saas": "Croissance",
+                "moyen_paiement_saas": "MONCASH",
+                "reference_paiement_saas": "MC-99887766",
+                "code_promo": "RENTREE25",
+                "simuler_confirmation": False,
+            },
+            format="json",
+        )
+        self.assertEqual(rep_paiement.status_code, 200, rep_paiement.data)
+        paiement = PaiementSaas.objects.get(id_etablissement=self.etab, reference_paiement="MC-99887766")
+        self.assertEqual(paiement.statut, "EN_ATTENTE")
+        self.assertAlmostEqual(paiement.reduction_usd, round(199.0 * 0.25, 2), places=2)
+
+        # Validation par le Super-Admin Finance -> génère une FactureSaas et active l'abonnement
+        self.client_api.force_authenticate(user=self.super_admin)
+        rep_val = self.client_api.post(
+            f"/api/plateforme/paiements-saas/{paiement.id}/valider/",
+            {"motif": "Rapprochement relevé MonCash OK"},
+            format="json",
+        )
+        self.assertEqual(rep_val.status_code, 200, rep_val.data)
+        self.etab.refresh_from_db()
+        self.assertEqual(self.etab.statut_abonnement_saas, "PAYE")
+        self.assertTrue(FactureSaas.objects.filter(id_paiement=paiement, statut="PAYEE").exists())
+
+    def test_verificateur_qr_public_anonyme_sans_fuite_pii(self):
+        doc = DocumentOfficielEmis.objects.create(
+            id="doc-pub-1",
+            id_etablissement=self.etab,
+            numero_document="DOC-ISO1-000042",
+            id_apprenant=self.apprenant,
+            type_document="Diplôme",
+            emis_le=date(2026, 7, 1),
+            emis_par="Directeur Isolation",
+            empreinte_verification="HT-ISO1-AB12CD34",
+        )
+        client_anon = APIClient()
+        rep_ok = client_anon.get(f"/api/documents/verifier/?empreinte={doc.empreinte_verification}")
+        self.assertEqual(rep_ok.status_code, 200, rep_ok.data)
+        self.assertTrue(rep_ok.data["valide"])
+        self.assertEqual(rep_ok.data["numero_document"], "DOC-ISO1-000042")
+        self.assertNotIn("Nadège", str(rep_ok.data))
+        self.assertTrue(JournalVerificationDocument.objects.filter(document=doc, valide=True).exists())
+
+        rep_ko = client_anon.get("/api/documents/verifier/?empreinte=INCONNU-9999")
+        self.assertEqual(rep_ko.status_code, 404)
+
+        # Si l'établissement est mis en corbeille, le document ne répond plus valide
+        self.etab.est_supprime = True
+        self.etab.save(update_fields=["est_supprime"])
+        rep_suppr = client_anon.get(f"/api/documents/verifier/?empreinte={doc.empreinte_verification}")
+        self.assertEqual(rep_suppr.status_code, 404)
+
 

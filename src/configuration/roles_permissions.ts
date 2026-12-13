@@ -95,40 +95,41 @@ export const PERMISSIONS_METIER_QUOTIDIEN_EXCLUES_SUPER_ADMIN: IdentifiantPermis
   'messagerie:utiliser',
 ];
 
+/**
+ * Permissions temporaires strictement en lecture seule accordées uniquement
+ * lors d'une SessionSupportExceptionnel approuvée par l'établissement.
+ */
+export const PERMISSIONS_SUPPORT_EXCEPTIONNEL_LECTURE: IdentifiantPermission[] = [
+  'tableau_de_bord:voir',
+  'admissions:voir',
+  'apprenants:voir',
+  'pedagogie:voir',
+  'campus_numerique:voir',
+  'emplois_du_temps:voir',
+  'stages:voir',
+  'finances:voir',
+  'rh:voir',
+  'documents:voir',
+  'communication:voir',
+  'services:voir',
+  'bibliotheque_materiels:voir',
+  'actualites:voir',
+  'badges:voir',
+  'rapports:voir',
+  'parametres:voir',
+  'audit:voir',
+  'profil:voir',
+];
+
 export const ROLES: Record<IdentifiantRole, DefinitionRole> = {
   SUPER_ADMIN: {
     id: 'SUPER_ADMIN',
     libelle: 'Super-administrateur Plateforme',
     libelle_court: 'Super-admin',
     description:
-      'Gouvernance SaaS, provisionnement multi-établissements, sécurité RBAC/RGPD et audit en lecture seule (exclu des actes pédagogiques et financiers quotidiens).',
+      'Gouvernance SaaS, provisionnement, facturation et supervision sans accès aux données personnelles des établissements (sauf session support approuvée en lecture seule).',
     types_applicables: 'TOUS',
-    permissions_defaut: [
-      'plateforme:gerer',
-      'tableau_de_bord:voir',
-      'admissions:voir',
-      'apprenants:voir',
-      'pedagogie:voir',
-      'campus_numerique:voir',
-      'emplois_du_temps:voir',
-      'stages:voir',
-      'finances:voir',
-      'rh:voir',
-      'documents:voir',
-      'communication:voir',
-      'services:voir',
-      'bibliotheque_materiels:voir',
-      'actualites:voir',
-      'badges:voir',
-      'rapports:voir',
-      'parametres:voir',
-      'parametres:gerer',
-      'roles:gerer',
-      'audit:voir',
-      'comptes:gerer',
-      'rgpd:gerer',
-      'profil:voir',
-    ],
+    permissions_defaut: ['plateforme:gerer', 'profil:voir'],
   },
   DIRECTEUR: {
     id: 'DIRECTEUR',
