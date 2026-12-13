@@ -168,6 +168,7 @@ class Etablissement(models.Model):
     nom_direction = models.CharField(max_length=120)
     code_sceau = models.CharField(max_length=64)
     services_actifs = models.JSONField(default=dict)
+    surcharges_permissions = models.JSONField(default=dict, blank=True)
     offre_saas = models.CharField(max_length=24, choices=OFFRES_SAAS, default="Gratuit")
     statut_abonnement_saas = models.CharField(max_length=32, choices=STATUTS_SAAS, default="GRATUIT")
     date_fin_essai_saas = models.DateField(null=True, blank=True)

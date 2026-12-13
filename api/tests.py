@@ -26,7 +26,7 @@ from api.validators import (
     valider_fuseau_iana,
     valider_telephone_pays,
 )
-from campus_numerique.models import DevoirLms
+from campus_numerique.models import DevoirLms, RemiseDevoirLms
 from communication.models import FilDiscussionDirecte, NotificationSysteme
 from comptes.models import (
     AffiliationEtablissement,
@@ -46,8 +46,9 @@ from etablissements.models import (
     PaiementSaas,
     SessionSupportExceptionnel,
 )
+from finances.models import PaiementEnregistre
 from pedagogie.models import ElementPedagogique, NoteEvaluation
-from scolarite.models import Apprenant, UniteAcademique
+from scolarite.models import Apprenant, InscriptionApprenant, UniteAcademique
 
 
 class TestsConfigurationBaseDeDonnees(SimpleTestCase):
@@ -2064,5 +2065,281 @@ class TestsGouvernanceIsolationEt2FA(TestCase):
         self.etab.save(update_fields=["est_supprime"])
         rep_suppr = client_anon.get(f"/api/documents/verifier/?empreinte={doc.empreinte_verification}")
         self.assertEqual(rep_suppr.status_code, 404)
+
+
+class TestsPersistanceMySqlSourceDeVerite(TestCase):
+    def setUp(self):
+        cache.clear()
+        ConfigurationPlateforme.objects.get_or_create(pk=1)
+        self.etab = Etablissement.objects.create(
+            id="etb-sql-1",
+            code="SQL1",
+            nom="Institut Source Vérité",
+            nom_court="Institut SQL1",
+            type="SCOLAIRE",
+            code_pays="HT",
+            nom_pays="Haïti",
+            fuseau_horaire="America/Port-au-Prince",
+            ville="Port-au-Prince",
+            adresse="1 Rue Principale",
+            telephone="+509 3700 1001",
+            courriel="dir@sql1.edu.ht",
+            annee_academique="2026-2027",
+            libelle_periode_courante="1er Trimestre",
+            devise_defaut="HTG",
+            taux_change_usd=132.0,
+            nom_direction="Directeur SQL",
+            code_sceau="SCEAU-SQL1",
+            offre_saas="Essentiel",
+            statut_abonnement_saas="PAYE",
+        )
+        self.unite_a = UniteAcademique.objects.create(
+            id="uni-sql-a",
+            id_etablissement=self.etab,
+            code="6E-A",
+            nom="6ème A",
+            categorie="Secondaire",
+            niveau_ou_duree="6ème",
+            frais_inscription_htg=1000.0,
+            frais_scolarite_htg=9000.0,
+            capacite=30,
+        )
+        self.unite_b = UniteAcademique.objects.create(
+            id="uni-sql-b",
+            id_etablissement=self.etab,
+            code="5E-A",
+            nom="5ème A",
+            categorie="Secondaire",
+            niveau_ou_duree="5ème",
+            frais_inscription_htg=2000.0,
+            frais_scolarite_htg=12000.0,
+            capacite=30,
+        )
+        self.element = ElementPedagogique.objects.create(
+            id="el-sql-1",
+            id_etablissement=self.etab,
+            id_unite=self.unite_a,
+            code="MATH-6",
+            titre="Mathématiques",
+            coefficient_ou_credits=4.0,
+            heures_ou_seances=30,
+        )
+        self.apprenant = Apprenant.objects.create(
+            id="app-sql-1",
+            id_etablissement=self.etab,
+            matricule="SQL1-2026-001",
+            prenom="Marc",
+            nom="Jean",
+            sexe="M",
+            date_naissance=date(2012, 4, 12),
+            lieu_naissance="Port-au-Prince",
+            telephone="+509 3800 1122",
+            adresse="Delmas 19",
+            id_unite=self.unite_a,
+            libelle_niveau="6ème A",
+            date_inscription=date(2026, 9, 1),
+            total_du_htg=10000.0,
+            total_paye_htg=0.0,
+            statut_paiement="EN_RETARD",
+        )
+        self.directeur = Utilisateur.objects.create_user(
+            id="usr-sql-dir",
+            courriel="dir@sql1.edu.ht",
+            password="DirPassword!2026",
+            nom_complet="Directeur SQL",
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=self.directeur,
+            etablissement=self.etab,
+            id_role="DIRECTEUR",
+        )
+        self.scolarite = Utilisateur.objects.create_user(
+            id="usr-sql-scol",
+            courriel="scol@sql1.edu.ht",
+            password="ScolPassword!2026",
+            nom_complet="Agent Scolarité",
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=self.scolarite,
+            etablissement=self.etab,
+            id_role="SCOLARITE",
+        )
+        self.compte_apprenant = Utilisateur.objects.create_user(
+            id="usr-sql-app",
+            courriel="marc.jean@sql1.edu.ht",
+            password="AppPassword!2026",
+            nom_complet="Marc Jean",
+            ids_apprenants_lies=[self.apprenant.id],
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=self.compte_apprenant,
+            etablissement=self.etab,
+            id_role="APPRENANT",
+        )
+        self.client_api = APIClient()
+
+    def test_surcharges_permissions_rbac_persistees_et_appliquees_en_mysql(self):
+        # 1. Agent SCOLARITE sans finances:voir ne peut ni lire les paiements ni modifier le RBAC
+        self.client_api.force_authenticate(user=self.scolarite)
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/paiements/").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client_api.patch(
+                f"/api/etablissements/{self.etab.id}/",
+                {"surcharges_permissions": {"SCOLARITE": ["finances:voir"]}},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # 2. Le directeur rejette toute injection SUPER_ADMIN ou plateforme:gerer
+        self.client_api.force_authenticate(user=self.directeur)
+        rep_super = self.client_api.patch(
+            f"/api/etablissements/{self.etab.id}/",
+            {"surcharges_permissions": {"SUPER_ADMIN": ["finances:voir"]}},
+            format="json",
+        )
+        self.assertEqual(rep_super.status_code, 400)
+        rep_plt = self.client_api.patch(
+            f"/api/etablissements/{self.etab.id}/",
+            {"surcharges_permissions": {"SCOLARITE": ["plateforme:gerer"]}},
+            format="json",
+        )
+        self.assertEqual(rep_plt.status_code, 400)
+
+        # 3. Le directeur accorde finances:voir à SCOLARITE -> persisté en MySQL et appliqué sur l'API
+        rep_ok = self.client_api.patch(
+            f"/api/etablissements/{self.etab.id}/",
+            {"surcharges_permissions": {"SCOLARITE": ["tableau_de_bord:voir", "finances:voir"]}},
+            format="json",
+        )
+        self.assertEqual(rep_ok.status_code, 200, rep_ok.data)
+        self.etab.refresh_from_db()
+        self.assertEqual(
+            self.etab.surcharges_permissions,
+            {"SCOLARITE": ["tableau_de_bord:voir", "finances:voir"]},
+        )
+
+        self.client_api.force_authenticate(user=self.scolarite)
+        self.assertEqual(
+            self.client_api.get(f"/api/etablissements/{self.etab.id}/paiements/").status_code,
+            200,
+        )
+
+    def test_remise_lms_persiste_metadonnees_fichiers_et_pieces_remises(self):
+        devoir = DevoirLms.objects.create(
+            id="dev-sql-1",
+            id_etablissement=self.etab,
+            id_unite=self.unite_a,
+            id_element=self.element,
+            titre="Devoir Algèbre",
+            date_limite=date.today() + timedelta(days=7),
+            points_max=20.0,
+            statut="OUVERT",
+        )
+        self.client_api.force_authenticate(user=self.compte_apprenant)
+        rep = self.client_api.post(
+            f"/api/etablissements/{self.etab.id}/lms-remises/",
+            {
+                "id": "rem-sql-1",
+                "id_devoir": devoir.id,
+                "id_apprenant": self.apprenant.id,
+                "statut": "REMIS",
+                "lien_ou_fichier": "/api/fichiers/fic-123/",
+                "nom_fichier": "devoir_marc.pdf",
+                "id_fichier_local": "fic-123",
+                "taille_octets": 48120,
+                "type_mime": "application/pdf",
+                "pieces_remises": [
+                    {
+                        "id": "fic-123",
+                        "nom": "devoir_marc.pdf",
+                        "taille_octets": 48120,
+                        "type_mime": "application/pdf",
+                    }
+                ],
+                "commentaire_apprenant": "Travail déposé",
+            },
+            format="json",
+        )
+        self.assertEqual(rep.status_code, 201, rep.data)
+        remise = RemiseDevoirLms.objects.get(id="rem-sql-1")
+        self.assertEqual(remise.nom_fichier, "devoir_marc.pdf")
+        self.assertEqual(remise.id_fichier_local, "fic-123")
+        self.assertEqual(remise.taille_octets, 48120)
+        self.assertEqual(remise.type_mime, "application/pdf")
+        self.assertEqual(len(remise.pieces_remises), 1)
+
+    def test_modification_inscription_recalcule_frais_et_annulation_paiement_persiste_motif(self):
+        inscription = InscriptionApprenant.objects.create(
+            id="ins-sql-1",
+            id_etablissement=self.etab,
+            id_apprenant=self.apprenant,
+            numero_inscription="INS-SQL-001",
+            annee_academique="2026-2027",
+            libelle_periode="1er Trimestre",
+            id_unite=self.unite_a,
+            libelle_niveau="6ème A",
+            type_inscription="NOUVELLE",
+            date_inscription=date(2026, 9, 1),
+            statut_inscription="VALIDEE",
+            montant_brut_htg=10000.0,
+            pourcentage_bourse=0.0,
+            montant_net_htg=10000.0,
+        )
+        self.client_api.force_authenticate(user=self.directeur)
+
+        # 1. Modification d'inscription vers unite_b (14000 brut) avec 50% de bourse -> 7000 net synchronisé sur Apprenant
+        rep_patch = self.client_api.patch(
+            f"/api/etablissements/{self.etab.id}/inscriptions/{inscription.id}/",
+            {
+                "id_unite": self.unite_b.id,
+                "libelle_niveau": "5ème A",
+                "pourcentage_bourse": 50,
+            },
+            format="json",
+        )
+        self.assertEqual(rep_patch.status_code, 200, rep_patch.data)
+        inscription.refresh_from_db()
+        self.apprenant.refresh_from_db()
+        self.assertEqual(inscription.montant_brut_htg, 14000.0)
+        self.assertEqual(inscription.montant_net_htg, 7000.0)
+        self.assertEqual(self.apprenant.id_unite_id, self.unite_b.id)
+        self.assertEqual(self.apprenant.total_du_htg, 7000.0)
+
+        # 2. Encaissement puis annulation avec motif persisté sur libelle et recalcul apprenant
+        paiement = PaiementEnregistre.objects.create(
+            id="pay-sql-1",
+            id_etablissement=self.etab,
+            id_apprenant=self.apprenant,
+            numero_recu="REC-SQL-001",
+            montant_htg=3000.0,
+            devise_origine="HTG",
+            montant_devise_origine=3000.0,
+            mode_paiement="Espèces",
+            date_paiement=date(2026, 9, 5),
+            libelle="Tranche 1",
+            encaisse_par="Économe",
+            statut="VALIDE",
+        )
+        self.apprenant.total_paye_htg = 3000.0
+        self.apprenant.statut_paiement = "PARTIEL"
+        self.apprenant.save(update_fields=["total_paye_htg", "statut_paiement"])
+
+        rep_ann = self.client_api.post(
+            f"/api/etablissements/{self.etab.id}/paiements/{paiement.id}/annuler/",
+            {"motif": "Erreur de saisie caisse"},
+            format="json",
+        )
+        self.assertEqual(rep_ann.status_code, 200, rep_ann.data)
+        paiement.refresh_from_db()
+        self.apprenant.refresh_from_db()
+        self.assertEqual(paiement.statut, "ANNULE")
+        self.assertIn("[ANNULÉ : Erreur de saisie caisse]", paiement.libelle)
+        self.assertEqual(self.apprenant.total_paye_htg, 0.0)
+        self.assertEqual(self.apprenant.statut_paiement, "EN_RETARD")
+
 
 

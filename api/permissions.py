@@ -391,9 +391,23 @@ def utilisateur_a_permission_etablissement(utilisateur, etablissement_id: str, p
 
     if affiliation is not None:
         role = affiliation.id_role
-        permissions_role = ROLES_PERMISSIONS.get(role, set())
-        if role == "SUPER_ADMIN" and permission in PERMISSIONS_METIER_QUOTIDIEN_EXCLUES_SUPER_ADMIN:
-            return False
+        if role == "SUPER_ADMIN":
+            permissions_role = ROLES_PERMISSIONS.get(role, set())
+            if permission in PERMISSIONS_METIER_QUOTIDIEN_EXCLUES_SUPER_ADMIN:
+                return False
+            return permission in permissions_role
+
+        from etablissements.models import Etablissement
+
+        surcharges = (
+            Etablissement.objects.filter(id=etablissement_id)
+            .values_list("surcharges_permissions", flat=True)
+            .first()
+        )
+        if isinstance(surcharges, dict) and isinstance(surcharges.get(role), list):
+            permissions_role = {str(p) for p in surcharges[role]} - {"plateforme:gerer"}
+        else:
+            permissions_role = ROLES_PERMISSIONS.get(role, set())
         return permission in permissions_role
 
     # Sans affiliation directe sur l'établissement, le Super-Admin plateforme n'accède aux données

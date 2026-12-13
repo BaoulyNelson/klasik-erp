@@ -39,4 +39,11 @@ class RemiseDevoirLmsSerializer(TenantSerializerValidationMixin, serializers.Mod
                 raise serializers.ValidationError(
                     {"note_attribuee": f"La note doit être comprise entre 0 et {devoir.points_max}."}
                 )
+        pieces = attrs.get("pieces_remises")
+        if pieces is not None and (
+            not isinstance(pieces, list) or any(not isinstance(item, dict) for item in pieces)
+        ):
+            raise serializers.ValidationError(
+                {"pieces_remises": "Format de liste de pièces remises invalide."}
+            )
         return attrs

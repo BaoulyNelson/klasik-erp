@@ -510,7 +510,14 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def partial_update(self, request, *args, **kwargs):
         etab: Etablissement = self.get_object()
-        if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
+        cles_donnees = set(request.data.keys()) if isinstance(request.data, dict) else set()
+        modifie_rbac = "surcharges_permissions" in cles_donnees
+        modifie_autres_champs = bool(cles_donnees - {"surcharges_permissions"}) or not cles_donnees
+        if modifie_rbac and not utilisateur_a_permission_etablissement(request.user, etab.id, "roles:gerer"):
+            raise PermissionDenied("Permission roles:gerer requise pour modifier la matrice RBAC.")
+        if modifie_autres_champs and not utilisateur_a_permission_etablissement(
+            request.user, etab.id, "parametres:gerer"
+        ):
             raise PermissionDenied("Permission parametres:gerer requise.")
         if etab.statut == "SUSPENDU":
             raise PermissionDenied("Cet établissement est actuellement suspendu.")

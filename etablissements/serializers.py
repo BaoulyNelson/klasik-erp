@@ -3,6 +3,7 @@ import math
 
 from rest_framework import serializers
 
+from api.permissions import ROLES_PERMISSIONS
 from api.validators import (
     valider_code_devise_iso,
     valider_code_pays_iso,
@@ -131,6 +132,7 @@ class EtablissementSerializer(serializers.ModelSerializer):
             "nom_direction",
             "code_sceau",
             "services_actifs",
+            "surcharges_permissions",
             "offre_saas",
             "statut_abonnement_saas",
             "date_fin_essai_saas",
@@ -193,6 +195,39 @@ class EtablissementSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"taux_change_usd": "Le taux de change doit être > 0."})
 
         return attrs
+
+    def validate_surcharges_permissions(self, valeur):
+        if valeur is None:
+            return {}
+        if not isinstance(valeur, dict):
+            raise serializers.ValidationError("Les surcharges de permissions doivent être un dictionnaire.")
+
+        roles_autorises = {r for r in ROLES_PERMISSIONS.keys() if r != "SUPER_ADMIN"}
+        permissions_valides = {
+            p
+            for role_id, perms in ROLES_PERMISSIONS.items()
+            if role_id != "SUPER_ADMIN"
+            for p in perms
+        } - {"plateforme:gerer"}
+
+        resultat: dict[str, list[str]] = {}
+        for role_id, perms in valeur.items():
+            if not isinstance(role_id, str) or role_id not in roles_autorises:
+                raise serializers.ValidationError(f"Rôle RBAC non autorisé pour surcharge : {role_id}.")
+            if not isinstance(perms, list):
+                raise serializers.ValidationError(f"La liste de permissions pour {role_id} est invalide.")
+            liste_propre: list[str] = []
+            vus: set[str] = set()
+            for perm in perms:
+                if not isinstance(perm, str) or perm not in permissions_valides:
+                    raise serializers.ValidationError(
+                        f"Permission RBAC non autorisée : {perm}."
+                    )
+                if perm not in vus:
+                    vus.add(perm)
+                    liste_propre.append(perm)
+            resultat[role_id] = liste_propre
+        return resultat
 
 
 class EtablissementParametresTenantSerializer(EtablissementSerializer):

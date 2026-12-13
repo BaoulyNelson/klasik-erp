@@ -226,6 +226,75 @@ class InscriptionViewSet(TenantScopedViewSetMixin):
             categorie="ADMISSION",
         )
 
+    @transaction.atomic
+    def perform_update(self, serializer):
+        etab = Etablissement.objects.select_for_update().get(id=self.obtenir_id_etablissement_courant())
+        instance = InscriptionApprenant.objects.select_for_update().get(pk=serializer.instance.pk)
+        nouvelle_unite_ref = serializer.validated_data.get("id_unite", instance.id_unite)
+        unite = UniteAcademique.objects.select_for_update().get(
+            id=nouvelle_unite_ref.id,
+            id_etablissement_id=etab.id,
+        )
+        nouveau_statut = serializer.validated_data.get("statut_inscription", instance.statut_inscription)
+        if nouveau_statut == "VALIDEE" and (
+            unite.id != instance.id_unite_id or instance.statut_inscription != "VALIDEE"
+        ):
+            inscrits_actifs = (
+                Apprenant.objects.filter(
+                    id_etablissement_id=etab.id,
+                    id_unite=unite,
+                    statut__in=["ACTIF", "EN_STAGE", "REDOUBLANT"],
+                )
+                .exclude(id=instance.id_apprenant_id)
+                .count()
+            )
+            if inscrits_actifs >= unite.capacite:
+                raise ValidationError(
+                    {"id_unite": f"Capacité maximale atteinte pour {unite.nom} ({unite.capacite} places)."}
+                )
+
+        bourse = max(
+            0.0,
+            min(100.0, float(serializer.validated_data.get("pourcentage_bourse", instance.pourcentage_bourse) or 0.0)),
+        )
+        montant_brut = round(float(unite.frais_scolarite_htg + unite.frais_inscription_htg), 2)
+        montant_net = round(montant_brut * (1.0 - bourse / 100.0), 2)
+
+        inscription = serializer.save(
+            montant_brut_htg=montant_brut,
+            montant_net_htg=montant_net,
+        )
+        apprenant = Apprenant.objects.select_for_update().get(id=inscription.id_apprenant_id)
+        if inscription.statut_inscription == "VALIDEE":
+            apprenant.id_unite = unite
+            apprenant.libelle_niveau = inscription.libelle_niveau
+            apprenant.pourcentage_bourse = bourse
+            apprenant.total_du_htg = montant_net
+            if apprenant.total_du_htg <= 0 or apprenant.total_paye_htg >= apprenant.total_du_htg:
+                apprenant.statut_paiement = "A_JOUR"
+            elif apprenant.total_paye_htg > 0:
+                apprenant.statut_paiement = "PARTIEL"
+            else:
+                apprenant.statut_paiement = "EN_RETARD"
+            apprenant.save(
+                update_fields=[
+                    "id_unite",
+                    "libelle_niveau",
+                    "pourcentage_bourse",
+                    "total_du_htg",
+                    "statut_paiement",
+                ]
+            )
+
+        enregistrer_audit(
+            etablissement_id=etab.id,
+            utilisateur=self.request.user,
+            role="admissions:gerer",
+            action=f"Modification inscription {inscription.numero_inscription}",
+            cible=apprenant.matricule,
+            categorie="ADMISSION",
+        )
+
     @action(detail=True, methods=["post"])
     def annuler(self, request, **kwargs):
         inscription = self.get_object()

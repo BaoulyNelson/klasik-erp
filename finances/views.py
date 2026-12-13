@@ -99,15 +99,20 @@ class PaiementViewSet(TenantScopedViewSetMixin):
         if paiement.statut == "ANNULE":
             raise ValidationError({"detail": "Ce reçu est déjà annulé."})
 
+        motif = str(request.data.get("motif") or "").strip()
         apprenant = Apprenant.objects.select_for_update().get(id=paiement.id_apprenant_id)
         paiement.statut = "ANNULE"
-        paiement.save(update_fields=["statut"])
+        update_fields = ["statut"]
+        if motif and "[ANNULÉ" not in (paiement.libelle or ""):
+            paiement.libelle = f"{paiement.libelle} [ANNULÉ : {motif[:120]}]"
+            update_fields.append("libelle")
+        paiement.save(update_fields=update_fields)
         _recalculer_situation_financiere_apprenant(apprenant)
         enregistrer_audit(
             etablissement_id=etab_id,
             utilisateur=request.user,
             role="finances:gerer",
-            action=f"Annulation reçu {paiement.numero_recu}",
+            action=f"Annulation reçu {paiement.numero_recu}" + (f" · {motif[:80]}" if motif else ""),
             cible=apprenant.matricule,
             categorie="FINANCE",
         )

@@ -279,6 +279,28 @@ function est_session_support_valide_pour(
   return true;
 }
 
+function extraire_surcharges_permissions_etablissements(
+  etablissements: ConfigurationEtablissement[],
+  precedent?: Record<string, IdentifiantPermission[]>
+): Record<string, IdentifiantPermission[]> {
+  const resultat: Record<string, IdentifiantPermission[]> = { ...(precedent ?? {}) };
+  for (const etab of etablissements) {
+    for (const cle of Object.keys(resultat)) {
+      if (cle.startsWith(`${etab.id}:`)) {
+        delete resultat[cle];
+      }
+    }
+    if (etab.surcharges_permissions && typeof etab.surcharges_permissions === 'object') {
+      for (const [role, perms] of Object.entries(etab.surcharges_permissions)) {
+        if (role !== 'SUPER_ADMIN' && Array.isArray(perms)) {
+          resultat[`${etab.id}:${role}`] = perms as IdentifiantPermission[];
+        }
+      }
+    }
+  }
+  return resultat;
+}
+
 const UTILISATEUR_INVITE_VIDE: CompteUtilisateur = {
   id: '__invite__',
   nom_complet: '',
@@ -1228,7 +1250,6 @@ interface ValeurContexteErp {
     synchroniser_bulletin?: boolean;
   }) => void;
   ajouter_commentaire_devoir_lms: (id_devoir: string, message: string) => void;
-  soumettre_devoir_lms: (id_devoir: string) => void;
   promouvoir_annee_academique: (nouveau_libelle_annee: string) => number;
   reinitialiser_donnees_demo: () => void;
 
@@ -2040,7 +2061,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const [etabs_plateforme, donnees] = await Promise.all([
           user.est_super_admin_plateforme
             ? charger_etablissements_plateforme_api(true).catch(() => null)
-            : Promise.resolve(null),
+            : charger_profil_api()
+                .then((res) => (Array.isArray(res.etablissements) ? res.etablissements : null))
+                .catch(() => null),
           autorise_tenant
             ? hydrater_donnees_etablissement_api(id_etab, perm_fn)
             : Promise.resolve(null),
@@ -2058,6 +2081,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           const prochain: EtatPersiste = { ...precedent };
           if (Array.isArray(etabs_plateforme)) {
             prochain.etablissements = etabs_plateforme;
+            prochain.surcharges_permissions = extraire_surcharges_permissions_etablissements(
+              etabs_plateforme,
+              precedent.surcharges_permissions
+            );
           }
           if (!donnees) return prochain;
 
@@ -2210,6 +2237,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           ...precedent,
           utilisateurs: [utilisateur],
           etablissements: etabs,
+          surcharges_permissions: extraire_surcharges_permissions_etablissements(
+            etabs,
+            precedent.surcharges_permissions
+          ),
         }));
         definir_id_utilisateur_actif(utilisateur.id);
         if (etab_cible) {
@@ -2334,30 +2365,89 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       const cle = `${id_etablissement}:${id_role}`;
-      definir_etat((precedent) => {
-        const actuelles = precedent.surcharges_permissions[cle] ?? ROLES[id_role].permissions_defaut;
-        const existe = actuelles.includes(id_permission);
-        const mises_a_jour = existe
-          ? actuelles.filter((p) => p !== id_permission)
-          : [...actuelles, id_permission];
-        return {
-          ...precedent,
-          surcharges_permissions: { ...precedent.surcharges_permissions, [cle]: mises_a_jour },
-        };
-      });
-      ajouter_entree_audit({
-        id_etablissement,
-        nom_acteur: utilisateur_actif.nom_complet,
-        role_acteur: ROLES[id_role_actif].libelle,
-        action: `Modification permission « ${id_permission} »`,
-        cible: `Rôle ${ROLES[id_role].libelle}`,
-        categorie: 'RBAC',
-      });
+      const actuelles =
+        etat.surcharges_permissions[cle] ?? ROLES[id_role].permissions_defaut;
+      const existe = actuelles.includes(id_permission);
+      const mises_a_jour = existe
+        ? actuelles.filter((p) => p !== id_permission)
+        : [...actuelles, id_permission];
+
+      const etab_cible = etat.etablissements.find((e) => e.id === id_etablissement);
+      const surcharges_etab: Record<string, IdentifiantPermission[]> = {
+        ...(etab_cible?.surcharges_permissions ?? {}),
+      };
+      for (const [cle_globale, perms_globales] of Object.entries(etat.surcharges_permissions)) {
+        if (cle_globale.startsWith(`${id_etablissement}:`)) {
+          const role_cle = cle_globale.slice(id_etablissement.length + 1);
+          if (role_cle && role_cle !== 'SUPER_ADMIN') {
+            surcharges_etab[role_cle] = perms_globales;
+          }
+        }
+      }
+      surcharges_etab[id_role] = mises_a_jour;
+      delete surcharges_etab.SUPER_ADMIN;
+
+      definir_etat((precedent) => ({
+        ...precedent,
+        surcharges_permissions: { ...precedent.surcharges_permissions, [cle]: mises_a_jour },
+        etablissements: precedent.etablissements.map((e) =>
+          e.id === id_etablissement
+            ? { ...e, surcharges_permissions: surcharges_etab }
+            : e
+        ),
+      }));
+
+      if (EST_MODE_BACKEND) {
+        const est_super = Boolean(utilisateur_actif.est_super_admin_plateforme);
+        const chemin = est_super
+          ? `/api/plateforme/etablissements/${encodeURIComponent(id_etablissement)}/`
+          : `/api/etablissements/${encodeURIComponent(id_etablissement)}/`;
+        void executer_mutation_api(
+          () =>
+            requete_api<ConfigurationEtablissement>(chemin, {
+              methode: 'PATCH',
+              corps: est_super
+                ? {
+                    surcharges_permissions: surcharges_etab,
+                    motif: `Modification matrice RBAC (${id_role} : ${id_permission})`,
+                  }
+                : { surcharges_permissions: surcharges_etab },
+              id_etablissement,
+            }),
+          {
+            id_etablissement_repli: id_etablissement,
+            onSuccess: (maj) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                etablissements: precedent.etablissements.map((e) =>
+                  e.id === id_etablissement ? { ...e, ...maj } : e
+                ),
+                surcharges_permissions: extraire_surcharges_permissions_etablissements(
+                  [maj],
+                  precedent.surcharges_permissions
+                ),
+              }));
+            },
+          }
+        );
+      } else {
+        ajouter_entree_audit({
+          id_etablissement,
+          nom_acteur: utilisateur_actif.nom_complet,
+          role_acteur: ROLES[id_role_actif].libelle,
+          action: `Modification permission « ${id_permission} »`,
+          cible: `Rôle ${ROLES[id_role].libelle}`,
+          categorie: 'RBAC',
+        });
+      }
     },
     [
       a_permission,
       utilisateur_actif.est_super_admin_plateforme,
       etablissement_actif.id,
+      etat.surcharges_permissions,
+      etat.etablissements,
+      executer_mutation_api,
       ajouter_entree_audit,
       ajouter_toast,
       utilisateur_actif.nom_complet,
@@ -2993,15 +3083,22 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             ? res.etablissements
             : [etab_serveur];
 
-          definir_etat((precedent) => ({
-            ...precedent,
-            etablissements: utilisateur_actif.est_super_admin_plateforme
+          definir_etat((precedent) => {
+            const prochains_etabs = utilisateur_actif.est_super_admin_plateforme
               ? [...precedent.etablissements, etab_serveur]
-              : etabs_serveur,
-            utilisateurs: utilisateur_actif.est_super_admin_plateforme
-              ? precedent.utilisateurs
-              : [user_serveur],
-          }));
+              : etabs_serveur;
+            return {
+              ...precedent,
+              etablissements: prochains_etabs,
+              surcharges_permissions: extraire_surcharges_permissions_etablissements(
+                prochains_etabs,
+                precedent.surcharges_permissions
+              ),
+              utilisateurs: utilisateur_actif.est_super_admin_plateforme
+                ? precedent.utilisateurs
+                : [user_serveur],
+            };
+          });
 
           if (!utilisateur_actif.est_super_admin_plateforme) {
             definir_id_utilisateur_actif(user_serveur.id);
@@ -3503,6 +3600,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ...precedent,
         utilisateurs: [utilisateur],
         etablissements: etabs,
+        surcharges_permissions: extraire_surcharges_permissions_etablissements(
+          etabs,
+          precedent.surcharges_permissions
+        ),
       }));
       definir_id_utilisateur_actif(utilisateur.id);
       definir_surcharge_role(null);
@@ -4537,14 +4638,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             aujourdhui,
             unite_cible?.frais_inscription_htg
           );
-          await requete_api(`${base}/apprenants/${encodeURIComponent(apprenant_cible.id)}/`, {
-            methode: 'PATCH',
-            corps: {
-              statut: apprenant_cible.statut === 'DIPLOME' ? 'ACTIF' : apprenant_cible.statut,
-              echeancier: echeancier_maj,
-            },
-            id_etablissement: etablissement_actif.id,
-          }).catch(() => null);
+          const apprenant_serveur = await requete_api<Apprenant>(
+            `${base}/apprenants/${encodeURIComponent(apprenant_cible.id)}/`,
+            {
+              methode: 'PATCH',
+              corps: {
+                statut: apprenant_cible.statut === 'DIPLOME' ? 'ACTIF' : apprenant_cible.statut,
+                echeancier: echeancier_maj,
+              },
+              id_etablissement: etablissement_actif.id,
+            }
+          );
 
           definir_etat((precedent) => ({
             ...precedent,
@@ -4554,22 +4658,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
               : precedent.paiements,
             apprenants: precedent.apprenants.map((a) =>
               a.id === apprenant_cible.id
-                ? {
-                    ...a,
-                    id_unite: fiche_serveur.id_unite,
-                    libelle_niveau: fiche_serveur.libelle_niveau,
-                    pourcentage_bourse: fiche_serveur.pourcentage_bourse,
-                    statut: a.statut === 'DIPLOME' ? 'ACTIF' : a.statut,
-                    total_du_htg: nouveau_du,
-                    total_paye_htg: nouveau_paye,
-                    statut_paiement:
-                      nouveau_paye >= nouveau_du
-                        ? 'A_JOUR'
-                        : nouveau_paye >= nouveau_du * 0.4
-                          ? 'PARTIEL'
-                          : 'EN_RETARD',
-                    echeancier: echeancier_maj,
-                  }
+                ? { ...a, ...apprenant_serveur }
                 : a
             ),
           }));
@@ -4714,11 +4803,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         } = modifications_inscription;
         void executer_mutation_api(
           async () => {
-            await requete_api(`${base}/inscriptions/${encodeURIComponent(id_inscription)}/`, {
-              methode: 'PATCH',
-              corps: corps_ins,
-              id_etablissement: etablissement_actif.id,
-            });
+            const ins_serveur = await requete_api<InscriptionApprenant>(
+              `${base}/inscriptions/${encodeURIComponent(id_inscription)}/`,
+              {
+                methode: 'PATCH',
+                corps: corps_ins,
+                id_etablissement: etablissement_actif.id,
+              }
+            );
+            let app_serveur: Apprenant | null = null;
             if (modifications_apprenant && Object.keys(modifications_apprenant).length > 0) {
               const {
                 id_etablissement: _a1,
@@ -4728,14 +4821,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 taux_assiduite: _a5,
                 ...corps_app
               } = modifications_apprenant;
-              await requete_api(`${base}/apprenants/${encodeURIComponent(cible.id_apprenant)}/`, {
-                methode: 'PATCH',
-                corps: corps_app,
-                id_etablissement: etablissement_actif.id,
-              });
+              app_serveur = await requete_api<Apprenant>(
+                `${base}/apprenants/${encodeURIComponent(cible.id_apprenant)}/`,
+                {
+                  methode: 'PATCH',
+                  corps: corps_app,
+                  id_etablissement: etablissement_actif.id,
+                }
+              );
+            } else {
+              app_serveur = await requete_api<Apprenant>(
+                `${base}/apprenants/${encodeURIComponent(cible.id_apprenant)}/`,
+                { id_etablissement: etablissement_actif.id }
+              );
             }
+            return { ins_serveur, app_serveur };
           },
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ ins_serveur, app_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                inscriptions: precedent.inscriptions.map((ins) =>
+                  ins.id === id_inscription ? { ...ins, ...ins_serveur } : ins
+                ),
+                apprenants: app_serveur
+                  ? precedent.apprenants.map((a) =>
+                      a.id === cible.id_apprenant ? { ...a, ...app_serveur } : a
+                    )
+                  : precedent.apprenants,
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -4757,7 +4874,6 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       a_permission,
       etat.inscriptions,
-      etat.configuration_plateforme.tarifs_forfaits_usd,
       etablissement_actif.id,
       executer_mutation_api,
       utilisateur_actif.nom_complet,
@@ -5218,53 +5334,60 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      definir_etat((precedent) => {
-        const apprenants_mis_a_jour = precedent.apprenants.map((a) => {
-          if (a.id !== id_apprenant || a.id_etablissement !== etablissement_actif.id) return a;
-          const nouveau_paye = a.total_paye_htg + paiement_final.montant_htg;
-          const statut_paiement: Apprenant['statut_paiement'] =
-            nouveau_paye >= a.total_du_htg
-              ? 'A_JOUR'
-              : nouveau_paye >= a.total_du_htg * 0.4
-                ? 'PARTIEL'
-                : 'EN_RETARD';
-          const unite = precedent.unites.find((u) => u.id === a.id_unite);
-          const tranches_base =
-            a.echeancier && a.echeancier.length > 0
-              ? a.echeancier
-              : construire_echeancier_defaut(
-                  a.total_du_htg,
-                  a.total_paye_htg,
-                  a.date_inscription,
-                  unite?.frais_inscription_htg
-                );
-          const echeancier_mis_a_jour = recalculer_repartition_echeancier(
-            tranches_base,
-            nouveau_paye
+      const nouveau_paye_calc = apprenant_cible.total_paye_htg + paiement_final.montant_htg;
+      const statut_paiement_calc: Apprenant['statut_paiement'] =
+        nouveau_paye_calc >= apprenant_cible.total_du_htg
+          ? 'A_JOUR'
+          : nouveau_paye_calc >= apprenant_cible.total_du_htg * 0.4
+            ? 'PARTIEL'
+            : 'EN_RETARD';
+      const unite_cible = etat.unites.find((u) => u.id === apprenant_cible.id_unite);
+      const tranches_base =
+        apprenant_cible.echeancier && apprenant_cible.echeancier.length > 0
+          ? apprenant_cible.echeancier
+          : construire_echeancier_defaut(
+              apprenant_cible.total_du_htg,
+              apprenant_cible.total_paye_htg,
+              apprenant_cible.date_inscription,
+              unite_cible?.frais_inscription_htg
+            );
+      const echeancier_mis_a_jour = recalculer_repartition_echeancier(
+        tranches_base,
+        nouveau_paye_calc
+      );
+
+      let apprenant_serveur: Apprenant | null = null;
+      if (EST_MODE_BACKEND) {
+        try {
+          apprenant_serveur = await requete_api<Apprenant>(
+            `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/apprenants/${encodeURIComponent(apprenant_cible.id)}/`,
+            {
+              methode: 'PATCH',
+              corps: { echeancier: echeancier_mis_a_jour },
+              id_etablissement: etablissement_actif.id,
+            }
           );
-          if (EST_MODE_BACKEND) {
-            void requete_api(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/apprenants/${encodeURIComponent(a.id)}/`,
-              {
-                methode: 'PATCH',
-                corps: { echeancier: echeancier_mis_a_jour },
-                id_etablissement: etablissement_actif.id,
-              }
-            ).catch(() => null);
+        } catch {
+          void rafraichir_donnees_etablissement_courant(etablissement_actif.id);
+        }
+      }
+
+      definir_etat((precedent) => ({
+        ...precedent,
+        paiements: [paiement_final, ...precedent.paiements],
+        apprenants: precedent.apprenants.map((a) => {
+          if (a.id !== id_apprenant || a.id_etablissement !== etablissement_actif.id) return a;
+          if (apprenant_serveur) {
+            return { ...a, ...apprenant_serveur };
           }
           return {
             ...a,
-            total_paye_htg: nouveau_paye,
-            statut_paiement,
+            total_paye_htg: nouveau_paye_calc,
+            statut_paiement: statut_paiement_calc,
             echeancier: echeancier_mis_a_jour,
           };
-        });
-        return {
-          ...precedent,
-          paiements: [paiement_final, ...precedent.paiements],
-          apprenants: apprenants_mis_a_jour,
-        };
-      });
+        }),
+      }));
 
       const montant_formate = formater_montant(
         paiement_final.montant_htg,
@@ -5300,6 +5423,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       utilisateur_actif.nom_complet,
       id_role_actif,
       etat.apprenants,
+      etat.unites,
+      rafraichir_donnees_etablissement_courant,
       ajouter_entree_audit,
       ajouter_toast,
     ]
@@ -5426,11 +5551,35 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       if (!paiement_cible || paiement_cible.statut === 'ANNULE') return;
 
+      const motif_propre = motif.trim();
+      const apprenant_cible = etat.apprenants.find(
+        (a) => a.id === paiement_cible.id_apprenant && a.id_etablissement === etablissement_actif.id
+      );
+      let echeancier_maj_cible: Apprenant['echeancier'] | undefined;
+      if (apprenant_cible) {
+        const nouveau_paye = Math.max(0, apprenant_cible.total_paye_htg - paiement_cible.montant_htg);
+        const unite = etat.unites.find((u) => u.id === apprenant_cible.id_unite);
+        const tranches_base =
+          apprenant_cible.echeancier && apprenant_cible.echeancier.length > 0
+            ? apprenant_cible.echeancier
+            : construire_echeancier_defaut(
+                apprenant_cible.total_du_htg,
+                apprenant_cible.total_paye_htg,
+                apprenant_cible.date_inscription,
+                unite?.frais_inscription_htg
+              );
+        echeancier_maj_cible = recalculer_repartition_echeancier(tranches_base, nouveau_paye);
+      }
+
       definir_etat((precedent) => ({
         ...precedent,
         paiements: precedent.paiements.map((p) =>
           p.id === id_paiement
-            ? { ...p, statut: 'ANNULE', libelle: `${p.libelle} [ANNULÉ : ${motif}]` }
+            ? {
+                ...p,
+                statut: 'ANNULE',
+                libelle: motif_propre ? `${p.libelle} [ANNULÉ : ${motif_propre}]` : p.libelle,
+              }
             : p
         ),
         apprenants: precedent.apprenants.map((a) => {
@@ -5468,13 +5617,48 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }));
 
       if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
-          () =>
-            requete_api(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paiements/${encodeURIComponent(id_paiement)}/annuler/`,
-              { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
-            ),
-          { id_etablissement_repli: etablissement_actif.id }
+          async () => {
+            const paiement_serveur = await requete_api<PaiementEnregistre>(
+              `${base}/paiements/${encodeURIComponent(id_paiement)}/annuler/`,
+              {
+                methode: 'POST',
+                corps: { motif: motif_propre },
+                id_etablissement: etablissement_actif.id,
+              }
+            );
+            const apprenant_serveur = apprenant_cible
+              ? await requete_api<Apprenant>(
+                  `${base}/apprenants/${encodeURIComponent(apprenant_cible.id)}/`,
+                  {
+                    methode: 'PATCH',
+                    corps: { echeancier: echeancier_maj_cible },
+                    id_etablissement: etablissement_actif.id,
+                  }
+                )
+              : await requete_api<Apprenant>(
+                  `${base}/apprenants/${encodeURIComponent(paiement_cible.id_apprenant)}/`,
+                  { id_etablissement: etablissement_actif.id }
+                ).catch(() => null);
+            return { paiement_serveur, apprenant_serveur };
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ paiement_serveur, apprenant_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                paiements: precedent.paiements.map((p) =>
+                  p.id === id_paiement ? { ...p, ...paiement_serveur } : p
+                ),
+                apprenants: apprenant_serveur
+                  ? precedent.apprenants.map((a) =>
+                      a.id === paiement_cible.id_apprenant ? { ...a, ...apprenant_serveur } : a
+                    )
+                  : precedent.apprenants,
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -5482,7 +5666,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           nom_acteur: utilisateur_actif.nom_complet,
           role_acteur: ROLES[id_role_actif].libelle,
           action: `Annulation reçu ${paiement_cible.numero_recu}`,
-          cible: motif,
+          cible: motif_propre || paiement_cible.numero_recu,
           categorie: 'FINANCE',
         });
       }
@@ -5495,6 +5679,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       a_permission,
       etat.paiements,
+      etat.apprenants,
+      etat.unites,
       etablissement_actif.id,
       executer_mutation_api,
       utilisateur_actif.nom_complet,
@@ -5563,25 +5749,44 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
 
       if (est_en_ligne && EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
-          () =>
-            requete_api<NoteEvaluation>(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/`,
-              {
-                methode: 'POST',
-                corps: {
-                  id: nouvelle_note.id,
-                  id_apprenant: nouvelle_note.id_apprenant,
-                  id_element: nouvelle_note.id_element,
-                  libelle_periode: nouvelle_note.libelle_periode,
-                  type_evaluation: nouvelle_note.type_evaluation,
-                  note: nouvelle_note.note,
-                  note_maximale: nouvelle_note.note_maximale,
-                },
-                id_etablissement: etablissement_actif.id,
-              }
-            ),
-          { id_etablissement_repli: etablissement_actif.id }
+          async () => {
+            const note_serveur = await requete_api<NoteEvaluation>(`${base}/notes/`, {
+              methode: 'POST',
+              corps: {
+                id: nouvelle_note.id,
+                id_apprenant: nouvelle_note.id_apprenant,
+                id_element: nouvelle_note.id_element,
+                libelle_periode: nouvelle_note.libelle_periode,
+                type_evaluation: nouvelle_note.type_evaluation,
+                note: nouvelle_note.note,
+                note_maximale: nouvelle_note.note_maximale,
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            const apprenant_serveur = await requete_api<Apprenant>(
+              `${base}/apprenants/${encodeURIComponent(nouvelle_note.id_apprenant)}/`,
+              { id_etablissement: etablissement_actif.id }
+            ).catch(() => null);
+            return { note_serveur, apprenant_serveur };
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ note_serveur, apprenant_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                notes: precedent.notes.map((n) =>
+                  n.id === nouvelle_note.id ? { ...n, ...note_serveur } : n
+                ),
+                apprenants: apprenant_serveur
+                  ? precedent.apprenants.map((a) =>
+                      a.id === nouvelle_note.id_apprenant ? { ...a, ...apprenant_serveur } : a
+                    )
+                  : precedent.apprenants,
+              }));
+            },
+          }
         );
       }
 
@@ -5649,6 +5854,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
       if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         const {
           id_etablissement: _ig1,
           verrouillee: _ig2,
@@ -5656,16 +5862,35 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           ...corps_note
         } = modifications;
         void executer_mutation_api(
-          () =>
-            requete_api(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/${encodeURIComponent(id_note)}/`,
+          async () => {
+            const note_serveur = await requete_api<NoteEvaluation>(
+              `${base}/notes/${encodeURIComponent(id_note)}/`,
               {
                 methode: 'PATCH',
                 corps: corps_note,
                 id_etablissement: etablissement_actif.id,
               }
-            ),
-          { id_etablissement_repli: etablissement_actif.id }
+            );
+            const apprenant_serveur = await requete_api<Apprenant>(
+              `${base}/apprenants/${encodeURIComponent(cible.id_apprenant)}/`,
+              { id_etablissement: etablissement_actif.id }
+            ).catch(() => null);
+            return { note_serveur, apprenant_serveur };
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ note_serveur, apprenant_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                notes: precedent.notes.map((n) => (n.id === id_note ? { ...n, ...note_serveur } : n)),
+                apprenants: apprenant_serveur
+                  ? precedent.apprenants.map((a) =>
+                      a.id === cible.id_apprenant ? { ...a, ...apprenant_serveur } : a
+                    )
+                  : precedent.apprenants,
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Note modifiée"), variante: 'success' });
@@ -5722,13 +5947,30 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         };
       });
       if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
-          () =>
-            requete_api(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/${encodeURIComponent(id_note)}/`,
-              { methode: 'DELETE', id_etablissement: etablissement_actif.id }
-            ),
-          { id_etablissement_repli: etablissement_actif.id }
+          async () => {
+            await requete_api(`${base}/notes/${encodeURIComponent(id_note)}/`, {
+              methode: 'DELETE',
+              id_etablissement: etablissement_actif.id,
+            });
+            return requete_api<Apprenant>(
+              `${base}/apprenants/${encodeURIComponent(cible.id_apprenant)}/`,
+              { id_etablissement: etablissement_actif.id }
+            ).catch(() => null);
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (apprenant_serveur) => {
+              if (!apprenant_serveur) return;
+              definir_etat((precedent) => ({
+                ...precedent,
+                apprenants: precedent.apprenants.map((a) =>
+                  a.id === cible.id_apprenant ? { ...a, ...apprenant_serveur } : a
+                ),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Note supprimée"), variante: 'info' });
@@ -5785,14 +6027,29 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         if (notes_cibles.length > 0) {
           void executer_mutation_api(
             async () => {
+              const maj_notes: NoteEvaluation[] = [];
               for (const n of notes_cibles) {
-                await requete_api(
+                const res = await requete_api<NoteEvaluation>(
                   `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notes/${encodeURIComponent(n.id)}/verrouiller/`,
                   { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
                 );
+                maj_notes.push(res);
               }
+              return maj_notes;
             },
-            { id_etablissement_repli: etablissement_actif.id }
+            {
+              id_etablissement_repli: etablissement_actif.id,
+              onSuccess: (maj_notes) => {
+                const carte = new Map(maj_notes.map((m) => [m.id, m]));
+                definir_etat((precedent) => ({
+                  ...precedent,
+                  notes: precedent.notes.map((n) => {
+                    const srv = carte.get(n.id);
+                    return srv ? { ...n, ...srv } : n;
+                  }),
+                }));
+              },
+            }
           );
         }
       } else {
@@ -5865,8 +6122,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         void executer_mutation_api(
           async () => {
             const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+            const presences_serveur: Array<{ temp_id: string; dto: PresenceEnregistree }> = [];
             for (const p of horodatees) {
-              await requete_api(`${base}/presences/`, {
+              const dto = await requete_api<PresenceEnregistree>(`${base}/presences/`, {
                 methode: 'POST',
                 corps: {
                   id: p.id,
@@ -5878,9 +6136,38 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 },
                 id_etablissement: etablissement_actif.id,
               });
+              presences_serveur.push({ temp_id: p.id, dto });
             }
+            const ids_apprenants = Array.from(new Set(horodatees.map((p) => p.id_apprenant)));
+            const apprenants_serveur = (
+              await Promise.all(
+                ids_apprenants.map((id_app) =>
+                  requete_api<Apprenant>(`${base}/apprenants/${encodeURIComponent(id_app)}/`, {
+                    id_etablissement: etablissement_actif.id,
+                  }).catch(() => null)
+                )
+              )
+            ).filter((a): a is Apprenant => Boolean(a));
+            return { presences_serveur, apprenants_serveur };
           },
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ presences_serveur, apprenants_serveur }) => {
+              const carte_pres = new Map(presences_serveur.map((p) => [p.temp_id, p.dto]));
+              const carte_apps = new Map(apprenants_serveur.map((a) => [a.id, a]));
+              definir_etat((precedent) => ({
+                ...precedent,
+                presences: precedent.presences.map((p) => carte_pres.get(p.id) ?? p),
+                apprenants:
+                  carte_apps.size > 0
+                    ? precedent.apprenants.map((a) => {
+                        const srv = carte_apps.get(a.id);
+                        return srv ? { ...a, ...srv } : a;
+                      })
+                    : precedent.apprenants,
+              }));
+            },
+          }
         );
       }
 
@@ -6846,7 +7133,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<BulletinPaie>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/`,
               {
                 methode: 'POST',
@@ -6870,7 +7157,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                paie: precedent.paie.map((p) => (p.id === cree.id ? { ...p, ...srv } : p)),
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -6974,7 +7269,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<BulletinPaie>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/${encodeURIComponent(id_paie)}/`,
               {
                 methode: 'PATCH',
@@ -7001,7 +7296,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                paie: precedent.paie.map((p) => (p.id === id_paie ? { ...p, ...srv } : p)),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Fiche de paie modifiée"), variante: 'success' });
@@ -7055,7 +7358,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<BulletinPaie>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/paies/${encodeURIComponent(id_paie)}/`,
               {
                 methode: 'PATCH',
@@ -7063,7 +7366,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                paie: precedent.paie.map((p) => (p.id === id_paie ? { ...p, ...srv } : p)),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Fiche de paie validée et payée"), variante: 'success' });
@@ -7245,7 +7556,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<LivreBibliotheque>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/livres/`,
               {
                 methode: 'POST',
@@ -7267,7 +7578,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                livres_bibliotheque: precedent.livres_bibliotheque.map((b) =>
+                  b.id === cree.id ? { ...b, ...srv } : b
+                ),
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -7333,7 +7654,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<LivreBibliotheque>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/livres/${encodeURIComponent(id_livre)}/`,
               {
                 methode: 'PATCH',
@@ -7341,7 +7662,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                livres_bibliotheque: precedent.livres_bibliotheque.map((b) =>
+                  b.id === id_livre ? { ...b, ...srv } : b
+                ),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Fiche ouvrage mise à jour"), variante: 'success' });
@@ -7444,24 +7775,43 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ),
       }));
       if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
-          () =>
-            requete_api(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emprunts/`,
-              {
-                methode: 'POST',
-                corps: {
-                  id: emprunt.id,
-                  id_livre: emprunt.id_livre,
-                  id_apprenant: emprunt.id_apprenant,
-                  emprunte_le: emprunt.emprunte_le,
-                  retour_prevu_le: emprunt.retour_prevu_le,
-                  remarque: emprunt.remarque ?? '',
-                },
-                id_etablissement: etablissement_actif.id,
-              }
-            ),
-          { id_etablissement_repli: etablissement_actif.id }
+          async () => {
+            const emprunt_serveur = await requete_api<EmpruntBibliotheque>(`${base}/emprunts/`, {
+              methode: 'POST',
+              corps: {
+                id: emprunt.id,
+                id_livre: emprunt.id_livre,
+                id_apprenant: emprunt.id_apprenant,
+                emprunte_le: emprunt.emprunte_le,
+                retour_prevu_le: emprunt.retour_prevu_le,
+                remarque: emprunt.remarque ?? '',
+              },
+              id_etablissement: etablissement_actif.id,
+            });
+            const livre_serveur = await requete_api<LivreBibliotheque>(
+              `${base}/livres/${encodeURIComponent(id_livre)}/`,
+              { id_etablissement: etablissement_actif.id }
+            ).catch(() => null);
+            return { emprunt_serveur, livre_serveur };
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ emprunt_serveur, livre_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                emprunts_bibliotheque: precedent.emprunts_bibliotheque.map((e) =>
+                  e.id === emprunt.id ? { ...e, ...emprunt_serveur } : e
+                ),
+                livres_bibliotheque: livre_serveur
+                  ? precedent.livres_bibliotheque.map((b) =>
+                      b.id === id_livre ? { ...b, ...livre_serveur } : b
+                    )
+                  : precedent.livres_bibliotheque,
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -7535,10 +7885,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         ),
       }));
       if (EST_MODE_BACKEND) {
+        const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
-          () =>
-            requete_api(
-              `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emprunts/${encodeURIComponent(id_emprunt)}/`,
+          async () => {
+            const emprunt_serveur = await requete_api<EmpruntBibliotheque>(
+              `${base}/emprunts/${encodeURIComponent(id_emprunt)}/`,
               {
                 methode: 'PATCH',
                 corps: {
@@ -7548,8 +7899,29 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 },
                 id_etablissement: etablissement_actif.id,
               }
-            ),
-          { id_etablissement_repli: etablissement_actif.id }
+            );
+            const livre_serveur = await requete_api<LivreBibliotheque>(
+              `${base}/livres/${encodeURIComponent(emprunt.id_livre)}/`,
+              { id_etablissement: etablissement_actif.id }
+            ).catch(() => null);
+            return { emprunt_serveur, livre_serveur };
+          },
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ emprunt_serveur, livre_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                emprunts_bibliotheque: precedent.emprunts_bibliotheque.map((e) =>
+                  e.id === id_emprunt ? { ...e, ...emprunt_serveur } : e
+                ),
+                livres_bibliotheque: livre_serveur
+                  ? precedent.livres_bibliotheque.map((b) =>
+                      b.id === emprunt.id_livre ? { ...b, ...livre_serveur } : b
+                    )
+                  : precedent.livres_bibliotheque,
+              }));
+            },
+          }
         );
       }
       ajouter_toast({
@@ -7600,7 +7972,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<EmpruntBibliotheque>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/emprunts/${encodeURIComponent(id_emprunt)}/`,
               {
                 methode: 'PATCH',
@@ -7611,7 +7983,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                emprunts_bibliotheque: precedent.emprunts_bibliotheque.map((e) =>
+                  e.id === id_emprunt ? { ...e, ...srv } : e
+                ),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({
@@ -7658,7 +8040,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<ArticleInventaire>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inventaire/`,
               {
                 methode: 'POST',
@@ -7679,7 +8061,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                inventaire: precedent.inventaire.map((item) =>
+                  item.id === cree.id ? { ...item, ...srv } : item
+                ),
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -7750,7 +8142,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<ArticleInventaire>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/inventaire/${encodeURIComponent(id_article)}/`,
               {
                 methode: 'PATCH',
@@ -7758,7 +8150,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                inventaire: precedent.inventaire.map((item) =>
+                  item.id === id_article ? { ...item, ...srv } : item
+                ),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Fiche matériel mise à jour"), variante: 'success' });
@@ -7853,27 +8255,30 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         id: `pm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         id_etablissement: etablissement_actif.id,
       };
+      let article_serveur: ArticleInventaire | null = null;
       if (EST_MODE_BACKEND) {
         try {
-          nouveau_pret = await requete_api<PretMateriel>(
-            `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/prets-materiels/`,
-            {
-              methode: 'POST',
-              corps: {
-                id: nouveau_pret.id,
-                id_article: nouveau_pret.id_article,
-                quantite: nouveau_pret.quantite,
-                type_emprunteur: nouveau_pret.type_emprunteur,
-                id_apprenant: nouveau_pret.id_apprenant || null,
-                id_enseignant: nouveau_pret.id_enseignant || null,
-                emprunteur_nom: nouveau_pret.emprunteur_nom,
-                remis_le: nouveau_pret.remis_le,
-                retour_prevu_le: nouveau_pret.retour_prevu_le,
-                remarque: nouveau_pret.remarque ?? '',
-              },
-              id_etablissement: etablissement_actif.id,
-            }
-          );
+          const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+          nouveau_pret = await requete_api<PretMateriel>(`${base}/prets-materiels/`, {
+            methode: 'POST',
+            corps: {
+              id: nouveau_pret.id,
+              id_article: nouveau_pret.id_article,
+              quantite: nouveau_pret.quantite,
+              type_emprunteur: nouveau_pret.type_emprunteur,
+              id_apprenant: nouveau_pret.id_apprenant || null,
+              id_enseignant: nouveau_pret.id_enseignant || null,
+              emprunteur_nom: nouveau_pret.emprunteur_nom,
+              remis_le: nouveau_pret.remis_le,
+              retour_prevu_le: nouveau_pret.retour_prevu_le,
+              remarque: nouveau_pret.remarque ?? '',
+            },
+            id_etablissement: etablissement_actif.id,
+          });
+          article_serveur = await requete_api<ArticleInventaire>(
+            `${base}/inventaire/${encodeURIComponent(pret.id_article)}/`,
+            { id_etablissement: etablissement_actif.id }
+          ).catch(() => null);
         } catch (err) {
           ajouter_toast({
             titre: t_ui("Prêt refusé"),
@@ -7888,6 +8293,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         prets_materiels: [nouveau_pret, ...precedent.prets_materiels],
         inventaire: precedent.inventaire.map((item) => {
           if (item.id !== pret.id_article) return item;
+          if (article_serveur) return { ...item, ...article_serveur };
           const courant = item.quantite_disponible ?? item.quantite;
           return { ...item, quantite_disponible: Math.max(0, courant - pret.quantite) };
         }),
@@ -7964,27 +8370,52 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
           async () => {
-            await requete_api(`${base}/prets-materiels/${encodeURIComponent(id_pret)}/`, {
-              methode: 'PATCH',
-              corps: {
-                retourne_le: aujourdhui,
-                etat_retour,
-                remarque: remarque?.trim() || pret.remarque || '',
-              },
-              id_etablissement: etablissement_actif.id,
-            });
-            if (est_degrade) {
-              await requete_api(`${base}/inventaire/${encodeURIComponent(pret.id_article)}/`, {
+            const pret_serveur = await requete_api<PretMateriel>(
+              `${base}/prets-materiels/${encodeURIComponent(id_pret)}/`,
+              {
                 methode: 'PATCH',
                 corps: {
-                  etat: etat_retour,
-                  notes_maintenance: note_maintenance ?? '',
+                  retourne_le: aujourdhui,
+                  etat_retour,
+                  remarque: remarque?.trim() || pret.remarque || '',
                 },
                 id_etablissement: etablissement_actif.id,
-              });
-            }
+              }
+            );
+            const article_serveur = est_degrade
+              ? await requete_api<ArticleInventaire>(
+                  `${base}/inventaire/${encodeURIComponent(pret.id_article)}/`,
+                  {
+                    methode: 'PATCH',
+                    corps: {
+                      etat: etat_retour,
+                      notes_maintenance: note_maintenance ?? '',
+                    },
+                    id_etablissement: etablissement_actif.id,
+                  }
+                )
+              : await requete_api<ArticleInventaire>(
+                  `${base}/inventaire/${encodeURIComponent(pret.id_article)}/`,
+                  { id_etablissement: etablissement_actif.id }
+                ).catch(() => null);
+            return { pret_serveur, article_serveur };
           },
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ pret_serveur, article_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                prets_materiels: precedent.prets_materiels.map((p) =>
+                  p.id === id_pret ? { ...p, ...pret_serveur } : p
+                ),
+                inventaire: article_serveur
+                  ? precedent.inventaire.map((item) =>
+                      item.id === pret.id_article ? { ...item, ...article_serveur } : item
+                    )
+                  : precedent.inventaire,
+              }));
+            },
+          }
         );
       }
       ajouter_toast({
@@ -8702,19 +9133,34 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (EST_MODE_BACKEND) {
         const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
+        const nom_fichier_srv = nom_principal || existante?.nom_fichier || 'Travail_remis.pdf';
+        const id_fichier_srv =
+          saisie.id_fichier_local ?? premier_fichier?.id_fichier_local ?? existante?.id_fichier_local ?? '';
+        const taille_octets_srv =
+          saisie.taille_octets ?? premier_fichier?.taille_octets ?? existante?.taille_octets ?? null;
+        const type_mime_srv =
+          saisie.type_mime ?? premier_fichier?.type_mime ?? existante?.type_mime ?? '';
+        const pieces_remises_srv = pieces_finales ?? existante?.pieces_remises ?? [];
+        const cible_id_remise = existante?.id ?? nouvel_id_remise;
+
         void executer_mutation_api(
           () =>
             existante
-              ? requete_api(`${base}/lms-remises/${encodeURIComponent(existante.id)}/`, {
+              ? requete_api<RemiseDevoirLms>(`${base}/lms-remises/${encodeURIComponent(existante.id)}/`, {
                   methode: 'PATCH',
                   corps: {
                     statut: nouveau_statut,
                     lien_ou_fichier: lien_final,
+                    nom_fichier: nom_fichier_srv,
+                    id_fichier_local: id_fichier_srv,
+                    taille_octets: taille_octets_srv,
+                    type_mime: type_mime_srv,
+                    pieces_remises: pieces_remises_srv,
                     commentaire_apprenant: commentaire_final,
                   },
                   id_etablissement: etablissement_actif.id,
                 })
-              : requete_api(`${base}/lms-remises/`, {
+              : requete_api<RemiseDevoirLms>(`${base}/lms-remises/`, {
                   methode: 'POST',
                   corps: {
                     id: nouvel_id_remise,
@@ -8722,11 +9168,26 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                     id_apprenant: saisie.id_apprenant,
                     statut: nouveau_statut,
                     lien_ou_fichier: lien_final,
+                    nom_fichier: nom_fichier_srv,
+                    id_fichier_local: id_fichier_srv,
+                    taille_octets: taille_octets_srv,
+                    type_mime: type_mime_srv,
+                    pieces_remises: pieces_remises_srv,
                     commentaire_apprenant: commentaire_final,
                   },
                   id_etablissement: etablissement_actif.id,
                 }),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (remise_serveur) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                remises_devoirs_lms: precedent.remises_devoirs_lms.map((r) =>
+                  r.id === cible_id_remise ? { ...r, ...remise_serveur } : r
+                ),
+              }));
+            },
+          }
         );
       }
 
@@ -8782,7 +9243,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND && existante) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<RemiseDevoirLms>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/lms-remises/${encodeURIComponent(existante.id)}/`,
               {
                 methode: 'PATCH',
@@ -8790,7 +9251,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                remises_devoirs_lms: precedent.remises_devoirs_lms.map((r) =>
+                  r.id === existante.id ? { ...r, ...srv } : r
+                ),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({
@@ -8928,37 +9399,40 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
           async () => {
-            if (existante) {
-              await requete_api(`${base}/lms-remises/${encodeURIComponent(existante.id)}/`, {
-                methode: 'PATCH',
-                corps: {
-                  statut: statut_final,
-                  note_attribuee: note_bornee,
-                  points_par_critere: saisie.points_par_critere ?? existante.points_par_critere ?? {},
-                  commentaire_enseignant:
-                    saisie.commentaire_enseignant?.trim() ?? existante.commentaire_enseignant ?? '',
-                  synchronise_bulletin: Boolean(saisie.synchroniser_bulletin),
-                },
-                id_etablissement: etablissement_actif.id,
-              });
-            } else {
-              await requete_api(`${base}/lms-remises/`, {
-                methode: 'POST',
-                corps: {
-                  id: id_remise_cible,
-                  id_devoir: saisie.id_devoir,
-                  id_apprenant: saisie.id_apprenant,
-                  statut: statut_final,
-                  note_attribuee: note_bornee,
-                  points_par_critere: saisie.points_par_critere ?? {},
-                  commentaire_enseignant: saisie.commentaire_enseignant?.trim() ?? '',
-                  synchronise_bulletin: Boolean(saisie.synchroniser_bulletin),
-                },
-                id_etablissement: etablissement_actif.id,
-              });
-            }
+            const remise_serveur = existante
+              ? await requete_api<RemiseDevoirLms>(
+                  `${base}/lms-remises/${encodeURIComponent(existante.id)}/`,
+                  {
+                    methode: 'PATCH',
+                    corps: {
+                      statut: statut_final,
+                      note_attribuee: note_bornee,
+                      points_par_critere: saisie.points_par_critere ?? existante.points_par_critere ?? {},
+                      commentaire_enseignant:
+                        saisie.commentaire_enseignant?.trim() ?? existante.commentaire_enseignant ?? '',
+                      synchronise_bulletin: Boolean(saisie.synchroniser_bulletin),
+                    },
+                    id_etablissement: etablissement_actif.id,
+                  }
+                )
+              : await requete_api<RemiseDevoirLms>(`${base}/lms-remises/`, {
+                  methode: 'POST',
+                  corps: {
+                    id: id_remise_cible,
+                    id_devoir: saisie.id_devoir,
+                    id_apprenant: saisie.id_apprenant,
+                    statut: statut_final,
+                    note_attribuee: note_bornee,
+                    points_par_critere: saisie.points_par_critere ?? {},
+                    commentaire_enseignant: saisie.commentaire_enseignant?.trim() ?? '',
+                    synchronise_bulletin: Boolean(saisie.synchroniser_bulletin),
+                  },
+                  id_etablissement: etablissement_actif.id,
+                });
+            let note_serveur: NoteEvaluation | null = null;
+            let apprenant_serveur: Apprenant | null = null;
             if (saisie.synchroniser_bulletin && statut_final === 'EVALUE') {
-              await requete_api(`${base}/notes/`, {
+              note_serveur = await requete_api<NoteEvaluation>(`${base}/notes/`, {
                 methode: 'POST',
                 corps: {
                   id: id_note_sync,
@@ -8971,9 +9445,32 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 },
                 id_etablissement: etablissement_actif.id,
               });
+              apprenant_serveur = await requete_api<Apprenant>(
+                `${base}/apprenants/${encodeURIComponent(saisie.id_apprenant)}/`,
+                { id_etablissement: etablissement_actif.id }
+              ).catch(() => null);
             }
+            return { remise_serveur, note_serveur, apprenant_serveur };
           },
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ remise_serveur, note_serveur, apprenant_serveur }) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                remises_devoirs_lms: precedent.remises_devoirs_lms.map((r) =>
+                  r.id === id_remise_cible ? { ...r, ...remise_serveur } : r
+                ),
+                notes: note_serveur
+                  ? precedent.notes.map((n) => (n.id === id_note_sync ? { ...n, ...note_serveur } : n))
+                  : precedent.notes,
+                apprenants: apprenant_serveur
+                  ? precedent.apprenants.map((a) =>
+                      a.id === saisie.id_apprenant ? { ...a, ...apprenant_serveur } : a
+                    )
+                  : precedent.apprenants,
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -9057,7 +9554,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       if (EST_MODE_BACKEND && devoir_cible) {
         void executer_mutation_api(
           () =>
-            requete_api(
+            requete_api<DevoirLms>(
               `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/lms-devoirs/${encodeURIComponent(id_devoir)}/`,
               {
                 methode: 'PATCH',
@@ -9065,7 +9562,17 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 id_etablissement: etablissement_actif.id,
               }
             ),
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: (srv) => {
+              definir_etat((precedent) => ({
+                ...precedent,
+                devoirs_lms: precedent.devoirs_lms.map((d) =>
+                  d.id === id_devoir ? { ...d, ...srv } : d
+                ),
+              }));
+            },
+          }
         );
       }
       ajouter_toast({ titre: t_ui("Commentaire publié sur le devoir"), variante: 'success' });
@@ -9078,22 +9585,6 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       utilisateur_actif.nom_complet,
       ajouter_toast,
     ]
-  );
-
-  const soumettre_devoir_lms = useCallback(
-    (id_devoir: string) => {
-      if (id_role_actif === 'SUPER_ADMIN') return;
-      definir_etat((precedent) => ({
-        ...precedent,
-        devoirs_lms: precedent.devoirs_lms.map((d) =>
-          d.id === id_devoir
-            ? { ...d, nombre_rendus: Math.min(d.total_attendu, d.nombre_rendus + 1) }
-            : d
-        ),
-      }));
-      ajouter_toast({ titre: t_ui("Devoir remis sur la plateforme"), variante: 'success' });
-    },
-    [id_role_actif, ajouter_toast]
   );
 
   const promouvoir_annee_academique = useCallback(
@@ -9133,20 +9624,44 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const base = `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}`;
         void executer_mutation_api(
           async () => {
-            await requete_api(`${base}/`, {
+            const etab_serveur = await requete_api<ConfigurationEtablissement>(`${base}/`, {
               methode: 'PATCH',
               corps: { annee_academique: nouveau_libelle_annee },
               id_etablissement: etablissement_actif.id,
             });
+            const apprenants_serveur: Apprenant[] = [];
             for (const item of ids_promus) {
-              await requete_api(`${base}/apprenants/${encodeURIComponent(item.id)}/`, {
-                methode: 'PATCH',
-                corps: { indice_etape: item.indice_etape },
-                id_etablissement: etablissement_actif.id,
-              });
+              const app_srv = await requete_api<Apprenant>(
+                `${base}/apprenants/${encodeURIComponent(item.id)}/`,
+                {
+                  methode: 'PATCH',
+                  corps: { indice_etape: item.indice_etape },
+                  id_etablissement: etablissement_actif.id,
+                }
+              );
+              apprenants_serveur.push(app_srv);
             }
+            return { etab_serveur, apprenants_serveur };
           },
-          { id_etablissement_repli: etablissement_actif.id }
+          {
+            id_etablissement_repli: etablissement_actif.id,
+            onSuccess: ({ etab_serveur, apprenants_serveur }) => {
+              const carte_apps = new Map(apprenants_serveur.map((a) => [a.id, a]));
+              definir_etat((precedent) => ({
+                ...precedent,
+                etablissements: precedent.etablissements.map((e) =>
+                  e.id === etablissement_actif.id ? { ...e, ...etab_serveur } : e
+                ),
+                apprenants:
+                  carte_apps.size > 0
+                    ? precedent.apprenants.map((a) => {
+                        const srv = carte_apps.get(a.id);
+                        return srv ? { ...a, ...srv } : a;
+                      })
+                    : precedent.apprenants,
+              }));
+            },
+          }
         );
       } else {
         ajouter_entree_audit({
@@ -11092,6 +11607,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
             ...precedent,
             utilisateurs: [utilisateur],
             etablissements: etabs,
+            surcharges_permissions: extraire_surcharges_permissions_etablissements(
+              etabs,
+              precedent.surcharges_permissions
+            ),
           }));
           definir_id_utilisateur_actif(utilisateur.id);
           definir_surcharge_role(null);
@@ -12167,6 +12686,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       definir_etat((precedent) => ({
         ...precedent,
         etablissements: etablissements_plateforme,
+        surcharges_permissions: extraire_surcharges_permissions_etablissements(
+          etablissements_plateforme,
+          precedent.surcharges_permissions
+        ),
         configuration_plateforme: {
           ...CONFIGURATION_PLATEFORME_DEFAUT,
           ...precedent.configuration_plateforme,
@@ -12243,7 +12766,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     ]
   );
 
-  const reinitialiser_configuration_plateforme = useCallback(() => {
+  const reinitialiser_configuration_plateforme = useCallback(async () => {
     if (!utilisateur_actif.est_super_admin_plateforme) {
       ajouter_toast({
         titre: t_ui("Accès réservé au Super-administrateur de plateforme"),
@@ -12251,23 +12774,40 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       return;
     }
+    const config_precedente = etat.configuration_plateforme;
     definir_etat((precedent) => ({
       ...precedent,
       configuration_plateforme: CONFIGURATION_PLATEFORME_DEFAUT,
     }));
     if (EST_MODE_BACKEND) {
-      void executer_mutation_api(() =>
+      const configuration = await executer_mutation_api(() =>
         requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
           methode: 'PATCH',
           corps: CONFIGURATION_PLATEFORME_DEFAUT,
         })
       );
+      if (!configuration) {
+        definir_etat((precedent) => ({
+          ...precedent,
+          configuration_plateforme: config_precedente,
+        }));
+        return;
+      }
+      definir_etat((precedent) => ({
+        ...precedent,
+        configuration_plateforme: { ...CONFIGURATION_PLATEFORME_DEFAUT, ...configuration },
+      }));
     }
     ajouter_toast({
       titre: t_ui("Configuration plateforme réinitialisée"),
       variante: 'info',
     });
-  }, [utilisateur_actif.est_super_admin_plateforme, executer_mutation_api, ajouter_toast]);
+  }, [
+    utilisateur_actif.est_super_admin_plateforme,
+    etat.configuration_plateforme,
+    executer_mutation_api,
+    ajouter_toast,
+  ]);
 
   const modifier_utilisateur_plateforme = useCallback(
     async (
@@ -13985,7 +14525,6 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     annuler_remise_devoir_lms,
     evaluer_remise_devoir_lms,
     ajouter_commentaire_devoir_lms,
-    soumettre_devoir_lms,
     promouvoir_annee_academique,
     reinitialiser_donnees_demo,
     ajouter_article_actualite,

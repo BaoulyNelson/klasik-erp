@@ -245,6 +245,7 @@ export interface ConfigurationEtablissement {
   modules_actifs_compte?: number;
   onboarding_progression?: number;
   comptes_bancaires?: CompteBancaire[];
+  surcharges_permissions?: Record<string, IdentifiantPermission[]>;
 }
 
 export interface AffiliationEtablissement {
