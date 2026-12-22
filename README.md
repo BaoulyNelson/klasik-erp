@@ -99,6 +99,8 @@ Pour générer un jeton et son hash localement :
 python -c "import secrets,hashlib; t=secrets.token_urlsafe(48); print('JETON:', t); print('HASH SHA-256:', hashlib.sha256(t.encode()).hexdigest())"
 ```
 
+Quand la base est disponible, la réponse ajoute `tenants`, `subscriptions` et `users`. Les établissements supprimés sont exclus; le MRR en USD reprend les tarifs mensuels de `ConfigurationPlateforme`. Les encaissements sont les paiements validés dans les 30 derniers jours, selon `traite_le`. Les essais arrivant à échéance sous 7 jours, paiements en attente et échéances dépassées sont comptés séparément. L'activité utilisateur s'appuie sur la dernière activité enregistrée ou la dernière connexion.
+
 ## Provisionnement rapide d'un compte de test
 
 ```bash
