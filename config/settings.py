@@ -30,6 +30,7 @@ def _env_list(nom: str, defaut: list[str]) -> list[str]:
 
 DEBUG = _env_bool("DJANGO_DEBUG", True)
 SERVE_FRONTEND = _env_bool("DJANGO_SERVE_FRONTEND", False)
+TELEMETRY_TOKEN_SHA256 = os.getenv("TELEMETRY_TOKEN_SHA256", "").strip()
 FRONTEND_URL = (
     os.getenv("FRONTEND_URL", "").strip()
     or os.getenv("APP_URL", "").strip()

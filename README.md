@@ -89,6 +89,16 @@ L’administration backend reprend cette identité de marque; en l’absence de 
 - **Réinitialisation mot de passe par code OTP** : `POST /api/auth/password/reset/` et `POST /api/auth/password/reset/confirm/` (code 6 chiffres haché SHA-256, validité 15 min, verrouillage après 5 tentatives). Configurez `DJANGO_EMAIL_*` dans `.env` pour l'envoi SMTP en production (console backend par défaut en développement). Choisissez `DJANGO_EMAIL_USE_TLS` ou `DJANGO_EMAIL_USE_SSL`, jamais les deux. `DJANGO_DEFAULT_FROM_EMAIL` est prioritaire sur son alias `DEFAULT_FROM_EMAIL`; `SERVER_EMAIL` configure l'expéditeur des courriels d'erreur Django.
 - **Stockage sécurisé de fichiers multi-tenant** : `POST /api/etablissements/<id>/fichiers/` (limite 25 Mo, filtrage extensions actives, journal d'audit) et `GET /api/fichiers/<uuid>/` (`X-Content-Type-Options: nosniff`, accès isolé à l'établissement).
 
+## Télémétrie du Hub Super-Admin
+
+Le backend expose `GET /api/superadmin/telemetry/summary/` pour les appels serveur-à-serveur du Hub. Dans le `.env` privé, configurez `TELEMETRY_TOKEN_SHA256` avec le hash SHA-256 du jeton dédié à Klasik ERP (plusieurs hash peuvent être séparés par des virgules lors d'une rotation). Le jeton en clair doit être enregistré uniquement dans le Hub, jamais dans le dépôt. Après modification du `.env`, rechargez l'application WSGI PythonAnywhere.
+
+Pour générer un jeton et son hash localement :
+
+```bash
+python -c "import secrets,hashlib; t=secrets.token_urlsafe(48); print('JETON:', t); print('HASH SHA-256:', hashlib.sha256(t.encode()).hexdigest())"
+```
+
 ## Provisionnement rapide d'un compte de test
 
 ```bash
