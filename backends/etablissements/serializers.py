@@ -403,6 +403,7 @@ class CodePromoSaasSerializer(serializers.ModelSerializer):
     class Meta:
         model = CodePromoSaas
         fields = "__all__"
+        read_only_fields = ["id", "cree_le", "utilisations_actuelles"]
 
 
 class PaiementSaasSerializer(serializers.ModelSerializer):

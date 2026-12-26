@@ -458,6 +458,9 @@ export interface TextesAccueil {
   hero_cta_principal: string;
   hero_cta_connexion: string;
   hero_cta_superadmin: string;
+  hero_cta_mon_espace: string;
+  hero_cta_console: string;
+  hero_cta_creer_nouveau: string;
   stat_etablissements: string;
   stat_pays: string;
   stat_pays_detail: string;
@@ -492,6 +495,9 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     hero_cta_principal: 'Créer mon établissement',
     hero_cta_connexion: 'Connexion / Comptes démo',
     hero_cta_superadmin: 'Console Super-Admin',
+    hero_cta_mon_espace: 'Accéder à mon espace →',
+    hero_cta_console: 'Ouvrir la Console SaaS →',
+    hero_cta_creer_nouveau: '+ Créer un nouvel établissement',
     stat_etablissements: 'Établissements démo actifs',
     stat_pays: '15+ régions & mode Monde',
     stat_pays_detail: 'Europe, Amériques, Afrique, Caraïbes…',
@@ -528,6 +534,9 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     hero_cta_principal: 'Create my institution',
     hero_cta_connexion: 'Sign in / Demo accounts',
     hero_cta_superadmin: 'Super-Admin Console',
+    hero_cta_mon_espace: 'Open my workspace →',
+    hero_cta_console: 'Open SaaS Console →',
+    hero_cta_creer_nouveau: '+ Create a new institution',
     stat_etablissements: 'Active demo institutions',
     stat_pays: '15+ countries & Global mode',
     stat_pays_detail: 'Americas, Europe, Africa, Caribbean…',
@@ -564,6 +573,9 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     hero_cta_principal: 'Crear mi institución',
     hero_cta_connexion: 'Acceso / Cuentas demo',
     hero_cta_superadmin: 'Consola Super-Admin',
+    hero_cta_mon_espace: 'Acceder a mi espacio →',
+    hero_cta_console: 'Abrir la consola SaaS →',
+    hero_cta_creer_nouveau: '+ Crear una nueva institución',
     stat_etablissements: 'Instituciones demo activas',
     stat_pays: '15+ países y modo Global',
     stat_pays_detail: 'América, Europa, África, Caribe…',
@@ -600,6 +612,9 @@ export const DICTIONNAIRE_ACCUEIL: Record<LangueSupportee, TextesAccueil> = {
     hero_cta_principal: 'Kreye enstitisyon mwen',
     hero_cta_connexion: 'Koneksyon / Kont demo',
     hero_cta_superadmin: 'Konsòl Super-Admin',
+    hero_cta_mon_espace: 'Antre nan espas mwen →',
+    hero_cta_console: 'Ouvri Konsòl SaaS →',
+    hero_cta_creer_nouveau: '+ Kreye yon nouvo enstitisyon',
     stat_etablissements: 'Enstitisyon demo aktif',
     stat_pays: '15+ peyi & mòd Mondyal',
     stat_pays_detail: 'Amerik, Ewòp, Afrik, Karayib…',

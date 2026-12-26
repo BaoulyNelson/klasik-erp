@@ -337,24 +337,62 @@ export const PageAccueil: React.FC = () => {
                 </p>
 
                 <div className="mt-7 flex flex-wrap items-center gap-3">
-                  <Bouton
-                    variante="principal"
-                    taille="lg"
-                    onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
-                  >
-                    <Building2 className="w-4 h-4" />
-                    <span>{textes.hero_cta_principal}</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </Bouton>
+                  {est_authentifie ? (
+                    <>
+                      <Bouton
+                        variante="principal"
+                        taille="lg"
+                        onClick={() => {
+                          if (utilisateur_actif.est_super_admin_plateforme) {
+                            definir_route_active('plateforme');
+                          }
+                          definir_mode_affichage('espace_travail');
+                        }}
+                      >
+                        {utilisateur_actif.est_super_admin_plateforme ? (
+                          <ShieldCheck className="w-4 h-4" />
+                        ) : (
+                          <ArrowRight className="w-4 h-4" />
+                        )}
+                        <span>
+                          {utilisateur_actif.est_super_admin_plateforme
+                            ? textes.hero_cta_console
+                            : textes.hero_cta_mon_espace}
+                        </span>
+                        <ArrowRight className="w-4 h-4" />
+                      </Bouton>
 
-                  <Bouton
-                    variante="secondaire"
-                    taille="lg"
-                    onClick={() => definir_ecran_connexion_ouvert(true)}
-                  >
-                    <Lock className="w-4 h-4" />
-                    <span>{textes.hero_cta_connexion}</span>
-                  </Bouton>
+                      <Bouton
+                        variante="secondaire"
+                        taille="lg"
+                        onClick={ouvrir_creation_etablissement}
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>{textes.hero_cta_creer_nouveau}</span>
+                      </Bouton>
+                    </>
+                  ) : (
+                    <>
+                      <Bouton
+                        variante="principal"
+                        taille="lg"
+                        onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
+                      >
+                        <Building2 className="w-4 h-4" />
+                        <span>{textes.hero_cta_principal}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </Bouton>
+
+                      <Bouton
+                        variante="secondaire"
+                        taille="lg"
+                        onClick={() => definir_ecran_connexion_ouvert(true)}
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>{textes.hero_cta_connexion}</span>
+                      </Bouton>
+                    </>
+                  )}
 
                   {EST_MODE_DEMO && (
                     <Bouton

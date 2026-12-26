@@ -24,9 +24,7 @@ from config.pwa_branding import (
 )
 from etablissements.models import ConfigurationPlateforme
 
-URL_PUBLIC_APP = getattr(
-    settings, "PUBLIC_APP_URL", getattr(settings, "FRONTEND_URL", "http://localhost:3000")
-).rstrip("/")
+URL_PUBLIC_APP = settings.FRONTEND_URL.rstrip("/")
 URL_FRONTEND_ACCUEIL = f"{URL_PUBLIC_APP}/?source=admin"
 logger = logging.getLogger(__name__)
 admin.site.site_url = URL_FRONTEND_ACCUEIL

@@ -394,9 +394,14 @@ def _normaliser_code_langue(valeur: object) -> str | None:
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([AllowAny])
 def ouvrir_session_admin_vue(request):
-    utilisateur = request.user
+    http_request = getattr(request, "_request", request)
+    utilisateur = getattr(http_request, "user", None)
+    if not getattr(utilisateur, "is_authenticated", False):
+        utilisateur = getattr(request, "user", None)
+    if not getattr(utilisateur, "is_authenticated", False):
+        raise PermissionDenied("Une session administrateur Django est requise.")
     if not (
         utilisateur.is_active
         and utilisateur.is_staff
@@ -406,10 +411,11 @@ def ouvrir_session_admin_vue(request):
         raise PermissionDenied("L’administration Django est réservée au super-administrateur.")
 
     login(
-        request._request,
+        http_request,
         utilisateur,
         backend="django.contrib.auth.backends.ModelBackend",
     )
+    refresh, _session = _creer_session_et_jetons(http_request, utilisateur, "DJANGO_ADMIN")
 
     code_langue = (
         _normaliser_code_langue(request.data.get("langue"))
@@ -424,6 +430,7 @@ def ouvrir_session_admin_vue(request):
         utilisateur.save(update_fields=["langue_preferee"])
 
     reponse = Response(status=status.HTTP_204_NO_CONTENT)
+    _attacher_cookies_jwt(reponse, refresh)
     reponse.set_cookie(
         key="klasik_langue",
         value=code_langue,

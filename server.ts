@@ -175,10 +175,22 @@ function transfererVersProxyBackend(
 
   const clientHttp = urlCible.protocol === 'https:' ? https : http;
   const entetes = { ...req.headers, host: urlCible.host };
+  const methodesHttpAutorisees = new Set([
+    'GET',
+    'HEAD',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+    'OPTIONS',
+  ]);
+  const methodeProxy = methodesHttpAutorisees.has(req.method.toUpperCase())
+    ? req.method.toUpperCase()
+    : 'GET';
   const proxyReq = clientHttp.request(
     urlCible,
     {
-      method: req.method,
+      method: methodeProxy,
       headers: entetes,
     },
     (proxyRes) => {

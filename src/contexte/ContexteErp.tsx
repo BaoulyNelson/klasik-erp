@@ -70,6 +70,7 @@ import {
   requete_api,
   restaurer_etablissement_plateforme_api,
   supprimer_etablissement_plateforme_api,
+  synchroniser_session_admin_api,
   verifier_connexion_2fa_api,
   verifier_invitation_api,
 } from '../services/client_api_django';
@@ -2369,6 +2370,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
       await garantir_csrf_api();
 
+      if (conserver_accueil_depuis_admin) {
+        try {
+          await synchroniser_session_admin_api(langue_locale ?? 'fr');
+        } catch {
+          // Si aucune session Django n'est disponible, la restauration JWT normale suit son cours.
+        }
+      }
+
       try {
         const cfg = await requete_api<ConfigurationPlateforme>('/api/plateforme/config/', {
           sans_reessai_auth: true,
@@ -2445,12 +2454,12 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         if (session_api.besoin_etablissement) {
           definir_mode_affichage('accueil');
           definir_modale_nouvel_etablissement_ouverte(true);
-        } else if (conserver_accueil_depuis_admin) {
-          definir_mode_affichage('accueil');
         } else {
-          const mode_cible =
-            session_initiale.mode_affichage === 'espace_travail' ? 'espace_travail' : 'accueil';
-          definir_mode_affichage(mode_cible);
+          definir_mode_affichage(
+            conserver_accueil_depuis_admin ? 'espace_travail' : (
+              session_initiale.mode_affichage === 'espace_travail' ? 'espace_travail' : 'accueil'
+            )
+          );
           if (
             utilisateur.est_super_admin_plateforme &&
             (!session_initiale.route_active || session_initiale.route_active === 'tableau_de_bord') &&

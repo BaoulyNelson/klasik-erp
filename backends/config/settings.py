@@ -31,18 +31,18 @@ def _env_list(nom: str, defaut: list[str]) -> list[str]:
 DEBUG = _env_bool("DJANGO_DEBUG", True)
 SERVE_FRONTEND = _env_bool("DJANGO_SERVE_FRONTEND", False)
 TELEMETRY_TOKEN_SHA256 = os.getenv("TELEMETRY_TOKEN_SHA256", "").strip()
-_public_app_url_brut = (
-    os.getenv("PUBLIC_APP_URL", "").strip()
-    or os.getenv("FRONTEND_URL", "").strip()
+_frontend_url_brut = (
+    os.getenv("FRONTEND_URL", "").strip()
+    or os.getenv("PUBLIC_APP_URL", "").strip()
     or os.getenv("APP_URL", "").strip()
     or "http://localhost:3000"
 ).rstrip("/")
-PUBLIC_APP_URL = (
-    _public_app_url_brut
-    if _public_app_url_brut.startswith(("http://", "https://"))
+FRONTEND_URL = (
+    _frontend_url_brut
+    if _frontend_url_brut.startswith(("http://", "https://"))
     else "http://localhost:3000"
 )
-FRONTEND_URL = PUBLIC_APP_URL
+PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "").strip() or FRONTEND_URL
 
 _secret_env = os.getenv("DJANGO_SECRET_KEY", "").strip()
 if _secret_env:

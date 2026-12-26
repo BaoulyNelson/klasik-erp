@@ -563,6 +563,14 @@ export async function charger_profil_api(): Promise<ReponseSessionApi> {
   };
 }
 
+export async function synchroniser_session_admin_api(langue: string): Promise<void> {
+  await requete_api<void>('/api/auth/admin-session/', {
+    methode: 'POST',
+    corps: { langue },
+    sans_reessai_auth: true,
+  });
+}
+
 export async function deconnexion_api(): Promise<void> {
   try {
     await requete_api('/api/auth/logout/', {

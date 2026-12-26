@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -1494,6 +1495,11 @@ class PlateformeCodesPromoViewSet(viewsets.ModelViewSet):
     queryset = CodePromoSaas.objects.all()
     serializer_class = CodePromoSaasSerializer
     permission_classes = [EstSuperAdminPlateforme]
+
+    def perform_create(self, serializer):
+        serializer.save(
+            id=f"prm-{uuid.uuid4().hex[:12]}",
+        )
 
 
 class PlateformeOrganisationsViewSet(viewsets.ModelViewSet):
