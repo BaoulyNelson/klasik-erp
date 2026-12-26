@@ -1,10 +1,17 @@
 """Vues API multi-tenant établissements, facturation SaaS, gouvernance, support exceptionnel et observabilité."""
+import base64
 import csv
+import hashlib
+import hmac
 import io
+import json
 import os
 import secrets
 import shutil
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import timedelta
 
 from django.conf import settings
@@ -16,7 +23,7 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
-from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
@@ -88,6 +95,109 @@ from securite.services import enregistrer_audit
 
 class ThrottleCreationEtab(AnonRateThrottle):
     scope = "tenant_create"
+
+
+def _valider_url_retour(url_candidate: str | None, repli: str) -> str:
+    url = str(url_candidate or "").strip()
+    if not url:
+        return repli
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme in {"https", "http"} and parsed.netloc:
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1"}:
+            return repli
+        return url
+    return repli
+
+
+def _verifier_signature_stripe(payload_brut: bytes, en_tete_signature: str, secret: str) -> bool:
+    if not payload_brut or not en_tete_signature or not secret:
+        return False
+    elements: dict[str, list[str]] = {}
+    for partie in en_tete_signature.split(","):
+        if "=" not in partie:
+            continue
+        cle, val = partie.split("=", 1)
+        elements.setdefault(cle.strip(), []).append(val.strip())
+    timestamps = elements.get("t") or []
+    signatures = elements.get("v1") or []
+    if not timestamps or not signatures:
+        return False
+    try:
+        ts_int = int(timestamps[0])
+    except ValueError:
+        return False
+    if abs(int(time.time()) - ts_int) > 300:
+        return False
+    message = f"{timestamps[0]}.".encode("utf-8") + payload_brut
+    attendu = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(attendu, sig) for sig in signatures)
+
+
+def _obtenir_jeton_paypal(client_id: str, client_secret: str, base_url: str) -> str:
+    auth = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        f"{base_url}/v1/oauth2/token",
+        data=urllib.parse.urlencode({"grant_type": "client_credentials"}).encode("utf-8"),
+        headers={
+            "Authorization": f"Basic {auth}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        token = str(data.get("access_token") or "")
+        if not token:
+            raise ValueError("Jeton OAuth PayPal manquant.")
+        return token
+
+
+@transaction.atomic
+def _activer_abonnement_apres_paiement_valide(paiement: PaiementSaas, reference_externe: str = "") -> Etablissement:
+    etab = paiement.id_etablissement
+    maintenant = timezone.now()
+    if paiement.statut != "VALIDE":
+        paiement.statut = "VALIDE"
+        paiement.traite_le = maintenant
+        if reference_externe:
+            paiement.reference_paiement = reference_externe[:120]
+        paiement.save(update_fields=["statut", "traite_le", "reference_paiement"])
+
+    date_debut = timezone.localdate()
+    base_expiration = (
+        max(date_debut, etab.date_expiration_abonnement)
+        if etab.date_expiration_abonnement
+        else date_debut
+    )
+    nouvelle_expiration = base_expiration + timedelta(days=30)
+
+    etab.offre_saas = paiement.offre_saas
+    etab.statut_abonnement_saas = "PAYE"
+    etab.date_fin_essai_saas = None
+    etab.date_expiration_abonnement = nouvelle_expiration
+    etab.reference_paiement_saas = paiement.reference_paiement[:120]
+    etab.moyen_paiement_saas = paiement.moyen_paiement_saas
+    etab.devise_paiement_saas = paiement.devise
+    etab.taux_change_paiement_saas = paiement.taux_change_usd
+    etab.montant_paiement_saas = paiement.montant_devise_paiement
+    etab.date_paiement_saas = maintenant
+    etab.save()
+
+    if not FactureSaas.objects.filter(id_paiement=paiement).exists():
+        FactureSaas.objects.create(
+            id=f"fac-{int(time.time() * 1000)}-{secrets.token_hex(3)}",
+            numero_facture=f"FAC-{date_debut.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}",
+            id_etablissement=etab,
+            id_paiement=paiement,
+            offre_saas=paiement.offre_saas,
+            periode_debut=date_debut,
+            periode_fin=nouvelle_expiration,
+            montant_usd=paiement.montant_usd_net,
+            devise=paiement.devise,
+            montant_devise=paiement.montant_devise_paiement,
+            statut="PAYEE",
+        )
+    return etab
 
 
 def _ip_client(request) -> str | None:
@@ -682,6 +792,304 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             categorie="FINANCE",
         )
         return Response(EtablissementSerializer(etab).data)
+
+    @action(detail=True, methods=["post"], url_path="creer-session-paiement-en-ligne")
+    @transaction.atomic
+    def creer_session_paiement_en_ligne(self, request, *args, **kwargs):
+        """Crée une session Stripe Checkout ou une commande PayPal Checkout côté serveur (montant calculé en base)."""
+        etab: Etablissement = self.get_object()
+        if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
+            raise PermissionDenied("Permission parametres:gerer requise.")
+
+        offre = str(request.data.get("offre_saas") or etab.offre_saas).strip()
+        if offre not in {"Essentiel", "Croissance", "Institutionnel"}:
+            raise ValidationError(
+                {"offre_saas": "Sélectionnez un forfait payant valide (Essentiel, Croissance ou Institutionnel)."}
+            )
+        code_moyen = str(request.data.get("moyen_paiement_saas") or "").strip().upper()
+        if code_moyen not in {"CARTE_BANCAIRE", "PAYPAL"}:
+            raise ValidationError(
+                {"moyen_paiement_saas": "Ce point d'accès accepte uniquement CARTE_BANCAIRE (Stripe) ou PAYPAL."}
+            )
+
+        config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
+        tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
+        prix_brut = float(
+            (tarifs.get(offre) or tarifs_forfaits_saas_defaut().get(offre) or {}).get("prix_mensuel_usd", 0)
+        )
+        prix_brut, reduction, prix_net, code_promo_valide = _appliquer_code_promo_et_calculer(
+            prix_brut, request.data.get("code_promo"), offre, incrementer=False
+        )
+        if prix_net <= 0:
+            raise ValidationError({"detail": "Le montant net doit être strictement positif."})
+
+        prefixe = "STRIPE" if code_moyen == "CARTE_BANCAIRE" else "PAYPAL"
+        reference = f"{prefixe}-{int(time.time())}-{secrets.token_hex(3).upper()}"
+        paiement = PaiementSaas.objects.create(
+            id=f"ps-{int(time.time() * 1000)}-{secrets.token_hex(3)}",
+            id_etablissement=etab,
+            offre_saas=offre,
+            moyen_paiement_saas=code_moyen,
+            reference_paiement=reference,
+            devise="USD",
+            taux_change_usd=1.0,
+            montant_usd_brut=prix_brut,
+            reduction_usd=reduction,
+            montant_usd_net=prix_net,
+            montant_devise_paiement=prix_net,
+            code_promo=code_promo_valide,
+            statut="EN_ATTENTE",
+            cree_par=request.user,
+        )
+
+        etab.offre_saas = offre
+        etab.statut_abonnement_saas = "EN_ATTENTE_PAIEMENT"
+        etab.moyen_paiement_saas = code_moyen
+        etab.reference_paiement_saas = reference
+        etab.devise_paiement_saas = "USD"
+        etab.taux_change_paiement_saas = 1.0
+        etab.montant_paiement_saas = prix_net
+        etab.save(
+            update_fields=[
+                "offre_saas",
+                "statut_abonnement_saas",
+                "moyen_paiement_saas",
+                "reference_paiement_saas",
+                "devise_paiement_saas",
+                "taux_change_paiement_saas",
+                "montant_paiement_saas",
+            ]
+        )
+
+        url_app_defaut = str(os.environ.get("PUBLIC_APP_URL") or "http://localhost:3000").rstrip("/")
+        url_succes = _valider_url_retour(
+            request.data.get("success_url"),
+            f"{url_app_defaut}/parametres?paiement=succes&ref={reference}",
+        )
+        url_annulation = _valider_url_retour(
+            request.data.get("cancel_url"),
+            f"{url_app_defaut}/parametres?paiement=annule",
+        )
+
+        if code_moyen == "CARTE_BANCAIRE":
+            stripe_secret = str(
+                os.environ.get("STRIPE_SECRET_KEY") or getattr(settings, "STRIPE_SECRET_KEY", "") or ""
+            ).strip()
+            if not stripe_secret:
+                return Response(
+                    {
+                        "detail": "Passerelle Stripe non configurée sur le serveur (STRIPE_SECRET_KEY manquant).",
+                        "provider": "stripe",
+                        "configure": False,
+                        "reference": reference,
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            params = urllib.parse.urlencode(
+                {
+                    "mode": "payment",
+                    "success_url": url_succes,
+                    "cancel_url": url_annulation,
+                    "client_reference_id": paiement.id,
+                    "customer_email": getattr(request.user, "courriel", "") or etab.courriel,
+                    "line_items[0][quantity]": "1",
+                    "line_items[0][price_data][currency]": "usd",
+                    "line_items[0][price_data][unit_amount]": str(int(round(prix_net * 100))),
+                    "line_items[0][price_data][product_data][name]": f"Klasik ERP — Forfait {offre} ({etab.nom_court})",
+                    "metadata[paiement_id]": paiement.id,
+                    "metadata[etablissement_id]": etab.id,
+                    "metadata[offre_saas]": offre,
+                }
+            ).encode("utf-8")
+            req_stripe = urllib.request.Request(
+                "https://api.stripe.com/v1/checkout/sessions",
+                data=params,
+                headers={
+                    "Authorization": f"Bearer {stripe_secret}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req_stripe, timeout=20) as resp:
+                    session = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return Response(
+                    {"detail": f"Erreur Stripe lors de la création de la session ({exc.code})."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            session_id = str(session.get("id") or "")
+            checkout_url = str(session.get("url") or "")
+            if session_id:
+                paiement.reference_paiement = session_id[:120]
+                paiement.save(update_fields=["reference_paiement"])
+            return Response(
+                {
+                    "provider": "stripe",
+                    "session_id": session_id,
+                    "checkout_url": checkout_url,
+                    "reference": paiement.reference_paiement,
+                    "montant_usd_net": prix_net,
+                }
+            )
+
+        paypal_client_id = str(
+            os.environ.get("PAYPAL_CLIENT_ID") or getattr(settings, "PAYPAL_CLIENT_ID", "") or ""
+        ).strip()
+        paypal_secret = str(
+            os.environ.get("PAYPAL_CLIENT_SECRET") or getattr(settings, "PAYPAL_CLIENT_SECRET", "") or ""
+        ).strip()
+        if not (paypal_client_id and paypal_secret):
+            return Response(
+                {
+                    "detail": "Passerelle PayPal non configurée sur le serveur (PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET manquants).",
+                    "provider": "paypal",
+                    "configure": False,
+                    "reference": reference,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        paypal_mode = str(
+            os.environ.get("PAYPAL_MODE")
+            or os.environ.get("PAYPAL_ENV")
+            or getattr(settings, "PAYPAL_MODE", "sandbox")
+            or "sandbox"
+        ).strip().lower()
+        base_paypal = (
+            "https://api-m.paypal.com"
+            if paypal_mode in {"live", "prod", "production"}
+            else "https://api-m.sandbox.paypal.com"
+        )
+        try:
+            token_pp = _obtenir_jeton_paypal(paypal_client_id, paypal_secret, base_paypal)
+            corps_pp = json.dumps(
+                {
+                    "intent": "CAPTURE",
+                    "purchase_units": [
+                        {
+                            "reference_id": paiement.id,
+                            "custom_id": paiement.id,
+                            "description": f"Klasik ERP — Forfait {offre} ({etab.nom_court})",
+                            "amount": {"currency_code": "USD", "value": f"{prix_net:.2f}"},
+                        }
+                    ],
+                    "application_context": {
+                        "return_url": url_succes,
+                        "cancel_url": url_annulation,
+                        "user_action": "PAY_NOW",
+                    },
+                }
+            ).encode("utf-8")
+            req_pp = urllib.request.Request(
+                f"{base_paypal}/v2/checkout/orders",
+                data=corps_pp,
+                headers={
+                    "Authorization": f"Bearer {token_pp}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_pp, timeout=20) as resp:
+                commande = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return Response(
+                {"detail": f"Erreur PayPal lors de la création de la commande ({exc.code})."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        order_id = str(commande.get("id") or "")
+        liens = commande.get("links") or []
+        approval_url = next(
+            (str(l.get("href") or "") for l in liens if l.get("rel") == "approve"),
+            "",
+        )
+        if order_id:
+            paiement.reference_paiement = order_id[:120]
+            paiement.save(update_fields=["reference_paiement"])
+        return Response(
+            {
+                "provider": "paypal",
+                "order_id": order_id,
+                "checkout_url": approval_url,
+                "reference": paiement.reference_paiement,
+                "montant_usd_net": prix_net,
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="capturer-paypal")
+    @transaction.atomic
+    def capturer_paypal(self, request, *args, **kwargs):
+        """Valide et capture une commande PayPal approuvée côté serveur avant d'activer l'abonnement."""
+        etab: Etablissement = self.get_object()
+        if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
+            raise PermissionDenied("Permission parametres:gerer requise.")
+        order_id = str(request.data.get("order_id") or "").strip()
+        if not order_id:
+            raise ValidationError({"order_id": "Identifiant de commande PayPal requis."})
+        paiement = PaiementSaas.objects.filter(
+            id_etablissement=etab,
+            moyen_paiement_saas="PAYPAL",
+            reference_paiement=order_id,
+        ).first()
+        if not paiement:
+            return Response({"detail": "Paiement PayPal introuvable pour cet établissement."}, status=status.HTTP_404_NOT_FOUND)
+        if paiement.statut == "VALIDE":
+            return Response(EtablissementSerializer(etab).data)
+
+        paypal_client_id = str(
+            os.environ.get("PAYPAL_CLIENT_ID") or getattr(settings, "PAYPAL_CLIENT_ID", "") or ""
+        ).strip()
+        paypal_secret = str(
+            os.environ.get("PAYPAL_CLIENT_SECRET") or getattr(settings, "PAYPAL_CLIENT_SECRET", "") or ""
+        ).strip()
+        if not (paypal_client_id and paypal_secret):
+            return Response(
+                {"detail": "Passerelle PayPal non configurée sur le serveur."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        paypal_mode = str(
+            os.environ.get("PAYPAL_MODE")
+            or os.environ.get("PAYPAL_ENV")
+            or getattr(settings, "PAYPAL_MODE", "sandbox")
+            or "sandbox"
+        ).strip().lower()
+        base_paypal = (
+            "https://api-m.paypal.com"
+            if paypal_mode in {"live", "prod", "production"}
+            else "https://api-m.sandbox.paypal.com"
+        )
+        try:
+            token_pp = _obtenir_jeton_paypal(paypal_client_id, paypal_secret, base_paypal)
+            req_cap = urllib.request.Request(
+                f"{base_paypal}/v2/checkout/orders/{urllib.parse.quote(order_id)}/capture",
+                data=b"{}",
+                headers={
+                    "Authorization": f"Bearer {token_pp}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cap, timeout=20) as resp:
+                resultat = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return Response(
+                {"detail": f"Capture PayPal refusée ({exc.code})."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        if str(resultat.get("status") or "").upper() != "COMPLETED":
+            return Response(
+                {"detail": "Le paiement PayPal n'est pas encore complété."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        etab_maj = _activer_abonnement_apres_paiement_valide(paiement, order_id)
+        enregistrer_audit(
+            etablissement_id=etab_maj.id,
+            utilisateur=request.user,
+            role="parametres:gerer",
+            action="Abonnement SaaS activé automatiquement (PayPal Checkout)",
+            cible=f"{etab_maj.nom_court} · {order_id}",
+            categorie="FINANCE",
+        )
+        return Response(EtablissementSerializer(etab_maj).data)
 
     @action(detail=True, methods=["get"], url_path="sessions-support")
     def lister_sessions_support(self, request, *args, **kwargs):
@@ -1484,6 +1892,56 @@ def statut_passerelles_dons_vue(request):
     )
 
 
+@csrf_exempt
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def webhook_stripe_paiement_vue(request):
+    """Webhook Stripe signé (HMAC-SHA256) activant automatiquement l'abonnement après confirmation."""
+    webhook_secret = str(
+        os.environ.get("STRIPE_WEBHOOK_SECRET") or getattr(settings, "STRIPE_WEBHOOK_SECRET", "") or ""
+    ).strip()
+    if not webhook_secret:
+        return Response(
+            {"detail": "STRIPE_WEBHOOK_SECRET non configuré."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    signature = str(request.META.get("HTTP_STRIPE_SIGNATURE") or "")
+    corps_brut = request.body or b""
+    if not _verifier_signature_stripe(corps_brut, signature, webhook_secret):
+        return Response({"detail": "Signature Stripe invalide."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        evenement = json.loads(corps_brut.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return Response({"detail": "Charge JSON invalide."}, status=status.HTTP_400_BAD_REQUEST)
+
+    if evenement.get("type") == "checkout.session.completed":
+        session = (evenement.get("data") or {}).get("object") or {}
+        if str(session.get("payment_status") or "").lower() == "paid":
+            metadata = session.get("metadata") or {}
+            paiement_id = str(metadata.get("paiement_id") or session.get("client_reference_id") or "").strip()
+            session_id = str(session.get("id") or "").strip()
+            paiement = (
+                PaiementSaas.objects.filter(id=paiement_id).first()
+                if paiement_id
+                else None
+            ) or (
+                PaiementSaas.objects.filter(reference_paiement=session_id).first()
+                if session_id
+                else None
+            )
+            if paiement is not None:
+                etab_maj = _activer_abonnement_apres_paiement_valide(paiement, session_id)
+                enregistrer_audit(
+                    etablissement_id=etab_maj.id,
+                    utilisateur=paiement.cree_par,
+                    role="WEBHOOK_STRIPE",
+                    action="Abonnement SaaS activé automatiquement (webhook Stripe)",
+                    cible=f"{etab_maj.nom_court} · {session_id or paiement.reference_paiement}",
+                    categorie="FINANCE",
+                )
+    return Response({"received": True})
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def enregistrer_evenement_funnel_vue(request):
@@ -1577,32 +2035,50 @@ def creer_etablissement_complet_vue(request):
     ref_paiement_saisie = str(donnees_etab.get("reference_paiement_saas") or "").strip()
 
     paiement_initial_args = None
+    attente_checkout_en_ligne = False
     if offre != "Gratuit" and (code_moyen_saisi or ref_paiement_saisie):
         moyen = resoudre_moyen_paiement_saas(code_moyen_saisi)
         if not moyen:
             raise ValidationError({"etablissement": {"moyen_paiement_saas": "Moyen de paiement SaaS invalide."}})
-        if len(ref_paiement_saisie) < 4:
-            raise ValidationError(
-                {"etablissement": {"reference_paiement_saas": "Une référence de transaction valide (min. 4 caractères) est requise."}}
+        est_en_ligne = moyen.get("categorie") == "INSTANTANE"
+        if est_en_ligne and not ref_paiement_saisie:
+            tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
+            prix_usd = float(
+                (tarifs.get(offre) or tarifs_forfaits_saas_defaut().get(offre) or {}).get("prix_mensuel_usd", 0)
             )
-        if simuler_confirmation and not (settings.DEBUG or est_super):
-            raise PermissionDenied(
-                "La confirmation simulée est réservée à l'environnement de développement ou de test."
+            _, _, prix_net, _ = _appliquer_code_promo_et_calculer(prix_usd, code_promo, offre, incrementer=False)
+            calcul = calculer_montant_paiement_saas(prix_net, moyen["id"])
+            champs_paiement_saas = {
+                **calcul,
+                "date_paiement_saas": None,
+            }
+            reference_paiement = ""
+            date_fin_essai = None
+            statut_abo_initial = "EN_ATTENTE_PAIEMENT"
+            attente_checkout_en_ligne = True
+        else:
+            if len(ref_paiement_saisie) < 4:
+                raise ValidationError(
+                    {"etablissement": {"reference_paiement_saas": "Une référence de transaction valide (min. 4 caractères) est requise."}}
+                )
+            if simuler_confirmation and not (settings.DEBUG or est_super):
+                raise PermissionDenied(
+                    "La confirmation simulée est réservée à l'environnement de développement ou de test."
+                )
+            tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
+            prix_usd = float(
+                (tarifs.get(offre) or tarifs_forfaits_saas_defaut().get(offre) or {}).get("prix_mensuel_usd", 0)
             )
-        tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
-        prix_usd = float(
-            (tarifs.get(offre) or tarifs_forfaits_saas_defaut().get(offre) or {}).get("prix_mensuel_usd", 0)
-        )
-        _, _, prix_net, _ = _appliquer_code_promo_et_calculer(prix_usd, code_promo, offre, incrementer=False)
-        calcul = calculer_montant_paiement_saas(prix_net, moyen["id"])
-        champs_paiement_saas = {
-            **calcul,
-            "date_paiement_saas": timezone.now().isoformat(),
-        }
-        reference_paiement = ref_paiement_saisie[:120]
-        date_fin_essai = None
-        statut_abo_initial = "PAYE" if simuler_confirmation else "EN_ATTENTE_PAIEMENT"
-        paiement_initial_args = (offre, moyen["id"], reference_paiement, simuler_confirmation, code_promo)
+            _, _, prix_net, _ = _appliquer_code_promo_et_calculer(prix_usd, code_promo, offre, incrementer=False)
+            calcul = calculer_montant_paiement_saas(prix_net, moyen["id"])
+            champs_paiement_saas = {
+                **calcul,
+                "date_paiement_saas": timezone.now().isoformat(),
+            }
+            reference_paiement = ref_paiement_saisie[:120]
+            date_fin_essai = None
+            statut_abo_initial = "PAYE" if simuler_confirmation else "EN_ATTENTE_PAIEMENT"
+            paiement_initial_args = (offre, moyen["id"], reference_paiement, simuler_confirmation, code_promo)
 
     donnees_etab_norm = {
         **donnees_etab,
@@ -1717,7 +2193,9 @@ def creer_etablissement_complet_vue(request):
             initiales_avatar=initiales,
         )
 
-    demande_essai_gratuit = offre != "Gratuit" and not paiement_initial_args
+    demande_essai_gratuit = (
+        offre != "Gratuit" and not paiement_initial_args and not attente_checkout_en_ligne
+    )
     if demande_essai_gratuit and utilisateur_existant is not None:
         if _utilisateur_a_deja_utilise_essai(utilisateur_existant):
             return Response(

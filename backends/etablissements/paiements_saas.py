@@ -1,6 +1,24 @@
-"""Catalogue officiel des 7 moyens de paiement SaaS, taux de change et coordonnées."""
+"""Catalogue officiel des 9 moyens de paiement SaaS (2 en ligne USD + 7 locaux), taux de change et coordonnées."""
 
 MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
+    "CARTE_BANCAIRE": {
+        "id": "CARTE_BANCAIRE",
+        "nom": "Carte bancaire (Stripe)",
+        "devise": "USD",
+        "taux_usd": 1.00,
+        "type_operation": "Paiement instantané par carte",
+        "coordonnees": "Stripe Checkout — Visa / Mastercard (USD)",
+        "categorie": "INSTANTANE",
+    },
+    "PAYPAL": {
+        "id": "PAYPAL",
+        "nom": "PayPal",
+        "devise": "USD",
+        "taux_usd": 1.00,
+        "type_operation": "Compte PayPal ou carte",
+        "coordonnees": "PayPal Checkout (USD)",
+        "categorie": "INSTANTANE",
+    },
     "MONCASH": {
         "id": "MONCASH",
         "nom": "Moncash",
@@ -8,6 +26,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 133.50,
         "type_operation": "Paiement",
         "coordonnees": "Numéro 509 44521822 — Titulaire : Baouly NELSON",
+        "categorie": "LOCAL",
     },
     "NATCASH_AGENT": {
         "id": "NATCASH_AGENT",
@@ -16,6 +35,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 135.00,
         "type_operation": "Approbation de l'agent",
         "coordonnees": "Numéro 509 44521822 — Titulaire : Baouly NELSON",
+        "categorie": "LOCAL",
     },
     "SOGEBANK_GDS": {
         "id": "SOGEBANK_GDS",
@@ -24,6 +44,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 133.00,
         "type_operation": "Paiement",
         "coordonnees": "Sogebank (HTG) : 210-129-05-97 — Titulaire : Baouly NELSON, Port-au-Prince — Tél : 509 44521822",
+        "categorie": "LOCAL",
     },
     "SOGEBANK_US": {
         "id": "SOGEBANK_US",
@@ -32,6 +53,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 1.00,
         "type_operation": "Paiement",
         "coordonnees": "Sogebank (USD) : 211-1151-565 — Titulaire : Baouly NELSON, Port-au-Prince — Tél : 509 44521822",
+        "categorie": "LOCAL",
     },
     "UNIBANK_USD": {
         "id": "UNIBANK_USD",
@@ -40,6 +62,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 1.00,
         "type_operation": "Paiement",
         "coordonnees": "Unibank USD : 000-2316-2648-5345 — Titulaire : Baouly NELSON, Port-au-Prince — Tél : 509 44521822",
+        "categorie": "LOCAL",
     },
     "UNIBANK_GDS": {
         "id": "UNIBANK_GDS",
@@ -48,6 +71,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 133.00,
         "type_operation": "Paiement",
         "coordonnees": "Titulaire : Baouly NELSON, Port-au-Prince — Tél : 509 44521822",
+        "categorie": "LOCAL",
     },
     "ZELLE_USD": {
         "id": "ZELLE_USD",
@@ -56,6 +80,7 @@ MOYENS_PAIEMENT_SAAS: dict[str, dict] = {
         "taux_usd": 1.00,
         "type_operation": "Paiement",
         "coordonnees": "ZELLE USD : elconquistadorbaoulyn@gmail.com — Titulaire : Baouly",
+        "categorie": "LOCAL",
     },
 }
 

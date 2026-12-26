@@ -49,6 +49,11 @@ import {
 } from '../../utilitaires/validation_metier';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 import { EST_MODE_DEMO } from '../../configuration/mode_demo';
+import {
+  creer_session_paiement_en_ligne_api,
+  est_mode_backend_actif,
+  est_url_checkout_securisee,
+} from '../../services/client_api_django';
 
 export const VueParametres: React.FC = () => {
   const { langue, locale } = utiliserTraduction();
@@ -866,13 +871,64 @@ export const VueParametres: React.FC = () => {
                 payeur_nom={etablissement_actif.nom}
                 payeur_detail={`${etablissement_actif.code} · ${etablissement_actif.ville}`}
                 nom_plateforme={configuration_plateforme.nom_plateforme}
+                inclure_en_ligne_saas
                 id_moyen_initial={
                   (etablissement_actif.moyen_paiement_saas as IdentifiantMoyenPaiementSaas) ||
-                  'MONCASH'
+                  'CARTE_BANCAIRE'
                 }
                 reference_initiale={etablissement_actif.reference_paiement_saas || ''}
                 recu_initial={recu_existant}
                 desactive={!peut_gerer}
+                sur_continuer_instantane={async ({ moyen }) => {
+                  if (!est_mode_backend_actif()) {
+                    ajouter_toast({
+                      titre: t_ui("Backend requis"),
+                      description: t_ui(
+                        "Les sessions Stripe Checkout et PayPal nécessitent la connexion au serveur."
+                      ),
+                      variante: 'warning',
+                    });
+                    return;
+                  }
+                  if (moyen.id !== 'CARTE_BANCAIRE' && moyen.id !== 'PAYPAL') return;
+                  try {
+                    const origine = typeof window !== 'undefined' ? window.location.origin : '';
+                    const session = await creer_session_paiement_en_ligne_api(
+                      etablissement_actif.id,
+                      {
+                        offre_saas: etablissement_actif.offre_saas,
+                        moyen_paiement_saas: moyen.id,
+                        ...(origine
+                          ? {
+                              success_url: `${origine}/?paiement=succes&etab=${encodeURIComponent(etablissement_actif.id)}`,
+                              cancel_url: `${origine}/?paiement=annule&etab=${encodeURIComponent(etablissement_actif.id)}`,
+                            }
+                          : {}),
+                      }
+                    );
+                    if (est_url_checkout_securisee(session.checkout_url)) {
+                      window.location.assign(session.checkout_url);
+                      return;
+                    }
+                    ajouter_toast({
+                      titre: t_ui("Session de paiement incomplète"),
+                      description: t_ui("URL de paiement sécurisée absente."),
+                      variante: 'error',
+                    });
+                  } catch (err) {
+                    ajouter_toast({
+                      titre:
+                        moyen.id === 'CARTE_BANCAIRE'
+                          ? t_ui("Erreur Stripe Checkout")
+                          : t_ui("Erreur PayPal Checkout"),
+                      description:
+                        err instanceof Error
+                          ? err.message
+                          : t_ui("Impossible d’initier la session de paiement en ligne."),
+                      variante: 'error',
+                    });
+                  }
+                }}
                 sur_confirmer={async ({ moyen, reference, simuler_confirmation, recu }) => {
                   const maj = await confirmer_paiement_saas({
                     id_etablissement: etablissement_actif.id,

@@ -27,6 +27,7 @@ from etablissements.views import (
     sante_plateforme_vue,
     statut_passerelles_dons_vue,
     valider_code_promo_vue,
+    webhook_stripe_paiement_vue,
 )
 
 router_etablissements = DefaultRouter()
@@ -111,6 +112,7 @@ urlpatterns = [
     path("plateforme/metriques/", metriques_plateforme_vue, name="plateforme-metriques"),
     path("plateforme/sante/", sante_plateforme_vue, name="plateforme-sante"),
     path("plateforme/dons/statut/", statut_passerelles_dons_vue, name="plateforme-dons-statut"),
+    path("plateforme/webhooks/stripe/", webhook_stripe_paiement_vue, name="plateforme-webhook-stripe"),
     path("plateforme/funnel-evenement/", enregistrer_evenement_funnel_vue, name="plateforme-funnel-evt"),
     path("plateforme/funnel/", funnel_creation_statistiques_vue, name="plateforme-funnel-stats"),
     path("etablissements/creer-complet/", creer_etablissement_complet_vue, name="etablissements-creer-complet"),

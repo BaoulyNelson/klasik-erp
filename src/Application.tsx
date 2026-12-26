@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode, useEffect, useState } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useRef, useState } from 'react';
 import { Ban, Clock, CreditCard, Eye, Loader2, ShieldAlert } from 'lucide-react';
 import { PageAccueil } from './composants/accueil/PageAccueil';
 import { Bouton } from './composants/interface/Bouton';
@@ -25,6 +25,10 @@ import { resoudre_statut_abonnement_saas } from './configuration/forfaits_saas';
 import { DICTIONNAIRE_I18N, t_ui, utiliserTraduction } from './configuration/internationalisation';
 import { obtenir_libelle_role_etablissement, PERMISSIONS_PAR_ROUTE } from './configuration/roles_permissions';
 import { FournisseurErp, utiliserErp } from './contexte/ContexteErp';
+import {
+  capturer_paiement_paypal_api,
+  est_mode_backend_actif,
+} from './services/client_api_django';
 import { VueActualites } from './modules/actualites/VueActualites';
 import { VueAdmissions } from './modules/admissions/VueAdmissions';
 import { VueBadges } from './modules/badges/VueBadges';
@@ -132,6 +136,8 @@ const CoquilleEspaceTravail: React.FC = () => {
     session_support_active,
     quitter_session_support,
     deconnecter,
+    ajouter_toast,
+    rafraichir_donnees_etablissement_courant,
   } = utiliserErp();
 
   const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
@@ -162,6 +168,83 @@ const CoquilleEspaceTravail: React.FC = () => {
       definir_route_active('plateforme');
     }
   }, [administrateur_sans_etablissement, definir_route_active, route_active]);
+
+  const ref_retour_paiement_traite = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !est_mode_backend_actif()) return;
+    const params = new URLSearchParams(window.location.search);
+    const etat_paiement = params.get('paiement');
+    if (!etat_paiement) return;
+    const order_id_pp = params.get('token') || params.get('paypal_order_id') || '';
+    const etab_id_url = params.get('etab') || etablissement_actif.id;
+    const cle = `${etat_paiement}:${etab_id_url}:${order_id_pp}`;
+    if (ref_retour_paiement_traite.current === cle) return;
+    ref_retour_paiement_traite.current = cle;
+
+    const nettoyer_url = () => {
+      const url_propre = new URL(window.location.href);
+      url_propre.searchParams.delete('paiement');
+      url_propre.searchParams.delete('ref');
+      url_propre.searchParams.delete('token');
+      url_propre.searchParams.delete('PayerID');
+      url_propre.searchParams.delete('paypal_order_id');
+      url_propre.searchParams.delete('etab');
+      window.history.replaceState({}, '', url_propre.toString());
+    };
+
+    if (etat_paiement === 'annule') {
+      ajouter_toast({
+        titre: t_ui("Paiement annulé"),
+        description: t_ui("Aucun montant n’a été débité. Vous pouvez réessayer à tout moment."),
+        variante: 'info',
+      });
+      definir_route_active('parametres');
+      nettoyer_url();
+      return;
+    }
+
+    if (etat_paiement === 'succes' && order_id_pp) {
+      void capturer_paiement_paypal_api(etab_id_url, order_id_pp)
+        .then(async () => {
+          await rafraichir_donnees_etablissement_courant(etab_id_url);
+          ajouter_toast({
+            titre: t_ui("Abonnement activé via PayPal"),
+            description: t_ui("Votre paiement PayPal a été validé avec succès."),
+            variante: 'success',
+          });
+          definir_route_active('parametres');
+        })
+        .catch((err) => {
+          ajouter_toast({
+            titre: t_ui("Validation PayPal impossible"),
+            description:
+              err instanceof Error
+                ? err.message
+                : t_ui("La capture du paiement PayPal a échoué."),
+            variante: 'error',
+          });
+        })
+        .finally(nettoyer_url);
+    } else if (etat_paiement === 'succes') {
+      void rafraichir_donnees_etablissement_courant(etab_id_url)
+        .then(() => {
+          ajouter_toast({
+            titre: t_ui("Paiement reçu"),
+            description: t_ui(
+              "Votre abonnement est mis à jour automatiquement dès confirmation de la passerelle."
+            ),
+            variante: 'success',
+          });
+          definir_route_active('parametres');
+        })
+        .finally(nettoyer_url);
+    }
+  }, [
+    etablissement_actif.id,
+    ajouter_toast,
+    definir_route_active,
+    rafraichir_donnees_etablissement_courant,
+  ]);
 
   const rendre_contenu = () => {
     if (
