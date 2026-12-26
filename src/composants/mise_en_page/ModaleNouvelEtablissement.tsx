@@ -48,6 +48,7 @@ import {
   charger_catalogue_configuration_api,
   est_mode_backend_actif,
   lister_organisations_reseau_api,
+  lister_tout_api,
   suivre_evenement_funnel_api,
   valider_code_promo_api,
 } from '../../services/client_api_django';
@@ -142,6 +143,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   } | null>(null);
   const [erreur_promo, definir_erreur_promo] = useState<string | null>(null);
   const [verification_promo_en_cours, definir_verification_promo_en_cours] = useState(false);
+  const [courriels_existants_plateforme, definir_courriels_existants_plateforme] = useState<string[]>([]);
 
   const ref_champ_logo = useRef<HTMLInputElement>(null);
   const ref_utilisateur_prerempli = useRef<string | null>(null);
@@ -179,6 +181,17 @@ export const ModaleNouvelEtablissement: React.FC = () => {
           void lister_organisations_reseau_api()
             .then((orgs) => definir_organisations_dispo(orgs))
             .catch(() => undefined);
+          void lister_tout_api<{ courriel: string }>('/api/plateforme/utilisateurs/')
+            .then((comptes) =>
+              definir_courriels_existants_plateforme(
+                comptes
+                  .map((c) => (c.courriel ?? '').trim().toLowerCase())
+                  .filter(Boolean)
+              )
+            )
+            .catch(() => undefined);
+        } else {
+          definir_courriels_existants_plateforme([]);
         }
       }
     }
@@ -293,16 +306,27 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       reference_paiement_saas.trim().length >= 4);
 
   const courriel_admin_propre = courriel_admin.trim().toLowerCase();
+  const courriel_admin_valide = valider_courriel(courriel_admin);
   const rattache_utilisateur_courant =
     est_authentifie &&
-    !utilisateur_actif.est_super_admin_plateforme &&
     courriel_admin_propre === utilisateur_actif.courriel.toLowerCase();
-  const courriel_admin_valide = valider_courriel(courriel_admin);
+  const courriel_existe_deja =
+    courriel_admin_valide &&
+    (utilisateurs.some((u) => u.courriel.toLowerCase() === courriel_admin_propre) ||
+      (utilisateur_actif.est_super_admin_plateforme &&
+        courriels_existants_plateforme.includes(courriel_admin_propre)));
+  const rattache_compte_existant_super =
+    est_authentifie &&
+    utilisateur_actif.est_super_admin_plateforme &&
+    !rattache_utilisateur_courant &&
+    courriel_existe_deja;
+  const rattache_compte_existant =
+    rattache_utilisateur_courant || rattache_compte_existant_super;
   const courriel_en_conflit =
     courriel_admin_valide &&
-    !rattache_utilisateur_courant &&
-    utilisateurs.some((u) => u.courriel.toLowerCase() === courriel_admin_propre);
-  const mot_de_passe_requis = !rattache_utilisateur_courant;
+    !rattache_compte_existant &&
+    courriel_existe_deja;
+  const mot_de_passe_requis = !rattache_compte_existant;
   const mot_de_passe_valide =
     !mot_de_passe_requis || mot_de_passe_admin.trim().length >= 8;
   const telephone_responsable_decomp = telephone_responsable.trim()
@@ -646,6 +670,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
         },
         {
           simuler_confirmation: paiement_saisi && simuler_paiement_dev,
+          rattacher_compte_existant: rattache_compte_existant,
         }
       );
       if (!ok) return;
@@ -1572,11 +1597,11 @@ export const ModaleNouvelEtablissement: React.FC = () => {
             </div>
             <div>
               <label className="block font-semibold mb-1">
-                {t_ui("Mot de passe du compte")} {mot_de_passe_requis ? '*' : t_ui("(optionnel — compte connecté)")}
+                {t_ui("Mot de passe du compte")} {mot_de_passe_requis ? '*' : t_ui("(optionnel — compte existant)")}
               </label>
-              {rattache_utilisateur_courant ? (
+              {rattache_compte_existant ? (
                 <div className="px-3 py-2 rounded-lg border border-emerald-200 bg-emerald-50/60 dark:border-emerald-900/60 dark:bg-emerald-950/30 text-[11px] text-emerald-800 dark:text-emerald-300">
-                  {t_ui("Rattaché à votre session active (")}{utilisateur_actif.courriel}{t_ui("). Vos identifiants actuels restent inchangés.")}
+                  {t_ui("Compte existant détecté : cet utilisateur sera directement rattaché comme administrateur de l’établissement.")}
                 </div>
               ) : (
                 <>

@@ -475,6 +475,29 @@ export const VueAdministrationPlateforme: React.FC = () => {
     }
   }, [inclure_supprimes]);
 
+  useEffect(() => {
+    definir_etablissements_avec_corbeille((prev) => {
+      if (!prev) return prev;
+      const par_id = new Map(etablissements.map((e) => [e.id, e]));
+      return prev.map((e) => {
+        const recent = par_id.get(e.id);
+        return recent ? { ...e, ...recent } : e;
+      });
+    });
+  }, [etablissements]);
+
+  const synchroniser_etablissement_local = useCallback((mis_a_jour: ConfigurationEtablissement) => {
+    definir_etab_gestion((prev) =>
+      prev?.id === mis_a_jour.id ? { ...prev, ...mis_a_jour } : prev
+    );
+    definir_etab_supervision((prev) =>
+      prev?.id === mis_a_jour.id ? { ...prev, ...mis_a_jour } : prev
+    );
+    definir_etablissements_avec_corbeille((prev) =>
+      prev ? prev.map((e) => (e.id === mis_a_jour.id ? { ...e, ...mis_a_jour } : e)) : prev
+    );
+  }, []);
+
   const catalogue_forfaits = useMemo(
     () =>
       obtenir_catalogue_forfaits_localise(
@@ -1926,7 +1949,23 @@ export const VueAdministrationPlateforme: React.FC = () => {
                                   variante="fantome"
                                   taille="sm"
                                   title={t_ui("Restaurer l'établissement")}
-                                  onClick={() => void restaurer_etablissement(etab.id, 'Restauration rapide console')}
+                                  onClick={async () => {
+                                    const ok = await restaurer_etablissement(
+                                      etab.id,
+                                      'Restauration rapide console'
+                                    );
+                                    if (ok) {
+                                      synchroniser_etablissement_local({
+                                        ...etab,
+                                        est_supprime: false,
+                                        statut: 'ACTIF',
+                                        supprime_le: null,
+                                        motif_statut: undefined,
+                                        purge_prevue_le: null,
+                                      });
+                                      void actualiser_donnees(true);
+                                    }
+                                  }}
                                 >
                                   <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
                                 </Bouton>
@@ -3408,7 +3447,16 @@ export const VueAdministrationPlateforme: React.FC = () => {
                 motif_suppression_cible.trim(),
                 confirmation_nom_suppression.trim()
               );
-              if (ok) definir_cible_suppression(null);
+              if (ok) {
+                synchroniser_etablissement_local({
+                  ...cible_suppression,
+                  est_supprime: true,
+                  statut: 'SUSPENDU',
+                  motif_statut: motif_suppression_cible.trim(),
+                });
+                definir_cible_suppression(null);
+                void actualiser_donnees(true);
+              }
             }}
             className="space-y-4 text-xs"
           >
@@ -3510,7 +3558,14 @@ export const VueAdministrationPlateforme: React.FC = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const statut_suivant: ConfigurationEtablissement['statut'] =
+                cible_suspension.statut === 'SUSPENDU' ? 'ACTIF' : 'SUSPENDU';
               basculer_statut_etablissement(cible_suspension.id, motif_suspension_cible.trim());
+              synchroniser_etablissement_local({
+                ...cible_suspension,
+                statut: statut_suivant,
+                motif_statut: motif_suspension_cible.trim(),
+              });
               definir_cible_suspension(null);
             }}
             className="space-y-4 text-xs"
@@ -3583,7 +3638,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
         organisations={organisations}
         paiements_saas={paiements_saas}
         factures_saas={factures_saas}
-        sur_etablissement_mis_a_jour={() => {
+        sur_etablissement_mis_a_jour={(maj) => {
+          synchroniser_etablissement_local(maj);
           void actualiser_donnees(true);
         }}
         sur_donnees_facturation_mises_a_jour={charger_donnees_gouvernance}

@@ -874,7 +874,7 @@ interface ValeurContexteErp {
     nouvelles_unites: UniteAcademique[],
     nouveaux_elements: ElementPedagogique[],
     compte_fondateur?: SaisieFondateurEtablissement,
-    options?: { simuler_confirmation?: boolean }
+    options?: { simuler_confirmation?: boolean; rattacher_compte_existant?: boolean }
   ) => Promise<boolean>;
   supprimer_etablissement: (
     id_etablissement: string,
@@ -2886,7 +2886,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       nouvelles_unites: UniteAcademique[],
       nouveaux_elements: ElementPedagogique[],
       compte_fondateur?: SaisieFondateurEtablissement,
-      options?: { simuler_confirmation?: boolean }
+      options?: { simuler_confirmation?: boolean; rattacher_compte_existant?: boolean }
     ): Promise<boolean> => {
       if (!etablissement.nom.trim() || etablissement.nom.trim().length < 2) {
         ajouter_toast({
@@ -3021,19 +3021,27 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const est_fondateur_personnalise =
         est_fondateur_google ||
-        (est_authentifie &&
-          mode_affichage === 'espace_travail' &&
-          !ecran_connexion_ouvert &&
-          !utilisateur_actif.est_super_admin_plateforme &&
-          courriel_normalise === utilisateur_actif.courriel.toLowerCase()) ||
-        (EST_MODE_BACKEND &&
+        (est_authentifie && courriel_normalise === utilisateur_actif.courriel.toLowerCase());
+
+      const utilisateur_existant_super =
+        est_authentifie &&
+        utilisateur_actif.est_super_admin_plateforme &&
+        !est_fondateur_personnalise
+          ? etat.utilisateurs.find((u) => u.courriel.toLowerCase() === courriel_normalise) ?? null
+          : null;
+
+      const rattache_compte_existant =
+        est_fondateur_personnalise ||
+        Boolean(utilisateur_existant_super) ||
+        Boolean(
           est_authentifie &&
-          !utilisateur_actif.est_super_admin_plateforme &&
-          courriel_normalise === utilisateur_actif.courriel.toLowerCase());
+            utilisateur_actif.est_super_admin_plateforme &&
+            options?.rattacher_compte_existant
+        );
 
       if (EST_MODE_BACKEND) {
         const mot_de_passe_saisi = (compte_fondateur?.mot_de_passe ?? '').trim();
-        if (!est_fondateur_personnalise && mot_de_passe_saisi.length < 8) {
+        if (!rattache_compte_existant && mot_de_passe_saisi.length < 8) {
           ajouter_toast({
             titre: t_ui("Mot de passe trop court"),
             description: t_ui("Le mot de passe du compte administrateur doit contenir au moins 8 caractères."),
@@ -3091,7 +3099,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 precedent.surcharges_permissions
               ),
               utilisateurs: utilisateur_actif.est_super_admin_plateforme
-                ? precedent.utilisateurs
+                ? precedent.utilisateurs.some((u) => u.id === user_serveur.id)
+                  ? precedent.utilisateurs.map((u) =>
+                      u.id === user_serveur.id ? { ...u, ...user_serveur } : u
+                    )
+                  : [...precedent.utilisateurs, user_serveur]
                 : [user_serveur],
             };
           });
@@ -3144,6 +3156,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (
         !est_fondateur_personnalise &&
+        !utilisateur_existant_super &&
         etat.utilisateurs.some((u) => u.courriel.toLowerCase() === courriel_normalise)
       ) {
         ajouter_toast({
@@ -3155,7 +3168,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const mot_de_passe_saisi = (compte_fondateur?.mot_de_passe ?? '').trim();
-      if (!est_fondateur_personnalise && mot_de_passe_saisi.length < 8) {
+      if (!est_fondateur_personnalise && !utilisateur_existant_super && mot_de_passe_saisi.length < 8) {
         ajouter_toast({
           titre: t_ui("Mot de passe trop court"),
           description: t_ui("Le mot de passe du compte administrateur doit contenir au moins 8 caractères."),
@@ -3167,13 +3180,19 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const id_nouveau_fondateur = `usr-founder-${Date.now()}`;
       const id_proprietaire_etab = est_fondateur_personnalise
         ? utilisateur_actif.id
-        : id_nouveau_fondateur;
+        : utilisateur_existant_super
+          ? utilisateur_existant_super.id
+          : id_nouveau_fondateur;
       const nom_proprietaire_etab = est_fondateur_personnalise
         ? nom_direction || utilisateur_actif.nom_complet
-        : nom_direction;
+        : utilisateur_existant_super
+          ? utilisateur_existant_super.nom_complet
+          : nom_direction;
       const courriel_proprietaire_etab = est_fondateur_personnalise
         ? utilisateur_actif.courriel
-        : courriel_saisi;
+        : utilisateur_existant_super
+          ? utilisateur_existant_super.courriel
+          : courriel_saisi;
 
       const etablissement_cree: ConfigurationEtablissement = {
         ...etablissement_normalise,
@@ -3200,7 +3219,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       };
 
       const doit_basculer_vers_fondateur =
-        !utilisateur_actif.est_super_admin_plateforme && !est_fondateur_personnalise;
+        !utilisateur_actif.est_super_admin_plateforme &&
+        !est_fondateur_personnalise &&
+        !utilisateur_existant_super;
 
       const evenements_initiaux_etab: EvenementCalendrierAcademique[] = [
         {
@@ -3236,12 +3257,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         unites: [...precedent.unites, ...unites_normalisees],
         elements: [...precedent.elements, ...nouveaux_elements],
         evenements_calendrier: [...precedent.evenements_calendrier, ...evenements_initiaux_etab],
-        utilisateurs: est_fondateur_personnalise
+        utilisateurs: est_fondateur_personnalise || utilisateur_existant_super
           ? precedent.utilisateurs.map((u) => {
-              if (u.id === utilisateur_actif.id) {
+              if (u.id === id_proprietaire_etab) {
                 return {
                   ...u,
-                  nom_complet: nom_direction || u.nom_complet,
+                  nom_complet: est_fondateur_personnalise
+                    ? nom_direction || u.nom_complet
+                    : u.nom_complet,
                   affiliations: [
                     ...u.affiliations,
                     {
@@ -4266,11 +4289,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       )
     );
     if (EST_MODE_BACKEND && etablissement_actif.id && etablissement_actif.id !== '__aucun__') {
-      void executer_mutation_api(() =>
-        requete_api(
-          `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notifications/marquer-toutes-lues/`,
-          { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
-        )
+      void executer_mutation_api(
+        () =>
+          requete_api(
+            `/api/etablissements/${encodeURIComponent(etablissement_actif.id)}/notifications/marquer-toutes-lues/`,
+            { methode: 'POST', corps: {}, id_etablissement: etablissement_actif.id }
+          ),
+        { id_etablissement_repli: etablissement_actif.id }
       );
     }
   }, [etablissement_actif.id, executer_mutation_api]);

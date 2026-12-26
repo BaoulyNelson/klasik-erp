@@ -656,6 +656,8 @@ export const TRADUCTIONS_HT: Record<string, string> = {
   "Ce courriel administrateur est déjà rattaché à un compte existant.": "Imèl administratè sa a deja mare ak yon kont ki egziste.",
   "Ce courriel administrateur existe déjà sur la plateforme.": "Imèl administratè sa a deja egziste sou platfòm nan.",
   "Ce courriel appartient déjà à un autre utilisateur.": "Imèl sa a deja pou yon lòt itilizatè.",
+  "(optionnel — compte existant)": "(opsyonèl — kont ki egziste deja)",
+  "Compte existant détecté : cet utilisateur sera directement rattaché comme administrateur de l’établissement.": "Nou detekte yon kont ki egziste deja : itilizatè sa a ap mare dirèkteman kòm administratè enstitisyon an.",
   "Ce créneau sera définitivement retiré du planning hebdomadaire et des portails enseignants/apprenants.": "Tranch lè sa a ap retire pou tout tan nan orè semèn nan ak pòtay pwofesè/elèv yo.",
   "Ce devoir est clôturé par l’enseignant.": "Pwofesè a fèmen devwa sa a.",
   "Ce fichier n’est pas présent dans le stockage local du navigateur.": "Fichye sa a pa nan memwa lokal navigatè a.",

@@ -656,6 +656,8 @@ export const TRADUCTIONS_EN: Record<string, string> = {
   "Ce courriel administrateur est déjà rattaché à un compte existant.": "This administrator email is already linked to an existing account.",
   "Ce courriel administrateur existe déjà sur la plateforme.": "This administrator email already exists on the platform.",
   "Ce courriel appartient déjà à un autre utilisateur.": "This email already belongs to another user.",
+  "(optionnel — compte existant)": "(optional — existing account)",
+  "Compte existant détecté : cet utilisateur sera directement rattaché comme administrateur de l’établissement.": "Existing account detected: this user will be directly linked as the institution administrator.",
   "Ce créneau sera définitivement retiré du planning hebdomadaire et des portails enseignants/apprenants.": "This slot will be permanently removed from the weekly schedule and teacher/learner portals.",
   "Ce devoir est clôturé par l’enseignant.": "This assignment has been closed by the teacher.",
   "Ce fichier n’est pas présent dans le stockage local du navigateur.": "This file is not present in local browser storage.",

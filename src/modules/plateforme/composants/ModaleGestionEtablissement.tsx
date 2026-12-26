@@ -719,7 +719,10 @@ export const ModaleGestionEtablissement: React.FC<ProprietesModaleGestionEtablis
                         etablissement.id,
                         motif_restauration.trim()
                       );
-                      if (ok) sur_fermeture();
+                      if (ok) {
+                        void sur_donnees_facturation_mises_a_jour();
+                        sur_fermeture();
+                      }
                     }}
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -770,7 +773,10 @@ export const ModaleGestionEtablissement: React.FC<ProprietesModaleGestionEtablis
                         motif_suppression.trim(),
                         confirmation_nom.trim()
                       );
-                      if (ok) sur_fermeture();
+                      if (ok) {
+                        void sur_donnees_facturation_mises_a_jour();
+                        sur_fermeture();
+                      }
                     }}
                   >
                     <Trash2 className="w-3.5 h-3.5" />

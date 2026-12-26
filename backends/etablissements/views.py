@@ -1523,14 +1523,18 @@ def creer_etablissement_complet_vue(request):
 
     rattache_courant = bool(
         utilisateur_connecte
-        and (
-            (not est_super and courriel_lower == utilisateur_connecte.courriel.lower())
-            or (est_super and rattacher_compte_courant and courriel_lower == utilisateur_connecte.courriel.lower())
-        )
+        and courriel_lower == utilisateur_connecte.courriel.lower()
     )
+    utilisateur_existant = (
+        utilisateur_connecte
+        if rattache_courant and utilisateur_connecte is not None
+        else Utilisateur.objects.filter(courriel__iexact=courriel_lower).first()
+    )
+    rattache_compte_existant = False
 
     if rattache_courant and utilisateur_connecte is not None:
         proprietaire = utilisateur_connecte
+        rattache_compte_existant = True
         champs_maj_proprio: list[str] = []
         nom_fondateur_maj = str(
             donnees_fondateur.get("nom_complet") or donnees_etab.get("nom_direction") or ""
@@ -1563,10 +1567,18 @@ def creer_etablissement_complet_vue(request):
 
         if champs_maj_proprio:
             proprietaire.save(update_fields=list(dict.fromkeys(champs_maj_proprio)))
+    elif est_super and utilisateur_existant is not None:
+        proprietaire = utilisateur_existant
+        rattache_compte_existant = True
     else:
-        if Utilisateur.objects.filter(courriel__iexact=courriel_lower).exists():
+        if utilisateur_existant is not None:
             return Response(
-                {"detail": "Ce courriel administrateur est déjà rattaché à un compte existant."},
+                {
+                    "detail": (
+                        "Ce courriel administrateur est déjà rattaché à un compte existant. "
+                        "Connectez-vous d'abord avec ce compte pour créer et rattacher un établissement."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         mot_de_passe = str(donnees_fondateur.get("mot_de_passe") or "").strip()
@@ -1613,11 +1625,13 @@ def creer_etablissement_complet_vue(request):
             code_promo=c_p,
         )
 
-    AffiliationEtablissement.objects.create(
+    AffiliationEtablissement.objects.get_or_create(
         utilisateur=proprietaire,
         etablissement=etablissement,
-        id_role="DIRECTEUR",
-        fonction_locale=etablissement.titre_direction,
+        defaults={
+            "id_role": "DIRECTEUR",
+            "fonction_locale": etablissement.titre_direction,
+        },
     )
 
     unites_creees: dict[str, UniteAcademique] = {}
@@ -1686,7 +1700,7 @@ def creer_etablissement_complet_vue(request):
         "utilisateur": UtilisateurSerializer(proprietaire).data,
         "etablissements": EtablissementSerializer(etabs_affilies, many=True).data,
     }
-    if not utilisateur_connecte:
+    if not utilisateur_connecte and not rattache_compte_existant:
         refresh = RefreshToken.for_user(proprietaire)
         payload["access"] = str(refresh.access_token)
         reponse = Response(payload, status=status.HTTP_201_CREATED)
