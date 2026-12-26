@@ -59,7 +59,9 @@ def logo_marque_plateforme(request):
         .first()
     )
 
-    frontend_url = getattr(settings, "FRONTEND_URL", "http://127.0.0.1:3000").rstrip("/")
+    frontend_url = getattr(
+        settings, "PUBLIC_APP_URL", getattr(settings, "FRONTEND_URL", "http://localhost:3000")
+    ).rstrip("/")
     url_retour = f"{frontend_url}/?source=admin&lang={langue_active}"
 
     return {

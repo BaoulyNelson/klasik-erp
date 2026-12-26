@@ -204,6 +204,21 @@ def _creer_session_et_jetons(
     return refresh, session
 
 
+def _synchroniser_session_admin_si_staff(request, utilisateur: Utilisateur) -> None:
+    if not (
+        utilisateur.is_active
+        and getattr(utilisateur, "est_actif", True)
+        and (utilisateur.is_staff or utilisateur.is_superuser)
+    ):
+        return
+    http_request = getattr(request, "_request", request)
+    login(
+        http_request,
+        utilisateur,
+        backend="django.contrib.auth.backends.ModelBackend",
+    )
+
+
 def _charge_utilisateur_etablissements(utilisateur: Utilisateur) -> dict:
     etabs_affilies = Etablissement.objects.filter(
         affiliations_utilisateurs__utilisateur=utilisateur,
@@ -337,6 +352,7 @@ def connexion_token_vue(request):
         )
 
     refresh, _ = _creer_session_et_jetons(request, utilisateur, methode="MOT_DE_PASSE")
+    _synchroniser_session_admin_si_staff(request, utilisateur)
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
@@ -838,6 +854,7 @@ def connexion_google_vue(request):
         agent_utilisateur=_ua_requete(request),
     )
     refresh, _ = _creer_session_et_jetons(request, utilisateur, methode="GOOGLE")
+    _synchroniser_session_admin_si_staff(request, utilisateur)
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
@@ -1519,6 +1536,7 @@ def verifier_connexion_2fa_vue(request):
         agent_utilisateur=_ua_requete(request),
     )
     refresh, _ = _creer_session_et_jetons(request, utilisateur, methode=methode or "MOT_DE_PASSE")
+    _synchroniser_session_admin_si_staff(request, utilisateur)
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
