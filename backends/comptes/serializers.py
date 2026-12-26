@@ -24,6 +24,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
     affiliations = AffiliationSerializer(many=True, read_only=True)
     totp_configure = serializers.SerializerMethodField()
     codes_secours_restants = serializers.SerializerMethodField()
+    essai_gratuit_utilise = serializers.SerializerMethodField()
 
     class Meta:
         model = Utilisateur
@@ -50,6 +51,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "double_facteur_configure_le",
             "totp_configure",
             "codes_secours_restants",
+            "essai_gratuit_utilise",
             "doit_changer_mot_de_passe",
             "mot_de_passe_mis_a_jour_le",
             "derniere_activite_le",
@@ -62,6 +64,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "est_super_admin_plateforme",
             "role_plateforme",
             "double_facteur_configure_le",
+            "essai_gratuit_utilise",
             "derniere_activite_le",
             "affiliations",
         ]
@@ -90,6 +93,16 @@ class UtilisateurSerializer(serializers.ModelSerializer):
 
     def get_codes_secours_restants(self, obj: Utilisateur) -> int:
         return len(obj.codes_secours_2fa_hashes or [])
+
+    def get_essai_gratuit_utilise(self, obj: Utilisateur) -> bool:
+        if getattr(obj, "essai_gratuit_utilise", False):
+            return True
+        from django.db.models import Q
+        from etablissements.models import Etablissement
+
+        return Etablissement.objects.filter(proprietaire=obj).filter(
+            Q(statut_abonnement_saas="ESSAI_14J") | Q(date_fin_essai_saas__isnull=False)
+        ).exists()
 
 
 class UtilisateurPlateformeSerializer(serializers.ModelSerializer):

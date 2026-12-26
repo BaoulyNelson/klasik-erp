@@ -1,6 +1,12 @@
 import { LangueSupportee, obtenir_langue_globale, obtenir_locale_langue, traduire_ui } from './internationalisation';
 
-export type IdentifiantMoyenPaiementSaas =
+export type IdentifiantMoyenPaiementInstantane =
+  | 'CARTE_BANCAIRE'
+  | 'PAYPAL'
+  | 'APPLE_PAY'
+  | 'GOOGLE_PAY';
+
+export type IdentifiantMoyenPaiementLocal =
   | 'MONCASH'
   | 'NATCASH_AGENT'
   | 'SOGEBANK_GDS'
@@ -8,6 +14,12 @@ export type IdentifiantMoyenPaiementSaas =
   | 'UNIBANK_USD'
   | 'UNIBANK_GDS'
   | 'ZELLE_USD';
+
+export type IdentifiantMoyenPaiementSaas =
+  | IdentifiantMoyenPaiementInstantane
+  | IdentifiantMoyenPaiementLocal;
+
+export type CategorieMoyenPaiement = 'INSTANTANE' | 'LOCAL';
 
 export type DeviseMoyenPaiement = 'HTG' | 'USD';
 
@@ -26,13 +38,16 @@ export interface CoordonneePaiementOfficielle {
 export interface DefinitionMoyenPaiementSaas {
   id: IdentifiantMoyenPaiementSaas;
   nom: string;
+  sous_titre?: string;
+  categorie: CategorieMoyenPaiement;
   devise: DeviseMoyenPaiement;
   taux_usd: number;
-  type_operation: 'Paiement' | "Approbation de l'agent";
+  type_operation: 'Paiement' | "Approbation de l'agent" | 'Paiement instantané';
   fichier_logo: string;
+  fichiers_repli?: string[];
   monogramme: string;
   couleur_badge: string;
-  id_coordonnee_principale: CoordonneePaiementOfficielle['id'];
+  id_coordonnee_principale?: CoordonneePaiementOfficielle['id'];
   coordonnees_resume: string;
   instructions: string;
 }
@@ -92,10 +107,75 @@ export const COORDONNEES_PAIEMENT_OFFICIELLES: CoordonneePaiementOfficielle[] = 
   },
 ];
 
+export const CATALOGUE_MOYENS_INSTANTANES_DON: DefinitionMoyenPaiementSaas[] = [
+  {
+    id: 'CARTE_BANCAIRE',
+    nom: 'Carte bancaire',
+    sous_titre: 'Visa & Mastercard',
+    categorie: 'INSTANTANE',
+    devise: 'USD',
+    taux_usd: 1.0,
+    type_operation: 'Paiement instantané',
+    fichier_logo: 'visa-mastercard.svg',
+    monogramme: 'CB',
+    couleur_badge: '#0F172A',
+    coordonnees_resume: 'Paiement sécurisé par carte (Visa & Mastercard)',
+    instructions:
+      'Vous serez redirigé vers la page de paiement sécurisée pour finaliser votre don par carte Visa ou Mastercard en USD.',
+  },
+  {
+    id: 'PAYPAL',
+    nom: 'PayPal',
+    sous_titre: 'Compte PayPal ou carte',
+    categorie: 'INSTANTANE',
+    devise: 'USD',
+    taux_usd: 1.0,
+    type_operation: 'Paiement instantané',
+    fichier_logo: 'paypal.svg',
+    fichiers_repli: ['paypal.png'],
+    monogramme: 'PP',
+    couleur_badge: '#003087',
+    coordonnees_resume: 'Passerelle officielle PayPal (USD)',
+    instructions:
+      'Vous serez redirigé vers PayPal pour approuver votre contribution en USD en quelques secondes.',
+  },
+  {
+    id: 'APPLE_PAY',
+    nom: 'Apple Pay',
+    sous_titre: 'Paiement express iOS / Safari',
+    categorie: 'INSTANTANE',
+    devise: 'USD',
+    taux_usd: 1.0,
+    type_operation: 'Paiement instantané',
+    fichier_logo: 'apple-pay.svg',
+    monogramme: 'AP',
+    couleur_badge: '#111827',
+    coordonnees_resume: 'Passerelle express Apple Pay (USD)',
+    instructions:
+      'Finalisez votre don rapidement via Apple Pay (requiert un appareil et navigateur compatible).',
+  },
+  {
+    id: 'GOOGLE_PAY',
+    nom: 'Google Pay',
+    sous_titre: 'Paiement express Google',
+    categorie: 'INSTANTANE',
+    devise: 'USD',
+    taux_usd: 1.0,
+    type_operation: 'Paiement instantané',
+    fichier_logo: 'google-pay.svg',
+    monogramme: 'GP',
+    couleur_badge: '#1F2937',
+    coordonnees_resume: 'Passerelle express Google Pay (USD)',
+    instructions:
+      'Finalisez votre don en USD avec votre portefeuille Google Pay en toute sécurité.',
+  },
+];
+
 export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'MONCASH',
     nom: 'Moncash',
+    categorie: 'LOCAL',
     devise: 'HTG',
     taux_usd: 133.5,
     type_operation: 'Paiement',
@@ -110,6 +190,7 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'NATCASH_AGENT',
     nom: 'Agent Natcash',
+    categorie: 'LOCAL',
     devise: 'HTG',
     taux_usd: 135.0,
     type_operation: "Approbation de l'agent",
@@ -124,10 +205,12 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'SOGEBANK_GDS',
     nom: 'Sogebank GDS',
+    categorie: 'LOCAL',
     devise: 'HTG',
     taux_usd: 133.0,
     type_operation: 'Paiement',
-    fichier_logo: 'sogebank-gds.png',
+    fichier_logo: 'sogebank.png',
+    fichiers_repli: ['sogebank-gds.png'],
     monogramme: 'SG',
     couleur_badge: '#0284C7',
     id_coordonnee_principale: 'SOGEBANK_HTG',
@@ -139,10 +222,12 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'SOGEBANK_US',
     nom: 'Sogebank US',
+    categorie: 'LOCAL',
     devise: 'USD',
     taux_usd: 1.0,
     type_operation: 'Paiement',
-    fichier_logo: 'sogebank-usd.png',
+    fichier_logo: 'sogebank.png',
+    fichiers_repli: ['sogebank-usd.png'],
     monogramme: 'SU',
     couleur_badge: '#0F766E',
     id_coordonnee_principale: 'SOGEBANK_USD',
@@ -154,10 +239,12 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'UNIBANK_USD',
     nom: 'Unibank USD',
+    categorie: 'LOCAL',
     devise: 'USD',
     taux_usd: 1.0,
     type_operation: 'Paiement',
-    fichier_logo: 'unibank-usd.png',
+    fichier_logo: 'unibank.png',
+    fichiers_repli: ['unibank-usd.png'],
     monogramme: 'UU',
     couleur_badge: '#1D4ED8',
     id_coordonnee_principale: 'UNIBANK_USD',
@@ -169,10 +256,12 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'UNIBANK_GDS',
     nom: 'Unibank GDS',
+    categorie: 'LOCAL',
     devise: 'HTG',
     taux_usd: 133.0,
     type_operation: 'Paiement',
-    fichier_logo: 'unibank-gds.png',
+    fichier_logo: 'unibank.png',
+    fichiers_repli: ['unibank-gds.png'],
     monogramme: 'UG',
     couleur_badge: '#4338CA',
     id_coordonnee_principale: 'UNIBANK_USD',
@@ -184,10 +273,12 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   {
     id: 'ZELLE_USD',
     nom: 'ZELLE USD',
+    categorie: 'LOCAL',
     devise: 'USD',
     taux_usd: 1.0,
     type_operation: 'Paiement',
-    fichier_logo: 'zelle-usd.png',
+    fichier_logo: 'zelle.svg',
+    fichiers_repli: ['zelle.png', 'zelle-usd.png'],
     monogramme: 'ZL',
     couleur_badge: '#6D28D9',
     id_coordonnee_principale: 'ZELLE_USD',
@@ -197,8 +288,13 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
   },
 ];
 
-export const FICHIERS_LOGOS_PAIEMENT_STATIQUES: readonly string[] = CATALOGUE_MOYENS_PAIEMENT_SAAS.map(
-  (m) => `static/images/${m.fichier_logo}`
+export const CATALOGUE_TOUS_MOYENS_DON: DefinitionMoyenPaiementSaas[] = [
+  ...CATALOGUE_MOYENS_INSTANTANES_DON,
+  ...CATALOGUE_MOYENS_PAIEMENT_SAAS,
+];
+
+export const FICHIERS_LOGOS_PAIEMENT_STATIQUES: readonly string[] = CATALOGUE_TOUS_MOYENS_DON.map(
+  (m) => `images/payments/${m.fichier_logo}`
 );
 
 export function obtenir_moyen_paiement_saas(
@@ -206,7 +302,7 @@ export function obtenir_moyen_paiement_saas(
 ): DefinitionMoyenPaiementSaas {
   const propre = (id_ou_nom ?? '').trim().toUpperCase();
   return (
-    CATALOGUE_MOYENS_PAIEMENT_SAAS.find(
+    CATALOGUE_TOUS_MOYENS_DON.find(
       (m) => m.id === propre || m.nom.toUpperCase() === propre
     ) ?? CATALOGUE_MOYENS_PAIEMENT_SAAS[0]
   );
@@ -288,8 +384,9 @@ function echapper_html(texte: string): string {
 export function construire_html_recu_paiement(donnees: DonneesRecuPaiementSaas): string {
   const origine =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-  const url_logo_static = `${origine}/static/images/${donnees.moyen.fichier_logo}`;
-  const url_logo_public = `${origine}/images/${donnees.moyen.fichier_logo}`;
+  const url_logo_static = `${origine}/images/payments/${donnees.moyen.fichier_logo}`;
+  const fichier_repli = donnees.moyen.fichiers_repli?.[0] ?? donnees.moyen.fichier_logo;
+  const url_logo_public = `${origine}/${fichier_repli}`;
   const date_lisible = new Date(donnees.date_iso).toLocaleString('fr-FR', {
     dateStyle: 'long',
     timeStyle: 'short',

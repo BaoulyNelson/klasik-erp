@@ -125,6 +125,7 @@ import {
   formater_montant,
 } from '../../services/service_donnees';
 import { traiter_logo_plateforme_carre } from '../../utilitaires/image_logo';
+import { PanneauDonsPlateforme } from './composants/PanneauDonsPlateforme';
 
 type FiltreSecuriteUtilisateur =
   | 'TOUS'
@@ -2426,51 +2427,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
           sur_rafraichir_tout={charger_donnees_gouvernance}
         />
       ) : section_plateforme_active === 'dons' ? (
-        <div className="space-y-4">
-          <Carte className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                  <Heart className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
-                    {t_ui("Soutenir la plateforme {p0}", { p0: configuration_plateforme.nom_plateforme })}
-                  </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
-                    {t_ui("Les contributions volontaires permettent d’héberger l’infrastructure multi-pays, d’améliorer les modules pédagogiques et d’accompagner les écoles à faibles ressources.")}
-                  </p>
-                </div>
-              </div>
-              <Bouton
-                variante="principal"
-                taille="sm"
-                onClick={() => definir_modale_don_ouverte(true)}
-              >
-                <Heart className="w-4 h-4" />
-                <span>{t_ui("Ouvrir le module de don")}</span>
-              </Bouton>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                <div className="font-semibold text-slate-800 dark:text-slate-100 mb-1">
-                  {t_ui("Contact coordination & reçus")}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400 font-mono">
-                  {configuration_plateforme.courriel_support} · {configuration_plateforme.telephone_support}
-                </div>
-              </div>
-              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                <div className="font-semibold text-slate-800 dark:text-slate-100 mb-1">
-                  {t_ui("Suivi financier")}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400">
-                  {t_ui("Aucun registre serveur de dons n’est encore branché sur cette instance. Utilisez le module officiel de don pour afficher les coordonnées de paiement configurées.")}
-                </div>
-              </div>
-            </div>
-          </Carte>
-        </div>
+        <PanneauDonsPlateforme />
       ) : section_plateforme_active === 'audit' ? (
         <PanneauGouvernancePlateforme
           mode="audit"

@@ -14,6 +14,7 @@ import { ModaleChangementMotDePasseForce } from './composants/mise_en_page/Modal
 import { ModaleNouvelEtablissement } from './composants/mise_en_page/ModaleNouvelEtablissement';
 import { NavigationMobileBasse } from './composants/mise_en_page/NavigationMobileBasse';
 import { PaletteCommandes } from './composants/mise_en_page/PaletteCommandes';
+import { WidgetCompteAReboursAbonnement } from './composants/mise_en_page/WidgetCompteAReboursAbonnement';
 import { ModaleDon } from './composants/paiements/ModaleDon';
 import { AssistantEtablissement } from './composants/assistant/AssistantEtablissement';
 import { VueVerificationPublique } from './composants/public/VueVerificationPublique';
@@ -458,6 +459,7 @@ const CoquilleEspaceTravail: React.FC = () => {
 
       <NavigationMobileBasse />
       <PaletteCommandes />
+      <WidgetCompteAReboursAbonnement />
       {!administrateur_sans_etablissement &&
         etablissements_accessibles.length > 0 &&
         etablissement_actif.id !== '__aucun__' && <AssistantEtablissement />}

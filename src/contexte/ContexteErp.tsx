@@ -1466,6 +1466,11 @@ interface ValeurContexteErp {
     modifications: Partial<ConfigurationPlateforme>
   ) => Promise<boolean>;
   actualiser_donnees_plateforme: () => Promise<boolean>;
+  rafraichir_donnees_etablissement_courant: (
+    id_etab: string,
+    role_cible?: IdentifiantRole,
+    utilisateur_cible?: CompteUtilisateur
+  ) => Promise<void>;
   reinitialiser_configuration_plateforme: () => void;
   modifier_utilisateur_plateforme: (
     id_utilisateur: string,
@@ -14785,6 +14790,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     finaliser_changement_mot_de_passe_obligatoire,
     mettre_a_jour_configuration_plateforme,
     actualiser_donnees_plateforme,
+    rafraichir_donnees_etablissement_courant,
     reinitialiser_configuration_plateforme,
     modifier_utilisateur_plateforme,
     basculer_actif_utilisateur_plateforme,
