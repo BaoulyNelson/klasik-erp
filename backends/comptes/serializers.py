@@ -1,4 +1,6 @@
 """Sérialiseurs utilisateurs, affiliations RBAC, 2FA, sessions et invitations."""
+import re
+
 from rest_framework import serializers
 
 from comptes.models import (
@@ -29,6 +31,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "id",
             "nom_complet",
             "courriel",
+            "nom_utilisateur",
             "telephone",
             "initiales_avatar",
             "url_avatar",
@@ -63,6 +66,25 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "affiliations",
         ]
 
+    def validate_nom_utilisateur(self, valeur: str) -> str:
+        propre = (valeur or "").strip().lower()
+        if "@" in propre:
+            raise serializers.ValidationError(
+                "Nom d'utilisateur invalide : le nom d'utilisateur ne peut pas contenir le caractère « @ »."
+            )
+        if not re.fullmatch(r"[a-z0-9._-]{3,64}", propre):
+            raise serializers.ValidationError(
+                "Nom d'utilisateur invalide : utilisez entre 3 et 64 caractères (lettres minuscules, chiffres, « . », « _ », « - »)."
+            )
+        qs = Utilisateur.objects.filter(nom_utilisateur__iexact=propre)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(
+                "Ce nom d'utilisateur est déjà utilisé par un autre compte."
+            )
+        return propre
+
     def get_totp_configure(self, obj: Utilisateur) -> bool:
         return bool(obj.secret_totp_2fa and obj.double_facteur_actif)
 
@@ -79,6 +101,7 @@ class UtilisateurPlateformeSerializer(serializers.ModelSerializer):
             "id",
             "nom_complet",
             "courriel",
+            "nom_utilisateur",
             "telephone",
             "initiales_avatar",
             "url_avatar",

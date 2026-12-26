@@ -401,9 +401,28 @@ export function est_defi_2fa_reponse(res: ReponseConnexionApi): res is ReponseDe
   return Boolean((res as ReponseDefi2faApi).necessite_2fa);
 }
 
+export function extraire_nom_utilisateur_depuis_courriel(source?: string): string {
+  const brut = (source ?? '').trim();
+  const partie_locale = brut.includes('@') ? brut.split('@')[0] : brut;
+  const nettoye = partie_locale
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '')
+    .replace(/^[._-]+|[._-]+$/g, '');
+  if (nettoye.length >= 3) return nettoye.slice(0, 56);
+  return nettoye ? `${nettoye}utilisateur` : 'utilisateur';
+}
+
 export function normaliser_utilisateur_api(brut: CompteUtilisateur): CompteUtilisateur {
+  const nom_utilisateur_brut = (brut.nom_utilisateur ?? '').trim().toLowerCase();
+  const nom_utilisateur =
+    nom_utilisateur_brut && !nom_utilisateur_brut.includes('@')
+      ? nom_utilisateur_brut
+      : extraire_nom_utilisateur_depuis_courriel(nom_utilisateur_brut || brut.courriel);
   return {
     ...brut,
+    nom_utilisateur,
     mot_de_passe_demo: '',
     affiliations: Array.isArray(brut.affiliations) ? brut.affiliations : [],
     ids_apprenants_lies: Array.isArray(brut.ids_apprenants_lies) ? brut.ids_apprenants_lies : [],

@@ -17,6 +17,7 @@ class UtilisateurAdmin(admin.ModelAdmin):
     list_display = (
         "apercu_avatar",
         "nom_complet",
+        "nom_utilisateur",
         "courriel",
         "est_super_admin_plateforme",
         "role_plateforme",
@@ -25,7 +26,7 @@ class UtilisateurAdmin(admin.ModelAdmin):
         "cree_le",
     )
     list_filter = ("est_super_admin_plateforme", "role_plateforme", "est_actif", "double_facteur_actif")
-    search_fields = ("nom_complet", "courriel", "telephone")
+    search_fields = ("nom_complet", "nom_utilisateur", "courriel", "telephone")
     exclude = ("secret_totp_2fa", "codes_secours_2fa_hashes", "ids_apprenants_lies", "biographie")
     ordering = ("-cree_le",)
 

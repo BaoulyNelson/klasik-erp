@@ -55,6 +55,7 @@ import {
   creer_ticket_support_tenant_api,
   desactiver_2fa_api,
   est_mode_backend_actif,
+  extraire_nom_utilisateur_depuis_courriel,
   lister_mes_sessions_api,
   lister_sessions_support_tenant_api,
   lister_tickets_support_tenant_api,
@@ -156,6 +157,13 @@ export const VueProfil: React.FC = () => {
     utilisateur_actif.departement || 'Direction & Administration'
   );
   const [courriel, definir_courriel] = useState(utilisateur_actif.courriel);
+  const [nom_utilisateur, definir_nom_utilisateur] = useState(() => {
+    const brut = (utilisateur_actif.nom_utilisateur ?? '').trim().toLowerCase();
+    return brut && !brut.includes('@')
+      ? brut
+      : extraire_nom_utilisateur_depuis_courriel(brut || utilisateur_actif.courriel);
+  });
+  const [erreur_nom_utilisateur, definir_erreur_nom_utilisateur] = useState<string | null>(null);
   const [telephone, definir_telephone] = useState(utilisateur_actif.telephone);
   const [ville, definir_ville] = useState(utilisateur_actif.ville || etablissement_actif.ville);
   const [pays, definir_pays] = useState(utilisateur_actif.pays || etablissement_actif.nom_pays);
@@ -218,6 +226,13 @@ export const VueProfil: React.FC = () => {
     );
     definir_departement(utilisateur_actif.departement || 'Direction & Administration');
     definir_courriel(utilisateur_actif.courriel);
+    const username_initial = (utilisateur_actif.nom_utilisateur ?? '').trim().toLowerCase();
+    definir_nom_utilisateur(
+      username_initial && !username_initial.includes('@')
+        ? username_initial
+        : extraire_nom_utilisateur_depuis_courriel(username_initial || utilisateur_actif.courriel)
+    );
+    definir_erreur_nom_utilisateur(null);
     definir_telephone(utilisateur_actif.telephone);
     definir_ville(utilisateur_actif.ville || etablissement_actif.ville);
     definir_pays(utilisateur_actif.pays || etablissement_actif.nom_pays);
@@ -443,11 +458,26 @@ export const VueProfil: React.FC = () => {
   const gerer_enregistrement_profil = (e: React.FormEvent) => {
     e.preventDefault();
     if (!nom_complet.trim() || !courriel.trim()) return;
+    const username_propre = nom_utilisateur.trim().toLowerCase();
+    if (username_propre.includes('@')) {
+      definir_erreur_nom_utilisateur(
+        t_ui("Nom d'utilisateur invalide : le nom d'utilisateur ne peut pas contenir le caractère « @ ».")
+      );
+      return;
+    }
+    if (!/^[a-z0-9._-]{3,64}$/.test(username_propre)) {
+      definir_erreur_nom_utilisateur(
+        t_ui("Utilisez entre 3 et 64 caractères (lettres minuscules, chiffres, « . », « _ », « - »).")
+      );
+      return;
+    }
+    definir_erreur_nom_utilisateur(null);
     mettre_a_jour_profil_utilisateur({
       nom_complet: nom_complet.trim(),
       poste: poste.trim(),
       departement: departement.trim(),
       courriel: courriel.trim(),
+      nom_utilisateur: username_propre,
       telephone: telephone.trim(),
       ville: ville.trim(),
       pays: pays.trim(),
@@ -693,6 +723,48 @@ export const VueProfil: React.FC = () => {
                   onChange={(e) => definir_courriel(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">
+                  {t_ui("Nom d'utilisateur (connexion sans e-mail)")}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={nom_utilisateur}
+                  onChange={(e) => {
+                    const valeur = e.target.value;
+                    definir_nom_utilisateur(valeur);
+                    if (valeur.includes('@')) {
+                      definir_erreur_nom_utilisateur(
+                        t_ui("Nom d'utilisateur invalide : le nom d'utilisateur ne peut pas contenir le caractère « @ ».")
+                      );
+                    } else if (valeur.trim() && !/^[a-z0-9._-]{3,64}$/.test(valeur.trim().toLowerCase())) {
+                      definir_erreur_nom_utilisateur(
+                        t_ui("Utilisez entre 3 et 64 caractères (lettres minuscules, chiffres, « . », « _ », « - »).")
+                      );
+                    } else {
+                      definir_erreur_nom_utilisateur(null);
+                    }
+                  }}
+                  placeholder={extraire_nom_utilisateur_depuis_courriel(courriel)}
+                  autoComplete="username"
+                  className={`w-full px-3 py-2 rounded-lg border font-mono bg-white dark:bg-slate-950 ${
+                    erreur_nom_utilisateur
+                      ? 'border-red-400 dark:border-red-600'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                />
+                {erreur_nom_utilisateur ? (
+                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">
+                    {erreur_nom_utilisateur}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+                    {t_ui("Identifiant unique sans domaine (généré automatiquement avant « @ »).")}
+                  </p>
+                )}
               </div>
 
               <div>
