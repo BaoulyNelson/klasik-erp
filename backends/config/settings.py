@@ -198,7 +198,11 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STATICFILES_DIRS = [BASE_DIR / "public", BASE_DIR / "static"]
+STATICFILES_DIRS = [
+    dossier
+    for dossier in (BASE_DIR / "public", BASE_DIR / "static")
+    if dossier.is_dir()
+]
 def whitenoise_headers_pwa(headers, path, _url):
     nom = Path(path).name
     if nom in {"sw.js", "registerSW.js", "manifest.webmanifest"}:
