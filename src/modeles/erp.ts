@@ -130,6 +130,26 @@ export type IdentifiantRoute =
   | 'plateforme'
   | 'profil';
 
+export type SectionPlateforme =
+  | 'apercu'
+  | 'etablissements'
+  | 'utilisateurs'
+  | 'paiements'
+  | 'forfaits'
+  | 'coupons'
+  | 'tickets'
+  | 'annonces'
+  | 'dons'
+  | 'audit'
+  | 'sante'
+  | 'configuration';
+
+export interface ResumePlateformeNav {
+  paiements_en_attente: number;
+  tickets_ouverts: number;
+  sante_statut: 'ok' | 'degrade' | 'inconnu';
+}
+
 export interface CompteBancaire {
   id: string;
   nom_banque: string;

@@ -61,6 +61,8 @@ export const BarreSuperieure: React.FC = () => {
     definir_palette_commandes_ouverte,
     definir_modale_nouvel_etablissement_ouverte,
     definir_modale_don_ouverte,
+    modale_aide_ouverte,
+    definir_modale_aide_ouverte,
     simuler_role_etablissement,
     session_support_active,
     definir_mode_affichage,
@@ -70,7 +72,6 @@ export const BarreSuperieure: React.FC = () => {
 
   const [notifications_ouvertes, definir_notifications_ouvertes] = useState(false);
   const [profil_ouvert, definir_profil_ouvert] = useState(false);
-  const [aide_ouverte, definir_aide_ouverte] = useState(false);
   const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
     useState(false);
   const [horloge_en_direct, definir_horloge_en_direct] = useState(() =>
@@ -330,7 +331,7 @@ export const BarreSuperieure: React.FC = () => {
           {/* Aide */}
           <button
             type="button"
-            onClick={() => definir_aide_ouverte(true)}
+            onClick={() => definir_modale_aide_ouverte(true)}
             aria-label={t_ui("Aide et raccourcis")}
             title={t_ui("Aide")}
             className="hidden sm:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
@@ -469,8 +470,8 @@ export const BarreSuperieure: React.FC = () => {
       </header>
 
       <Modale
-        ouverte={aide_ouverte}
-        sur_fermeture={() => definir_aide_ouverte(false)}
+        ouverte={modale_aide_ouverte}
+        sur_fermeture={() => definir_modale_aide_ouverte(false)}
         titre={t_ui("Aide & Raccourcis {p0}", { p0: configuration_plateforme.nom_plateforme })}
         sous_titre={t_ui(configuration_plateforme.accroche_courte)}
         classe_largeur_max="max-w-lg"
@@ -517,7 +518,7 @@ export const BarreSuperieure: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                definir_aide_ouverte(false);
+                definir_modale_aide_ouverte(false);
                 definir_modale_don_ouverte(true);
               }}
               className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer"

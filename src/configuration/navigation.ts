@@ -1,6 +1,7 @@
 import {
   IdentifiantPermission,
   IdentifiantRoute,
+  SectionPlateforme,
   TypeEtablissement,
 } from '../modeles/erp';
 import {
@@ -394,3 +395,153 @@ export function obtenir_libelles_groupes_navigation(
 ): Record<ElementNavigation['groupe'], string> {
   return DICTIONNAIRE_I18N[langue]?.groupes ?? LIBELLES_GROUPES_NAVIGATION;
 }
+
+export type GroupePlateforme = 'PILOTAGE' | 'MONETISATION' | 'SUPPORT' | 'SYSTEME';
+
+export interface ElementNavigationPlateforme {
+  id: SectionPlateforme;
+  libelle: string;
+  description: string;
+  groupe: GroupePlateforme;
+  nom_icone:
+    | 'TableauDeBord'
+    | 'Batiment'
+    | 'Utilisateurs'
+    | 'CreditCard'
+    | 'Etiquette'
+    | 'TicketPromo'
+    | 'Support'
+    | 'Megaphone'
+    | 'Coeur'
+    | 'Audit'
+    | 'Sante'
+    | 'Configuration';
+  badge?: 'paiements' | 'tickets';
+  indicateur_sante?: boolean;
+}
+
+export const SECTIONS_PLATEFORME_VALIDES: ReadonlySet<SectionPlateforme> = new Set<SectionPlateforme>([
+  'apercu',
+  'etablissements',
+  'utilisateurs',
+  'paiements',
+  'forfaits',
+  'coupons',
+  'tickets',
+  'annonces',
+  'dons',
+  'audit',
+  'sante',
+  'configuration',
+]);
+
+export const LIBELLES_GROUPES_PLATEFORME: Record<GroupePlateforme, string> = {
+  PILOTAGE: 'Pilotage',
+  MONETISATION: 'Monétisation',
+  SUPPORT: 'Support & Communication',
+  SYSTEME: 'Système',
+};
+
+export const ELEMENTS_NAVIGATION_PLATEFORME: ElementNavigationPlateforme[] = [
+  // Pilotage
+  {
+    id: 'apercu',
+    libelle: "Vue d'ensemble (KPIs)",
+    description: 'Indicateurs clés, revenus consolidés, répartition par pays et activité récente du réseau.',
+    groupe: 'PILOTAGE',
+    nom_icone: 'TableauDeBord',
+  },
+  {
+    id: 'etablissements',
+    libelle: 'Établissements & abonnements',
+    description: 'Gestion du parc multi-pays, statuts d’abonnement, suspension, corbeille et vérification QR.',
+    groupe: 'PILOTAGE',
+    nom_icone: 'Batiment',
+  },
+  {
+    id: 'utilisateurs',
+    libelle: 'Utilisateurs globaux',
+    description: 'Annuaire global des comptes, sécurité 2FA, équipe plateforme, sessions et tentatives de connexion.',
+    groupe: 'PILOTAGE',
+    nom_icone: 'Utilisateurs',
+  },
+  // Monétisation
+  {
+    id: 'paiements',
+    libelle: 'Validation paiements',
+    description: 'Validation des paiements MonCash, NatCash et virements en attente, historique et factures émises.',
+    groupe: 'MONETISATION',
+    nom_icone: 'CreditCard',
+    badge: 'paiements',
+  },
+  {
+    id: 'forfaits',
+    libelle: 'Forfaits & tarifs',
+    description: 'Catalogue officiel des formules SaaS, quotas, fonctionnalités incluses et grille multi-devises.',
+    groupe: 'MONETISATION',
+    nom_icone: 'Etiquette',
+  },
+  {
+    id: 'coupons',
+    libelle: 'Coupons & promotions',
+    description: 'Création, activation et suivi des codes promotionnels et remises applicables aux abonnements.',
+    groupe: 'MONETISATION',
+    nom_icone: 'TicketPromo',
+  },
+  // Support & Communication
+  {
+    id: 'tickets',
+    libelle: 'Tickets & demandes',
+    description: 'Traitement des tickets d’assistance envoyés par les établissements et suivi des statuts.',
+    groupe: 'SUPPORT',
+    nom_icone: 'Support',
+    badge: 'tickets',
+  },
+  {
+    id: 'annonces',
+    libelle: 'Annonces globales',
+    description: 'Publication de bannières et communications ciblées vers l’ensemble du réseau ou certains forfaits.',
+    groupe: 'SUPPORT',
+    nom_icone: 'Megaphone',
+  },
+  {
+    id: 'dons',
+    libelle: 'Dons',
+    description: 'Soutien communautaire à la plateforme et accès direct au module officiel de contribution.',
+    groupe: 'SUPPORT',
+    nom_icone: 'Coeur',
+  },
+  // Système
+  {
+    id: 'audit',
+    libelle: "Journal d'audit",
+    description: 'Traçabilité complète des actions critiques, exports CSV, sessions actives et conformité sécurité.',
+    groupe: 'SYSTEME',
+    nom_icone: 'Audit',
+  },
+  {
+    id: 'sante',
+    libelle: 'Santé technique',
+    description: 'Supervision en direct de la base de données, stockage médias, trafic API 24h, erreurs 5xx et sauvegardes.',
+    groupe: 'SYSTEME',
+    nom_icone: 'Sante',
+    indicateur_sante: true,
+  },
+  {
+    id: 'configuration',
+    libelle: 'Configuration globale & Feature flags',
+    description: 'Identité marque blanche, feature flags, paramètres système, organisations multi-campus et référentiels.',
+    groupe: 'SYSTEME',
+    nom_icone: 'Configuration',
+  },
+];
+
+export function obtenir_element_plateforme(
+  section: SectionPlateforme
+): ElementNavigationPlateforme {
+  return (
+    ELEMENTS_NAVIGATION_PLATEFORME.find((el) => el.id === section) ??
+    ELEMENTS_NAVIGATION_PLATEFORME[0]
+  );
+}
+

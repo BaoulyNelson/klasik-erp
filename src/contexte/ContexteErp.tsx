@@ -51,6 +51,7 @@ import {
   changer_mot_de_passe_api,
   charger_etablissements_plateforme_api,
   charger_profil_api,
+  charger_sante_plateforme_api,
   confirmer_reinitialisation_api,
   connexion_api,
   connexion_google_api,
@@ -61,6 +62,8 @@ import {
   est_mode_backend_actif,
   garantir_csrf_api,
   hydrater_donnees_etablissement_api,
+  lister_paiements_saas_api,
+  lister_tickets_support_plateforme_api,
   lister_tout_api,
   normaliser_utilisateur_api,
   ReponseSessionApi,
@@ -169,6 +172,8 @@ import {
   PretMateriel,
   RemiseDevoirLms,
   RessourcePedagogiqueLms,
+  ResumePlateformeNav,
+  SectionPlateforme,
   SessionSupportExceptionnel,
   SoutenanceMemoire,
   StatutInscription,
@@ -227,8 +232,31 @@ const ROUTES_VALIDES = new Set<IdentifiantRoute>([
   'profil',
 ]);
 
+const SECTIONS_PLATEFORME_URL_VALIDES = new Set<SectionPlateforme>([
+  'apercu',
+  'etablissements',
+  'utilisateurs',
+  'paiements',
+  'forfaits',
+  'coupons',
+  'tickets',
+  'annonces',
+  'dons',
+  'audit',
+  'sante',
+  'configuration',
+]);
+
+const CORRESPONDANCE_ONGLET_PLATEFORME: Record<string, SectionPlateforme> = {
+  reseau: 'etablissements',
+  forfaits: 'forfaits',
+  utilisateurs: 'utilisateurs',
+  marque: 'configuration',
+};
+
 interface ContexteUrlInitial {
   route_url: IdentifiantRoute | null;
+  section_plateforme_url: SectionPlateforme | null;
   id_etab_url: string | null;
   id_apprenant_url: string | null;
   depuis_admin: boolean;
@@ -241,6 +269,7 @@ function lire_contexte_url_initial(): ContexteUrlInitial {
   if (typeof window === 'undefined') {
     return {
       route_url: null,
+      section_plateforme_url: null,
       id_etab_url: null,
       id_apprenant_url: null,
       depuis_admin: false,
@@ -249,14 +278,33 @@ function lire_contexte_url_initial(): ContexteUrlInitial {
       empreinte_url: '',
     };
   }
-  const segment = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  const chemin_nettoye = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  const segments = chemin_nettoye ? chemin_nettoye.split('/') : [];
+  const premier_segment = segments[0] ?? '';
+  const second_segment = segments[1] ?? '';
   const params = new URLSearchParams(window.location.search);
-  const verification_url = segment === 'verifier' || params.has('verifier');
-  const route_url = !verification_url && ROUTES_VALIDES.has(segment as IdentifiantRoute)
-    ? (segment as IdentifiantRoute)
-    : null;
+  const verification_url = premier_segment === 'verifier' || params.has('verifier');
+
+  let route_url: IdentifiantRoute | null = null;
+  let section_plateforme_url: SectionPlateforme | null = null;
+
+  if (!verification_url) {
+    if (premier_segment === 'plateforme') {
+      route_url = 'plateforme';
+      if (SECTIONS_PLATEFORME_URL_VALIDES.has(second_segment as SectionPlateforme)) {
+        section_plateforme_url = second_segment as SectionPlateforme;
+      } else {
+        const onglet_legacy = params.get('onglet')?.trim().toLowerCase() ?? '';
+        section_plateforme_url = CORRESPONDANCE_ONGLET_PLATEFORME[onglet_legacy] ?? 'apercu';
+      }
+    } else if (ROUTES_VALIDES.has(premier_segment as IdentifiantRoute)) {
+      route_url = premier_segment as IdentifiantRoute;
+    }
+  }
+
   return {
     route_url,
+    section_plateforme_url,
     id_etab_url: params.get('etab')?.trim() || null,
     id_apprenant_url: params.get('apprenant')?.trim() || null,
     depuis_admin: params.get('source') === 'admin',
@@ -797,11 +845,15 @@ interface ValeurContexteErp {
   theme: 'clair' | 'sombre';
   barre_laterale_reduite: boolean;
   route_active: IdentifiantRoute;
+  section_plateforme_active: SectionPlateforme;
+  resume_plateforme_nav: ResumePlateformeNav;
+  definir_resume_plateforme_nav: React.Dispatch<React.SetStateAction<ResumePlateformeNav>>;
   id_apprenant_selectionne: string | null;
   ecran_connexion_ouvert: boolean;
   palette_commandes_ouverte: boolean;
   modale_nouvel_etablissement_ouverte: boolean;
   modale_don_ouverte: boolean;
+  modale_aide_ouverte: boolean;
   offre_saas_creation_selectionnee: ConfigurationEtablissement['offre_saas'];
   hors_ligne_simule: boolean;
   navigateur_en_ligne: boolean;
@@ -931,6 +983,8 @@ interface ValeurContexteErp {
     options?: { rester_sur_vue?: boolean }
   ) => void;
   definir_route_active: (route: IdentifiantRoute) => void;
+  definir_section_plateforme_active: (section: SectionPlateforme) => void;
+  ouvrir_console_plateforme: (section?: SectionPlateforme) => void;
   ouvrir_dossier_apprenant: (id_apprenant: string) => void;
   fermer_dossier_apprenant: () => void;
   definir_devise_active: (devise: CodeDevise) => void;
@@ -943,6 +997,7 @@ interface ValeurContexteErp {
     offre?: ConfigurationEtablissement['offre_saas']
   ) => void;
   definir_modale_don_ouverte: (ouverte: boolean) => void;
+  definir_modale_aide_ouverte: (ouverte: boolean) => void;
   definir_offre_saas_creation_selectionnee: (
     offre: ConfigurationEtablissement['offre_saas']
   ) => void;
@@ -1510,6 +1565,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const [route_active, definir_route_active_interne] = useState<IdentifiantRoute>(
     session_initiale.route_active
   );
+  const [section_plateforme_active, definir_section_plateforme_active_interne] =
+    useState<SectionPlateforme>(() => lire_contexte_url_initial().section_plateforme_url ?? 'apercu');
+  const [resume_plateforme_nav, definir_resume_plateforme_nav] = useState<ResumePlateformeNav>({
+    paiements_en_attente: 0,
+    tickets_ouverts: 0,
+    sante_statut: 'inconnu',
+  });
   const [id_apprenant_selectionne, definir_id_apprenant_selectionne] = useState<string | null>(
     session_initiale.id_apprenant_selectionne ?? null
   );
@@ -1520,6 +1582,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     definir_modale_nouvel_etablissement_ouverte_interne,
   ] = useState<boolean>(false);
   const [modale_don_ouverte, definir_modale_don_ouverte] = useState<boolean>(false);
+  const [modale_aide_ouverte, definir_modale_aide_ouverte] = useState<boolean>(false);
   const [offre_saas_creation_selectionnee, definir_offre_saas_creation_selectionnee] =
     useState<ConfigurationEtablissement['offre_saas']>('Gratuit');
   const definir_modale_nouvel_etablissement_ouverte = useCallback(
@@ -1613,6 +1676,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       ref_navigation_popstate.current = true;
       if (ctx.route_url) {
         definir_route_active_interne(ctx.route_url);
+        if (ctx.route_url === 'plateforme' && ctx.section_plateforme_url) {
+          definir_section_plateforme_active_interne(ctx.section_plateforme_url);
+        }
         definir_id_apprenant_selectionne(ctx.id_apprenant_url ?? null);
         if (ctx.id_etab_url) definir_id_etablissement_actif(ctx.id_etab_url);
         if (ref_est_authentifie.current) {
@@ -1684,7 +1750,10 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       url.searchParams.delete('empreinte');
       url.searchParams.delete('verifier');
     } else {
-      url.pathname = `/${route_active}`;
+      url.pathname =
+        route_active === 'plateforme' && section_plateforme_active !== 'apercu'
+          ? `/plateforme/${section_plateforme_active}`
+          : `/${route_active}`;
       if (id_etablissement_actif && id_etablissement_actif !== '__aucun__') {
         url.searchParams.set('etab', id_etablissement_actif);
       } else {
@@ -1695,9 +1764,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         url.searchParams.delete('apprenant');
       }
-      if (route_active !== 'plateforme') {
-        url.searchParams.delete('onglet');
-      }
+      url.searchParams.delete('onglet');
       url.searchParams.delete('source');
       url.searchParams.delete('lang');
     }
@@ -1720,6 +1787,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     mode_affichage,
     est_authentifie,
     route_active,
+    section_plateforme_active,
     id_etablissement_actif,
     id_apprenant_selectionne,
   ]);
@@ -1877,6 +1945,62 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     [etat.utilisateurs, id_utilisateur_actif]
   );
 
+  // Précharge discrètement les compteurs de la Console Plateforme (badges & voyant santé)
+  useEffect(() => {
+    if (!est_authentifie || !utilisateur_actif.est_super_admin_plateforme) {
+      definir_resume_plateforme_nav({
+        paiements_en_attente: 0,
+        tickets_ouverts: 0,
+        sante_statut: 'inconnu',
+      });
+      return;
+    }
+    const paiements_etab_attente = etat.etablissements.filter(
+      (e) => !e.est_supprime && e.statut_abonnement_saas === 'EN_ATTENTE_PAIEMENT'
+    ).length;
+    if (!EST_MODE_BACKEND) {
+      definir_resume_plateforme_nav((precedent) => ({
+        ...precedent,
+        paiements_en_attente: paiements_etab_attente,
+        sante_statut: 'ok',
+      }));
+      return;
+    }
+    let annule = false;
+    void Promise.allSettled([
+      lister_paiements_saas_api(),
+      lister_tickets_support_plateforme_api(),
+      charger_sante_plateforme_api(),
+    ]).then(([res_paiements, res_tickets, res_sante]) => {
+      if (annule) return;
+      definir_resume_plateforme_nav((precedent) => {
+        const paiements_api =
+          res_paiements.status === 'fulfilled'
+            ? res_paiements.value.filter((p) => p.statut === 'EN_ATTENTE').length
+            : 0;
+        const paiements_en_attente =
+          res_paiements.status === 'fulfilled'
+            ? Math.max(paiements_api, paiements_etab_attente)
+            : Math.max(precedent.paiements_en_attente, paiements_etab_attente);
+        const tickets_ouverts =
+          res_tickets.status === 'fulfilled'
+            ? res_tickets.value.filter((tk) => tk.statut !== 'RESOLU' && tk.statut !== 'FERME')
+                .length
+            : precedent.tickets_ouverts;
+        const sante_statut =
+          res_sante.status === 'fulfilled'
+            ? res_sante.value.base_donnees_ok && res_sante.value.erreurs_5xx_24h === 0
+              ? 'ok'
+              : 'degrade'
+            : precedent.sante_statut;
+        return { paiements_en_attente, tickets_ouverts, sante_statut };
+      });
+    });
+    return () => {
+      annule = true;
+    };
+  }, [est_authentifie, utilisateur_actif.est_super_admin_plateforme, etat.etablissements]);
+
   const etablissements_accessibles = useMemo(
     () =>
       utilisateur_actif.est_super_admin_plateforme
@@ -1934,10 +2058,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     ) {
       return surcharge_role;
     }
-    if (utilisateur_actif.est_super_admin_plateforme) return 'SUPER_ADMIN';
     const affiliation = utilisateur_actif.affiliations.find(
       (a) => a.id_etablissement === etablissement_actif.id
     );
+    if (utilisateur_actif.est_super_admin_plateforme) {
+      if (affiliation && affiliation.id_role !== 'SUPER_ADMIN' && ROLES[affiliation.id_role]) {
+        return affiliation.id_role;
+      }
+      return 'SUPER_ADMIN';
+    }
     if (affiliation && ROLES[affiliation.id_role]) return affiliation.id_role;
     return utilisateur_actif.affiliations[0]?.id_role ?? 'AUDITEUR';
   }, [utilisateur_actif, etablissement_actif.id, surcharge_role]);
@@ -1999,10 +2128,18 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const a_permission = useCallback(
     (id_permission: IdentifiantPermission): boolean => {
+      if (id_permission === 'plateforme:gerer' && utilisateur_actif.est_super_admin_plateforme) {
+        return true;
+      }
       const permissions = obtenir_permissions_role(etablissement_actif.id, id_role_actif);
       return permissions.includes(id_permission);
     },
-    [obtenir_permissions_role, etablissement_actif.id, id_role_actif]
+    [
+      obtenir_permissions_role,
+      etablissement_actif.id,
+      id_role_actif,
+      utilisateur_actif.est_super_admin_plateforme,
+    ]
   );
 
   const ref_utilisateur_actif = React.useRef(utilisateur_actif);
@@ -2024,14 +2161,22 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       const user = utilisateur_cible ?? ref_utilisateur_actif.current;
       if (!user || user.id === '__invite__') return;
 
+      const affiliation_etab = user.affiliations.find((a) => a.id_etablissement === id_etab);
       const role_effectif: IdentifiantRole = user.est_super_admin_plateforme
-        ? role_cible ?? ref_surcharge_role.current ?? 'SUPER_ADMIN'
+        ? role_cible ??
+          ref_surcharge_role.current ??
+          (affiliation_etab && affiliation_etab.id_role !== 'SUPER_ADMIN' && ROLES[affiliation_etab.id_role]
+            ? affiliation_etab.id_role
+            : 'SUPER_ADMIN')
         : role_cible ??
-          user.affiliations.find((a) => a.id_etablissement === id_etab)?.id_role ??
+          affiliation_etab?.id_role ??
           user.affiliations[0]?.id_role ??
           'AUDITEUR';
 
       const perm_fn = (perm: IdentifiantPermission) => {
+        if (perm === 'plateforme:gerer' && user.est_super_admin_plateforme) {
+          return true;
+        }
         if (role_effectif === 'SUPER_ADMIN') {
           if (est_session_support_valide_pour(ref_session_support_active.current, id_etab)) {
             return (
@@ -2054,16 +2199,24 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           user.affiliations.some((a) => a.id_etablissement === id_etab && a.id_role !== 'SUPER_ADMIN'));
 
       try {
-        const [etabs_plateforme, donnees] = await Promise.all([
+        const [profil_api, etabs_plateforme, donnees] = await Promise.all([
+          charger_profil_api().catch(() => null),
           user.est_super_admin_plateforme
             ? charger_etablissements_plateforme_api(true).catch(() => null)
-            : charger_profil_api()
-                .then((res) => (Array.isArray(res.etablissements) ? res.etablissements : null))
-                .catch(() => null),
+            : Promise.resolve(null),
           autorise_tenant
             ? hydrater_donnees_etablissement_api(id_etab, perm_fn)
             : Promise.resolve(null),
         ]);
+
+        const etabs_maj = Array.isArray(etabs_plateforme)
+          ? etabs_plateforme
+          : Array.isArray(profil_api?.etablissements)
+            ? profil_api.etablissements
+            : null;
+        const user_maj = profil_api?.utilisateur
+          ? normaliser_utilisateur_api(profil_api.utilisateur)
+          : null;
 
         if (donnees?.notifications) {
           const notifs_etab = donnees.notifications;
@@ -2075,10 +2228,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
         definir_etat((precedent) => {
           const prochain: EtatPersiste = { ...precedent };
-          if (Array.isArray(etabs_plateforme)) {
-            prochain.etablissements = etabs_plateforme;
+          if (user_maj) {
+            prochain.utilisateurs = precedent.utilisateurs.some((u) => u.id === user_maj.id)
+              ? precedent.utilisateurs.map((u) => (u.id === user_maj.id ? { ...u, ...user_maj } : u))
+              : [...precedent.utilisateurs, user_maj];
+          }
+          if (Array.isArray(etabs_maj)) {
+            prochain.etablissements = etabs_maj;
             prochain.surcharges_permissions = extraire_surcharges_permissions_etablissements(
-              etabs_plateforme,
+              etabs_maj,
               precedent.surcharges_permissions
             );
           }
@@ -2479,12 +2637,16 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       definir_devise_active(cible.devise_defaut);
       const term_cible = obtenir_terminologie(cible.type, obtenir_langue_globale());
       definir_route_active_interne((route_precedente) => {
+        if (route_precedente === 'plateforme') return 'tableau_de_bord';
         if (route_precedente === 'stages' && !term_cible.module_stages_actif)
           return 'tableau_de_bord';
         if (route_precedente === 'portail_parent' && cible.type !== 'SCOLAIRE')
           return 'tableau_de_bord';
         return route_precedente;
       });
+      if (EST_MODE_BACKEND) {
+        void rafraichir_donnees_etablissement_courant(id_etablissement);
+      }
       ajouter_toast({
         titre: t_ui("Établissement actif : {p0}", { p0: cible.nom_court }),
         description: t_ui("Interface adaptée en mode {p0}.", { p0: term_cible.libelle_type_complet }),
@@ -2493,8 +2655,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     },
     [
       etat.etablissements,
+      utilisateur_actif.id,
       utilisateur_actif.est_super_admin_plateforme,
       utilisateur_actif.affiliations,
+      session_support_active,
+      rafraichir_donnees_etablissement_courant,
       ajouter_toast,
     ]
   );
@@ -3122,6 +3287,19 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           definir_mode_affichage('espace_travail');
           definir_ecran_connexion_ouvert(false);
 
+          const utilisateur_session =
+            !utilisateur_actif.est_super_admin_plateforme || user_serveur.id === utilisateur_actif.id
+              ? user_serveur
+              : utilisateur_actif;
+          const affil_nouvel_etab = utilisateur_session.affiliations.find(
+            (a) => a.id_etablissement === etab_serveur.id && a.id_role !== 'SUPER_ADMIN'
+          );
+          void rafraichir_donnees_etablissement_courant(
+            etab_serveur.id,
+            affil_nouvel_etab?.id_role,
+            utilisateur_session
+          );
+
           ajouter_toast({
             titre: t_ui("{p0} initialisé", { p0: etab_serveur.nom }),
             description:
@@ -3356,11 +3534,13 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       mode_affichage,
       ecran_connexion_ouvert,
       etat.utilisateurs,
+      utilisateur_actif,
       utilisateur_actif.est_super_admin_plateforme,
       utilisateur_actif.id,
       utilisateur_actif.courriel,
       utilisateur_actif.nom_complet,
       id_role_actif,
+      rafraichir_donnees_etablissement_courant,
       ajouter_entree_audit,
       ajouter_toast,
     ]
@@ -4267,6 +4447,19 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const definir_route_active = useCallback((route: IdentifiantRoute) => {
     definir_id_apprenant_selectionne(null);
     definir_route_active_interne(route);
+  }, []);
+
+  const definir_section_plateforme_active = useCallback((section: SectionPlateforme) => {
+    definir_id_apprenant_selectionne(null);
+    definir_section_plateforme_active_interne(section);
+    definir_route_active_interne('plateforme');
+  }, []);
+
+  const ouvrir_console_plateforme = useCallback((section: SectionPlateforme = 'apercu') => {
+    definir_id_apprenant_selectionne(null);
+    definir_surcharge_role(null);
+    definir_section_plateforme_active_interne(section);
+    definir_route_active_interne('plateforme');
   }, []);
 
   const ouvrir_dossier_apprenant = useCallback((id_apprenant: string) => {
@@ -14366,11 +14559,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     theme,
     barre_laterale_reduite,
     route_active,
+    section_plateforme_active,
+    resume_plateforme_nav,
+    definir_resume_plateforme_nav,
     id_apprenant_selectionne,
     ecran_connexion_ouvert,
     palette_commandes_ouverte,
     modale_nouvel_etablissement_ouverte,
     modale_don_ouverte,
+    modale_aide_ouverte,
     offre_saas_creation_selectionnee,
     hors_ligne_simule,
     navigateur_en_ligne,
@@ -14447,6 +14644,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     deconnecter,
     simuler_role_etablissement,
     definir_route_active,
+    definir_section_plateforme_active,
+    ouvrir_console_plateforme,
     ouvrir_dossier_apprenant,
     fermer_dossier_apprenant,
     definir_devise_active,
@@ -14456,6 +14655,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     definir_palette_commandes_ouverte,
     definir_modale_nouvel_etablissement_ouverte,
     definir_modale_don_ouverte,
+    definir_modale_aide_ouverte,
     definir_offre_saas_creation_selectionnee,
     definir_hors_ligne_simule,
     obtenir_permissions_role,

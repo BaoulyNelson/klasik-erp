@@ -12,6 +12,7 @@ import {
   Eye,
   Filter,
   Globe,
+  Heart,
   Infinity as InfinityIcon,
   KeyRound,
   Lock,
@@ -63,6 +64,7 @@ import {
   StatutAbonnementSaas,
   TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
 } from '../../configuration/forfaits_saas';
+import { obtenir_element_plateforme } from '../../configuration/navigation';
 import { obtenir_moyen_paiement_saas } from '../../configuration/paiements_saas';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 import { obtenir_nom_pays_localise } from '../../configuration/regions_devises';
@@ -124,8 +126,6 @@ import {
 } from '../../services/service_donnees';
 import { traiter_logo_plateforme_carre } from '../../utilitaires/image_logo';
 
-type OngletPlateforme = 'reseau' | 'forfaits' | 'utilisateurs' | 'marque';
-type SousOngletReseau = 'tableau' | 'analytique' | 'gouvernance';
 type FiltreSecuriteUtilisateur =
   | 'TOUS'
   | 'ACTIFS'
@@ -133,22 +133,6 @@ type FiltreSecuriteUtilisateur =
   | 'SUPER_ADMIN'
   | '2FA'
   | 'VERROUILLES';
-
-const ONGLETS_PLATEFORME_VALIDES = new Set<OngletPlateforme>([
-  'reseau',
-  'forfaits',
-  'utilisateurs',
-  'marque',
-]);
-
-function lire_onglet_initial_url(): OngletPlateforme {
-  if (typeof window === 'undefined') return 'reseau';
-  const brut = new URLSearchParams(window.location.search).get('onglet');
-  if (brut && ONGLETS_PLATEFORME_VALIDES.has(brut as OngletPlateforme)) {
-    return brut as OngletPlateforme;
-  }
-  return 'reseau';
-}
 
 function convertir_compte_en_plateforme(utilisateur: CompteUtilisateur): UtilisateurPlateforme {
   return {
@@ -210,7 +194,11 @@ export const VueAdministrationPlateforme: React.FC = () => {
     mettre_a_jour_etablissement,
     changer_etablissement,
     definir_route_active,
+    section_plateforme_active,
+    definir_section_plateforme_active,
+    definir_resume_plateforme_nav,
     definir_modale_nouvel_etablissement_ouverte,
+    definir_modale_don_ouverte,
     ajouter_toast,
     modifier_utilisateur_plateforme,
     basculer_actif_utilisateur_plateforme,
@@ -219,8 +207,6 @@ export const VueAdministrationPlateforme: React.FC = () => {
     deverrouiller_utilisateur_plateforme,
   } = utiliserErp();
 
-  const [onglet_actif, definir_onglet_actif] = useState<OngletPlateforme>(lire_onglet_initial_url);
-  const [sous_onglet_reseau, definir_sous_onglet_reseau] = useState<SousOngletReseau>('tableau');
   const [actualisation_en_cours, definir_actualisation_en_cours] = useState(false);
 
   // Filtres, tri, pagination & sélection en lot Réseau
@@ -325,21 +311,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
   const ref_champ_logo = useRef<HTMLInputElement>(null);
   const [ebauche, definir_ebauche] = useState<ConfigurationPlateforme>(configuration_plateforme);
 
-  // Synchronisation URL ?onglet=... pour conserver le sous-onglet au rafraîchissement
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const url = new URL(window.location.href);
-    if (onglet_actif === 'reseau') {
-      url.searchParams.delete('onglet');
-    } else {
-      url.searchParams.set('onglet', onglet_actif);
-    }
-    const prochaine = `${url.pathname}${url.search}${url.hash}`;
-    const actuelle = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    if (prochaine !== actuelle) {
-      window.history.replaceState(null, '', prochaine);
-    }
-  }, [onglet_actif]);
+  // Synchronise les badges & le voyant de santé de la barre latérale dès que les données bougent
+  const info_section_active = obtenir_element_plateforme(section_plateforme_active);
 
   useEffect(() => {
     definir_ebauche(configuration_plateforme);
@@ -984,55 +957,70 @@ export const VueAdministrationPlateforme: React.FC = () => {
     });
   };
 
+  useEffect(() => {
+    const paiements_api = paiements_saas.filter((p) => p.statut === 'EN_ATTENTE').length;
+    const paiements_en_attente = Math.max(paiements_api, demandes_paiement_attente.length);
+    const tickets_ouverts = tickets_support.filter(
+      (tk) => tk.statut !== 'RESOLU' && tk.statut !== 'FERME'
+    ).length;
+    const sante_statut = sante_plateforme
+      ? sante_plateforme.base_donnees_ok && sante_plateforme.erreurs_5xx_24h === 0
+        ? 'ok'
+        : 'degrade'
+      : 'inconnu';
+    definir_resume_plateforme_nav((precedent) => {
+      if (
+        precedent.paiements_en_attente === paiements_en_attente &&
+        precedent.tickets_ouverts === tickets_ouverts &&
+        precedent.sante_statut === sante_statut
+      ) {
+        return precedent;
+      }
+      return { paiements_en_attente, tickets_ouverts, sante_statut };
+    });
+  }, [
+    paiements_saas,
+    demandes_paiement_attente.length,
+    tickets_support,
+    sante_plateforme,
+    definir_resume_plateforme_nav,
+  ]);
+
   return (
     <div className="space-y-5">
-      {/* En-tête + Navigation principale du Superutilisateur */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      {/* En-tête contextuel de la section active (pilotée par la barre latérale) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
-            {t_ui("Console SaaS Multi-Pays & Configuration Plateforme")}
+            {t_ui(info_section_active.libelle)}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {t_ui("Pilotage global des établissements hébergés, marque blanche (nom, logo, slogan, coordonnées) et vérification universelle de diplômes.")}
+            {t_ui(info_section_active.description)}
           </p>
         </div>
 
-        <nav
-          aria-label={t_ui("Navigation espace Superutilisateur")}
-          className="flex flex-wrap items-center gap-2"
-        >
-          <Bouton
-            variante={onglet_actif === 'reseau' ? 'principal' : 'secondaire'}
-            taille="sm"
-            onClick={() => definir_onglet_actif('reseau')}
-          >
-            <Globe className="w-4 h-4" />
-            <span>{t_ui("Réseau ({p0})", { p0: etablissements.length })}</span>
-          </Bouton>
-          <Bouton
-            variante={onglet_actif === 'forfaits' ? 'principal' : 'secondaire'}
-            taille="sm"
-            onClick={() => definir_onglet_actif('forfaits')}
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>{t_ui("Forfaits & tarifs")}</span>
-          </Bouton>
-          <Bouton
-            variante={onglet_actif === 'utilisateurs' ? 'principal' : 'secondaire'}
-            taille="sm"
-            onClick={() => definir_onglet_actif('utilisateurs')}
-          >
-            <Users className="w-4 h-4" />
-            <span>{t_ui("Utilisateurs globaux ({p0})", { p0: utilisateurs_globaux.length })}</span>
-          </Bouton>
-          <Bouton
-            variante={onglet_actif === 'marque' ? 'principal' : 'secondaire'}
-            taille="sm"
-            onClick={() => definir_onglet_actif('marque')}
-          >
-            <Palette className="w-4 h-4" />
-            <span>{t_ui("Identité & Marque blanche")}</span>
-          </Bouton>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {(section_plateforme_active === 'apercu' ||
+            section_plateforme_active === 'etablissements') && (
+            <Bouton
+              variante="principal"
+              taille="sm"
+              onClick={() => definir_modale_nouvel_etablissement_ouverte(true)}
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t_ui("Déployer un établissement")}</span>
+            </Bouton>
+          )}
+          {section_plateforme_active === 'dons' && (
+            <Bouton
+              variante="principal"
+              taille="sm"
+              onClick={() => definir_modale_don_ouverte(true)}
+            >
+              <Heart className="w-4 h-4" />
+              <span>{t_ui("Faire un don / Soutenir")}</span>
+            </Bouton>
+          )}
           <Bouton
             variante="secondaire"
             taille="sm"
@@ -1045,10 +1033,10 @@ export const VueAdministrationPlateforme: React.FC = () => {
             />
             <span>{t_ui("Actualiser")}</span>
           </Bouton>
-        </nav>
+        </div>
       </div>
 
-      {onglet_actif === 'reseau' ? (
+      {section_plateforme_active === 'apercu' ? (
         <>
           {/* Indicateurs clés de performance (KPI) — Grille équilibrée 4×2 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -1056,11 +1044,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                if (indicateurs.nombre_paiements_attente > 0) {
-                  definir_filtre_paiement_saas((prev) =>
-                    prev === 'EN_ATTENTE_PAIEMENT' ? 'TOUS' : 'EN_ATTENTE_PAIEMENT'
-                  );
-                }
+                definir_section_plateforme_active('paiements');
               }}
               className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
                 indicateurs.nombre_paiements_attente > 0
@@ -1255,7 +1239,7 @@ export const VueAdministrationPlateforme: React.FC = () => {
                 <Bouton
                   variante="secondaire"
                   taille="sm"
-                  onClick={() => definir_filtre_paiement_saas('EN_ATTENTE_PAIEMENT')}
+                  onClick={() => definir_section_plateforme_active('paiements')}
                 >
                   <Clock className="w-3.5 h-3.5 text-amber-600" />
                   <span>
@@ -1276,6 +1260,15 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </div>
           </Carte>
 
+          <PanneauAnalytiquePlateforme
+            etablissements={etablissements_reseau}
+            metriques={metriques_plateforme}
+            stats_funnel={stats_funnel}
+            sur_etablissement_relance={() => void charger_donnees_gouvernance()}
+          />
+        </>
+      ) : section_plateforme_active === 'paiements' ? (
+        <div className="space-y-4">
           {/* Panneau d'action rapide pour les demandes de paiement en attente */}
           {demandes_paiement_attente.length > 0 && (
             <Carte className="border-amber-300 dark:border-amber-800/80 bg-amber-50/40 dark:bg-amber-950/20 space-y-3">
@@ -1380,60 +1373,55 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </Carte>
           )}
 
-          {/* Sous-onglets internes du Réseau : Tableau / Analytique / Gouvernance */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-            {(
-              [
-                { id: 'tableau', label: 'Réseau & Établissements' },
-                { id: 'analytique', label: 'Analytique SaaS & Entonnoir' },
-                { id: 'gouvernance', label: 'Gouvernance, Santé & Audit' },
-              ] as { id: SousOngletReseau; label: string }[]
-            ).map((s_tab) => (
-              <button
-                key={s_tab.id}
-                type="button"
-                onClick={() => definir_sous_onglet_reseau(s_tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  sous_onglet_reseau === s_tab.id
-                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+          <PanneauGouvernancePlateforme
+            mode="paiements"
+            etablissements={etablissements_reseau}
+            utilisateurs_globaux={utilisateurs_globaux}
+            paiements_saas={paiements_saas}
+            factures_saas={factures_saas}
+            codes_promo={codes_promo}
+            organisations={organisations}
+            types_config={types_config}
+            tutelles_config={tutelles_config}
+            modeles_config={modeles_config}
+            tickets={tickets_support}
+            annonces={annonces_plateforme}
+            audit_logs={audit_plateforme}
+            sauvegardes={sauvegardes_plateforme}
+            sessions_plateforme={sessions_plateforme}
+            tentatives_connexion={tentatives_connexion}
+            sante={sante_plateforme}
+            sur_rafraichir_tout={async () => {
+              await actualiser_donnees(true);
+            }}
+          />
+        </div>
+      ) : section_plateforme_active === 'etablissements' ? (
+        <div className="space-y-4">
+          {demandes_paiement_attente.length > 0 && (
+            <Carte
+              rembourrage="petit"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-amber-300 dark:border-amber-800/80 bg-amber-50/40 dark:bg-amber-950/20"
+            >
+              <div className="flex items-center gap-2 text-xs text-amber-900 dark:text-amber-100">
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>
+                  {t_ui("{p0} établissement(s) ont un paiement SaaS en attente de validation.", {
+                    p0: demandes_paiement_attente.length,
+                  })}
+                </span>
+              </div>
+              <Bouton
+                variante="secondaire"
+                taille="sm"
+                onClick={() => definir_section_plateforme_active('paiements')}
               >
-                {t_ui(s_tab.label)}
-              </button>
-            ))}
-          </div>
-
-          {sous_onglet_reseau === 'analytique' ? (
-            <PanneauAnalytiquePlateforme
-              etablissements={etablissements_reseau}
-              metriques={metriques_plateforme}
-              stats_funnel={stats_funnel}
-              sur_etablissement_relance={() => void charger_donnees_gouvernance()}
-            />
-          ) : sous_onglet_reseau === 'gouvernance' ? (
-            <PanneauGouvernancePlateforme
-              mode="gouvernance"
-              etablissements={etablissements_reseau}
-              utilisateurs_globaux={utilisateurs_globaux}
-              paiements_saas={paiements_saas}
-              factures_saas={factures_saas}
-              codes_promo={codes_promo}
-              organisations={organisations}
-              types_config={types_config}
-              tutelles_config={tutelles_config}
-              modeles_config={modeles_config}
-              tickets={tickets_support}
-              annonces={annonces_plateforme}
-              audit_logs={audit_plateforme}
-              sauvegardes={sauvegardes_plateforme}
-              sessions_plateforme={sessions_plateforme}
-              tentatives_connexion={tentatives_connexion}
-              sante={sante_plateforme}
-              sur_rafraichir_tout={charger_donnees_gouvernance}
-            />
-          ) : (
-            /* Tableau consolidé des établissements dans le monde */
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>{t_ui("Ouvrir Validation paiements")}</span>
+              </Bouton>
+            </Carte>
+          )}
+            {/* Tableau consolidé des établissements dans le monde */}
             <Carte rembourrage="aucun">
               <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -2053,7 +2041,6 @@ export const VueAdministrationPlateforme: React.FC = () => {
                 </div>
               )}
             </Carte>
-          )}
 
           {/* Portail universel de vérification QR multi-établissements */}
           <Carte className="space-y-3">
@@ -2123,9 +2110,9 @@ export const VueAdministrationPlateforme: React.FC = () => {
               )
             )}
           </Carte>
-        </>
-      ) : onglet_actif === 'forfaits' ? (
-        /* Onglet Forfaits & tarifs — Refonte visuelle complète */
+        </div>
+      ) : section_plateforme_active === 'forfaits' ? (
+        /* Section Forfaits & tarifs */
         <div className="space-y-6">
         <form onSubmit={enregistrer_tarifs_forfaits} className="space-y-5">
           <Carte className="space-y-5">
@@ -2372,32 +2359,162 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </div>
           </Carte>
         </form>
-
-          <PanneauGouvernancePlateforme
-            mode="facturation"
-            etablissements={etablissements_reseau}
-            utilisateurs_globaux={utilisateurs_globaux}
-            paiements_saas={paiements_saas}
-            factures_saas={factures_saas}
-            codes_promo={codes_promo}
-            organisations={organisations}
-            types_config={types_config}
-            tutelles_config={tutelles_config}
-            modeles_config={modeles_config}
-            tickets={tickets_support}
-            annonces={annonces_plateforme}
-            audit_logs={audit_plateforme}
-            sauvegardes={sauvegardes_plateforme}
-            sessions_plateforme={sessions_plateforme}
-            tentatives_connexion={tentatives_connexion}
-            sante={sante_plateforme}
-            sur_rafraichir_tout={async () => {
-              await actualiser_donnees(true);
-            }}
-          />
         </div>
-      ) : onglet_actif === 'utilisateurs' ? (
-        /* Onglet Utilisateurs globaux avec icônes d'action directes */
+      ) : section_plateforme_active === 'coupons' ? (
+        <PanneauGouvernancePlateforme
+          mode="coupons"
+          etablissements={etablissements_reseau}
+          utilisateurs_globaux={utilisateurs_globaux}
+          paiements_saas={paiements_saas}
+          factures_saas={factures_saas}
+          codes_promo={codes_promo}
+          organisations={organisations}
+          types_config={types_config}
+          tutelles_config={tutelles_config}
+          modeles_config={modeles_config}
+          tickets={tickets_support}
+          annonces={annonces_plateforme}
+          audit_logs={audit_plateforme}
+          sauvegardes={sauvegardes_plateforme}
+          sessions_plateforme={sessions_plateforme}
+          tentatives_connexion={tentatives_connexion}
+          sante={sante_plateforme}
+          sur_rafraichir_tout={async () => {
+            await actualiser_donnees(true);
+          }}
+        />
+      ) : section_plateforme_active === 'tickets' ? (
+        <PanneauGouvernancePlateforme
+          mode="tickets"
+          etablissements={etablissements_reseau}
+          utilisateurs_globaux={utilisateurs_globaux}
+          paiements_saas={paiements_saas}
+          factures_saas={factures_saas}
+          codes_promo={codes_promo}
+          organisations={organisations}
+          types_config={types_config}
+          tutelles_config={tutelles_config}
+          modeles_config={modeles_config}
+          tickets={tickets_support}
+          annonces={annonces_plateforme}
+          audit_logs={audit_plateforme}
+          sauvegardes={sauvegardes_plateforme}
+          sessions_plateforme={sessions_plateforme}
+          tentatives_connexion={tentatives_connexion}
+          sante={sante_plateforme}
+          sur_rafraichir_tout={charger_donnees_gouvernance}
+        />
+      ) : section_plateforme_active === 'annonces' ? (
+        <PanneauGouvernancePlateforme
+          mode="annonces"
+          etablissements={etablissements_reseau}
+          utilisateurs_globaux={utilisateurs_globaux}
+          paiements_saas={paiements_saas}
+          factures_saas={factures_saas}
+          codes_promo={codes_promo}
+          organisations={organisations}
+          types_config={types_config}
+          tutelles_config={tutelles_config}
+          modeles_config={modeles_config}
+          tickets={tickets_support}
+          annonces={annonces_plateforme}
+          audit_logs={audit_plateforme}
+          sauvegardes={sauvegardes_plateforme}
+          sessions_plateforme={sessions_plateforme}
+          tentatives_connexion={tentatives_connexion}
+          sante={sante_plateforme}
+          sur_rafraichir_tout={charger_donnees_gouvernance}
+        />
+      ) : section_plateforme_active === 'dons' ? (
+        <div className="space-y-4">
+          <Carte className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <Heart className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                    {t_ui("Soutenir la plateforme {p0}", { p0: configuration_plateforme.nom_plateforme })}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
+                    {t_ui("Les contributions volontaires permettent d’héberger l’infrastructure multi-pays, d’améliorer les modules pédagogiques et d’accompagner les écoles à faibles ressources.")}
+                  </p>
+                </div>
+              </div>
+              <Bouton
+                variante="principal"
+                taille="sm"
+                onClick={() => definir_modale_don_ouverte(true)}
+              >
+                <Heart className="w-4 h-4" />
+                <span>{t_ui("Ouvrir le module de don")}</span>
+              </Bouton>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 mb-1">
+                  {t_ui("Contact coordination & reçus")}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400 font-mono">
+                  {configuration_plateforme.courriel_support} · {configuration_plateforme.telephone_support}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 mb-1">
+                  {t_ui("Suivi financier")}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  {t_ui("Aucun registre serveur de dons n’est encore branché sur cette instance. Utilisez le module officiel de don pour afficher les coordonnées de paiement configurées.")}
+                </div>
+              </div>
+            </div>
+          </Carte>
+        </div>
+      ) : section_plateforme_active === 'audit' ? (
+        <PanneauGouvernancePlateforme
+          mode="audit"
+          etablissements={etablissements_reseau}
+          utilisateurs_globaux={utilisateurs_globaux}
+          paiements_saas={paiements_saas}
+          factures_saas={factures_saas}
+          codes_promo={codes_promo}
+          organisations={organisations}
+          types_config={types_config}
+          tutelles_config={tutelles_config}
+          modeles_config={modeles_config}
+          tickets={tickets_support}
+          annonces={annonces_plateforme}
+          audit_logs={audit_plateforme}
+          sauvegardes={sauvegardes_plateforme}
+          sessions_plateforme={sessions_plateforme}
+          tentatives_connexion={tentatives_connexion}
+          sante={sante_plateforme}
+          sur_rafraichir_tout={charger_donnees_gouvernance}
+        />
+      ) : section_plateforme_active === 'sante' ? (
+        <PanneauGouvernancePlateforme
+          mode="sante"
+          etablissements={etablissements_reseau}
+          utilisateurs_globaux={utilisateurs_globaux}
+          paiements_saas={paiements_saas}
+          factures_saas={factures_saas}
+          codes_promo={codes_promo}
+          organisations={organisations}
+          types_config={types_config}
+          tutelles_config={tutelles_config}
+          modeles_config={modeles_config}
+          tickets={tickets_support}
+          annonces={annonces_plateforme}
+          audit_logs={audit_plateforme}
+          sauvegardes={sauvegardes_plateforme}
+          sessions_plateforme={sessions_plateforme}
+          tentatives_connexion={tentatives_connexion}
+          sante={sante_plateforme}
+          sur_rafraichir_tout={charger_donnees_gouvernance}
+        />
+      ) : section_plateforme_active === 'utilisateurs' ? (
+        /* Section Utilisateurs globaux avec icônes d'action directes */
         <div className="space-y-4">
           <Carte className="space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -3104,9 +3221,29 @@ export const VueAdministrationPlateforme: React.FC = () => {
             </div>
           </Carte>
 
-          <div className="lg:col-span-12">
+          <div className="lg:col-span-12 space-y-4">
             <PanneauGouvernancePlateforme
               mode="marque_drapeaux"
+              etablissements={etablissements_reseau}
+              utilisateurs_globaux={utilisateurs_globaux}
+              paiements_saas={paiements_saas}
+              factures_saas={factures_saas}
+              codes_promo={codes_promo}
+              organisations={organisations}
+              types_config={types_config}
+              tutelles_config={tutelles_config}
+              modeles_config={modeles_config}
+              tickets={tickets_support}
+              annonces={annonces_plateforme}
+              audit_logs={audit_plateforme}
+              sauvegardes={sauvegardes_plateforme}
+              sessions_plateforme={sessions_plateforme}
+              tentatives_connexion={tentatives_connexion}
+              sante={sante_plateforme}
+              sur_rafraichir_tout={charger_donnees_gouvernance}
+            />
+            <PanneauGouvernancePlateforme
+              mode="configuration"
               etablissements={etablissements_reseau}
               utilisateurs_globaux={utilisateurs_globaux}
               paiements_saas={paiements_saas}

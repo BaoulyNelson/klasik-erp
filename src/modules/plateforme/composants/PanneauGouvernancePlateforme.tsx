@@ -68,7 +68,14 @@ type ModePanneauGouvernance =
   | 'facturation'
   | 'gouvernance'
   | 'securite'
-  | 'marque_drapeaux';
+  | 'marque_drapeaux'
+  | 'paiements'
+  | 'coupons'
+  | 'tickets'
+  | 'annonces'
+  | 'audit'
+  | 'sante'
+  | 'configuration';
 
 interface ProprietesPanneauGouvernancePlateforme {
   mode: ModePanneauGouvernance;
@@ -276,10 +283,15 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
     );
   }
 
-  if (mode === 'facturation') {
+  const afficher_paiements = mode === 'facturation' || mode === 'paiements';
+  const afficher_coupons = mode === 'facturation' || mode === 'coupons';
+  const afficher_factures = mode === 'facturation' || mode === 'paiements';
+
+  if (afficher_paiements || afficher_coupons) {
     return (
       <div className="space-y-4 text-xs">
         {/* Paiements SaaS */}
+        {afficher_paiements && (
         <Carte className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2">
@@ -404,9 +416,11 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
             </div>
           )}
         </Carte>
+        )}
 
         {/* Codes Promo & Factures */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className={`grid grid-cols-1 ${afficher_coupons && afficher_factures ? 'lg:grid-cols-2' : ''} gap-4`}>
+          {afficher_coupons && (
           <Carte className="space-y-3">
             <div className="flex items-center gap-2 font-display font-bold">
               <Tag className="w-4 h-4 text-indigo-600" />
@@ -502,7 +516,9 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
               ))}
             </div>
           </Carte>
+          )}
 
+          {afficher_factures && (
           <Carte className="space-y-3">
             <div className="flex items-center gap-2 font-display font-bold">
               <FileText className="w-4 h-4 text-emerald-600" />
@@ -531,15 +547,61 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
               )}
             </div>
           </Carte>
+          )}
         </div>
       </div>
     );
   }
 
-  if (mode === 'securite') {
+  if (mode === 'securite' || mode === 'audit') {
+    const est_audit_complet = mode === 'audit';
     return (
       <div className="space-y-4 text-xs">
+        {/* Journal d'audit (mode audit uniquement ici) */}
+        {est_audit_complet && (
+          <Carte className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-display font-bold">
+                <FileText className="w-4 h-4 text-indigo-600" />
+                <span>{t_ui("Journal d'audit plateforme ({p0})", { p0: audit_logs.length })}</span>
+              </div>
+              <Bouton
+                type="button"
+                variante="secondaire"
+                taille="sm"
+                onClick={() => void telecharger_export_audit_plateforme_csv_api()}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{t_ui("Export CSV")}</span>
+              </Bouton>
+            </div>
+            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {audit_logs.length === 0 ? (
+                <div className="text-slate-500 py-4 text-center">
+                  {t_ui("Aucune entrée d'audit enregistrée.")}
+                </div>
+              ) : (
+                audit_logs.map((log) => (
+                  <div key={log.id} className="py-2">
+                    <div className="flex justify-between gap-2">
+                      <span className="font-semibold">{log.action}</span>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {new Date(log.horodatage).toLocaleString(locale)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {log.acteur_courriel} · {log.cible_type} ({log.cible_id})
+                      {log.motif ? ` · ${log.motif}` : ''}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </Carte>
+        )}
+
         {/* Rôles plateforme RBAC */}
+        {mode === 'securite' && (
         <Carte className="space-y-3">
           <div className="flex items-center gap-2 font-display font-bold">
             <ShieldCheck className="w-4 h-4 text-indigo-600" />
@@ -581,6 +643,7 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
               ))}
           </div>
         </Carte>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Sessions actives */}
@@ -659,11 +722,17 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
     );
   }
 
-  // Mode === 'gouvernance' : Organisations, Catalogue, Tickets, Annonces, Santé, Audit, Sauvegardes
+  const afficher_sante = mode === 'gouvernance' || mode === 'sante';
+  const afficher_config_org = mode === 'gouvernance' || mode === 'configuration';
+  const afficher_tickets = mode === 'gouvernance' || mode === 'tickets';
+  const afficher_annonces = mode === 'gouvernance' || mode === 'annonces';
+  const afficher_audit_gov = mode === 'gouvernance';
+  const afficher_sauvegardes = mode === 'gouvernance' || mode === 'sante';
+
   return (
     <div className="space-y-4 text-xs">
       {/* Santé technique réelle */}
-      {sante && (
+      {afficher_sante && sante && (
         <Carte className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-display font-bold">
@@ -720,6 +789,7 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
       )}
 
       {/* Organisations multi-campus + Types / Tutelles */}
+      {afficher_config_org && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Carte className="space-y-3">
           <div className="flex items-center gap-2 font-display font-bold">
@@ -878,9 +948,12 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
           </form>
         </Carte>
       </div>
+      )}
 
       {/* Tickets Support & Annonces Globales */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {(afficher_tickets || afficher_annonces) && (
+      <div className={`grid grid-cols-1 ${afficher_tickets && afficher_annonces ? 'lg:grid-cols-2' : ''} gap-4`}>
+        {afficher_tickets && (
         <Carte className="space-y-3">
           <div className="flex items-center gap-2 font-display font-bold">
             <MessageSquare className="w-4 h-4 text-indigo-600" />
@@ -944,7 +1017,9 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
             )}
           </div>
         </Carte>
+        )}
 
+        {afficher_annonces && (
         <Carte className="space-y-3">
           <div className="flex items-center gap-2 font-display font-bold">
             <Megaphone className="w-4 h-4 text-amber-600" />
@@ -1045,10 +1120,14 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
             ))}
           </div>
         </Carte>
+        )}
       </div>
+      )}
 
       {/* Audit Plateforme & Sauvegardes / RGPD */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {(afficher_audit_gov || afficher_sauvegardes) && (
+      <div className={`grid grid-cols-1 ${afficher_audit_gov && afficher_sauvegardes ? 'lg:grid-cols-2' : ''} gap-4`}>
+        {afficher_audit_gov && (
         <Carte className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-display font-bold">
@@ -1082,7 +1161,9 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
             ))}
           </div>
         </Carte>
+        )}
 
+        {afficher_sauvegardes && (
         <Carte className="space-y-3">
           <div className="flex items-center gap-2 font-display font-bold">
             <Database className="w-4 h-4 text-emerald-600" />
@@ -1148,7 +1229,9 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
             ))}
           </div>
         </Carte>
+        )}
       </div>
+      )}
     </div>
   );
 };

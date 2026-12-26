@@ -413,7 +413,9 @@ def utilisateur_a_permission_etablissement(utilisateur, etablissement_id: str, p
     # Sans affiliation directe sur l'établissement, le Super-Admin plateforme n'accède aux données
     # métier que dans le strict cadre d'une session de support exceptionnel approuvée par l'établissement
     # et uniquement en lecture seule.
-    if getattr(utilisateur, "est_super_admin_plateforme", False):
+    if getattr(utilisateur, "est_super_admin_plateforme", False) or getattr(
+        utilisateur, "is_superuser", False
+    ):
         if permission in {"plateforme:gerer", "profil:voir"}:
             return True
         if permission in PERMISSIONS_SUPPORT_EXCEPTIONNEL_LECTURE and obtenir_session_support_active(

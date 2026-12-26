@@ -1690,6 +1690,7 @@ def creer_etablissement_complet_vue(request):
         categorie="CONFIG",
     )
 
+    proprietaire = Utilisateur.objects.prefetch_related("affiliations").get(pk=proprietaire.pk)
     etabs_affilies = Etablissement.objects.filter(
         affiliations_utilisateurs__utilisateur=proprietaire,
         est_supprime=False,
