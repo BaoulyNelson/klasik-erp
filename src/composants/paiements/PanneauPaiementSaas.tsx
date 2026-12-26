@@ -13,6 +13,8 @@ import { t_ui, utiliserTraduction } from '../../configuration/internationalisati
 import { EST_MODE_DEMO } from '../../configuration/mode_demo';
 import {
   calculer_conversion_moyen_paiement,
+  CATALOGUE_MOYENS_ABONNEMENT_SAAS,
+  CATALOGUE_MOYENS_EN_LIGNE_SAAS,
   CATALOGUE_MOYENS_INSTANTANES_DON,
   CATALOGUE_MOYENS_PAIEMENT_SAAS,
   DefinitionMoyenPaiementSaas,
@@ -42,6 +44,8 @@ interface ProprietesPanneauPaiementSaas {
   payeur_detail?: string;
   nom_plateforme?: string;
   inclure_paiement_instantane?: boolean;
+  inclure_en_ligne_saas?: boolean;
+  mode_creation_assistant?: boolean;
   id_moyen_initial?: IdentifiantMoyenPaiementSaas | string;
   reference_initiale?: string;
   recu_initial?: DonneesRecuPaiementSaas | null;
@@ -69,6 +73,8 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
   payeur_detail,
   nom_plateforme = 'Klasik ERP',
   inclure_paiement_instantane = false,
+  inclure_en_ligne_saas = false,
+  mode_creation_assistant = false,
   id_moyen_initial,
   reference_initiale = '',
   recu_initial = null,
@@ -79,12 +85,25 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
   sur_continuer_instantane,
   sur_confirmer,
 }) => {
-  const { langue: langue_active } = utiliserTraduction();
+  const { langue: langue_active, locale } = utiliserTraduction();
   const peut_simuler_dev_test = EST_MODE_DEMO || Boolean(import.meta.env.DEV);
 
+  const resoudre_moyen_saas = (id_ou_nom?: string | null): DefinitionMoyenPaiementSaas => {
+    if (inclure_en_ligne_saas && !inclure_paiement_instantane) {
+      const propre = (id_ou_nom ?? '').trim().toUpperCase();
+      return (
+        CATALOGUE_MOYENS_ABONNEMENT_SAAS.find(
+          (m) => m.id === propre || m.nom.toUpperCase() === propre
+        ) ?? CATALOGUE_MOYENS_ABONNEMENT_SAAS[0]
+      );
+    }
+    return obtenir_moyen_paiement_saas(id_ou_nom);
+  };
+
   const [id_moyen, definir_id_moyen] = useState<IdentifiantMoyenPaiementSaas>(() => {
-    if (id_moyen_initial) return obtenir_moyen_paiement_saas(id_moyen_initial).id;
-    return inclure_paiement_instantane ? 'CARTE_BANCAIRE' : CATALOGUE_MOYENS_PAIEMENT_SAAS[0].id;
+    if (id_moyen_initial) return resoudre_moyen_saas(id_moyen_initial).id;
+    if (inclure_paiement_instantane || inclure_en_ligne_saas) return 'CARTE_BANCAIRE';
+    return CATALOGUE_MOYENS_PAIEMENT_SAAS[0].id;
   });
   const [reference, definir_reference] = useState<string>(reference_initiale);
   const [simuler_confirmation, definir_simuler_confirmation] = useState<boolean>(false);
@@ -93,9 +112,10 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
 
   useEffect(() => {
     if (id_moyen_initial) {
-      definir_id_moyen(obtenir_moyen_paiement_saas(id_moyen_initial).id);
+      definir_id_moyen(resoudre_moyen_saas(id_moyen_initial).id);
     }
-  }, [id_moyen_initial]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id_moyen_initial, inclure_en_ligne_saas, inclure_paiement_instantane]);
 
   useEffect(() => {
     if (reference_initiale && !reference) {
@@ -107,9 +127,22 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
     definir_recu_genere(recu_initial);
   }, [recu_initial]);
 
-  const moyen_actif = useMemo(() => obtenir_moyen_paiement_saas(id_moyen), [id_moyen]);
+  const moyen_actif = useMemo(
+    () => resoudre_moyen_saas(id_moyen),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [id_moyen, inclure_en_ligne_saas, inclure_paiement_instantane]
+  );
+  const est_canal_en_ligne_saas =
+    inclure_en_ligne_saas &&
+    !inclure_paiement_instantane &&
+    (moyen_actif.id === 'CARTE_BANCAIRE' || moyen_actif.id === 'PAYPAL');
   const est_canal_instantane =
-    inclure_paiement_instantane && moyen_actif.categorie === 'INSTANTANE';
+    (inclure_paiement_instantane && moyen_actif.categorie === 'INSTANTANE') ||
+    est_canal_en_ligne_saas;
+  const montant_usd_formate = `${montant_usd.toLocaleString(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} USD`;
 
   const conversion_active = useMemo(
     () => calculer_conversion_moyen_paiement(montant_usd, moyen_actif, langue_active),
@@ -269,20 +302,67 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
         </div>
       )}
 
-      {/* Groupe 2 : Mobile Money & virements bancaires (Haïti / USD) */}
+      {/* Groupe 2 : Mobile Money & virements bancaires (Haïti / USD) ou 9 canaux SaaS */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-semibold text-slate-900 dark:text-slate-100">
             {inclure_paiement_instantane
               ? t_ui("Mobile Money & virements bancaires (Haïti / USD)")
-              : t_ui("Choisissez votre moyen de paiement (7 canaux)")}
+              : inclure_en_ligne_saas
+                ? t_ui("Choisissez votre moyen de paiement ({p0} canaux)", {
+                    p0: CATALOGUE_MOYENS_ABONNEMENT_SAAS.length,
+                  })
+                : t_ui("Choisissez votre moyen de paiement (7 canaux)")}
           </span>
           {!inclure_paiement_instantane && (
             <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-              {t_ui("Montant de base :")} {montant_usd.toFixed(2)} USD
+              {t_ui("Montant de base :")} {montant_usd_formate}
             </span>
           )}
         </div>
+
+        {inclure_en_ligne_saas && !inclure_paiement_instantane && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {CATALOGUE_MOYENS_EN_LIGNE_SAAS.map((moyen) => {
+              const actif = moyen.id === moyen_actif.id;
+              return (
+                <button
+                  key={moyen.id}
+                  type="button"
+                  disabled={desactive || occupe}
+                  onClick={() => selectionner_moyen(moyen)}
+                  className={`text-left p-2.5 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer disabled:opacity-60 ${
+                    actif
+                      ? 'border-indigo-600 bg-indigo-50/70 dark:border-indigo-400 dark:bg-indigo-950/40'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  <LogoMoyenPaiement moyen={moyen} taille="md" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {t_ui(moyen.nom)}
+                        {moyen.sous_titre && moyen.id === 'CARTE_BANCAIRE'
+                          ? ` (${t_ui(moyen.sous_titre)})`
+                          : ''}
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums shrink-0">
+                        {montant_usd_formate}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="truncate">{t_ui(moyen.type_operation)}</span>
+                      <span className="truncate shrink-0 font-medium text-emerald-700 dark:text-emerald-400">
+                        {moyen.id === 'CARTE_BANCAIRE' ? 'Stripe' : 'PayPal'}
+                      </span>
+                    </div>
+                  </div>
+                  {actif && <Check className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {CATALOGUE_MOYENS_PAIEMENT_SAAS.map((moyen) => {
@@ -329,7 +409,9 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
             <span className="font-semibold text-slate-900 dark:text-slate-100">
-              {t_ui("Récapitulatif du don en ligne")}
+              {est_canal_en_ligne_saas
+                ? t_ui("Récapitulatif du paiement en ligne")
+                : t_ui("Récapitulatif du don en ligne")}
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
               <Lock className="w-3 h-3" />
@@ -350,7 +432,7 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">{t_ui("Montant facturé")}</span>
                 <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
-                  {montant_usd.toFixed(2)} USD
+                  {montant_usd_formate}
                 </span>
               </div>
               <p className="text-slate-600 dark:text-slate-400 leading-relaxed pt-1">
@@ -367,7 +449,17 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
               disabled={desactive || occupe || montant_usd <= 0}
               onClick={() => void executer_continuation_instantanee()}
             >
-              <span>{t_ui("Continuer vers le paiement")}</span>
+              <span>
+                {est_canal_en_ligne_saas
+                  ? mode_creation_assistant
+                    ? moyen_actif.id === 'CARTE_BANCAIRE'
+                      ? t_ui("Continuer avec Stripe (à l’étape finale)")
+                      : t_ui("Continuer avec PayPal (à l’étape finale)")
+                    : moyen_actif.id === 'CARTE_BANCAIRE'
+                      ? t_ui("Continuer vers Stripe Checkout")
+                      : t_ui("Continuer vers PayPal Checkout")
+                  : t_ui("Continuer vers le paiement")}
+              </span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Bouton>
           </div>

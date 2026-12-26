@@ -42,7 +42,12 @@ export interface DefinitionMoyenPaiementSaas {
   categorie: CategorieMoyenPaiement;
   devise: DeviseMoyenPaiement;
   taux_usd: number;
-  type_operation: 'Paiement' | "Approbation de l'agent" | 'Paiement instantané';
+  type_operation:
+    | 'Paiement'
+    | "Approbation de l'agent"
+    | 'Paiement instantané'
+    | 'Paiement instantané par carte'
+    | 'Compte PayPal ou carte';
   fichier_logo: string;
   fichiers_repli?: string[];
   monogramme: string;
@@ -286,6 +291,45 @@ export const CATALOGUE_MOYENS_PAIEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
     instructions:
       'Envoyez le transfert ZELLE USD vers elconquistadorbaoulyn@gmail.com (Titulaire : Baouly), puis saisissez votre référence (PAY-...).',
   },
+];
+
+export const CATALOGUE_MOYENS_EN_LIGNE_SAAS: DefinitionMoyenPaiementSaas[] = [
+  {
+    id: 'CARTE_BANCAIRE',
+    nom: 'Carte bancaire',
+    sous_titre: 'Stripe — Visa / Mastercard',
+    categorie: 'INSTANTANE',
+    devise: 'USD',
+    taux_usd: 1.0,
+    type_operation: 'Paiement instantané par carte',
+    fichier_logo: 'visa-mastercard.svg',
+    monogramme: 'CB',
+    couleur_badge: '#0F172A',
+    coordonnees_resume: 'Stripe Checkout — Visa / Mastercard (USD)',
+    instructions:
+      'Redirection vers la session sécurisée Stripe Checkout. Votre abonnement est activé automatiquement dès la confirmation du webhook Stripe.',
+  },
+  {
+    id: 'PAYPAL',
+    nom: 'PayPal',
+    sous_titre: 'Compte PayPal ou carte',
+    categorie: 'INSTANTANE',
+    devise: 'USD',
+    taux_usd: 1.0,
+    type_operation: 'Compte PayPal ou carte',
+    fichier_logo: 'paypal.svg',
+    fichiers_repli: ['paypal.png'],
+    monogramme: 'PP',
+    couleur_badge: '#003087',
+    coordonnees_resume: 'PayPal Checkout (USD)',
+    instructions:
+      'Lancez le flux sécurisé PayPal Checkout. Votre abonnement est activé automatiquement dès la validation du paiement PayPal.',
+  },
+];
+
+export const CATALOGUE_MOYENS_ABONNEMENT_SAAS: DefinitionMoyenPaiementSaas[] = [
+  ...CATALOGUE_MOYENS_EN_LIGNE_SAAS,
+  ...CATALOGUE_MOYENS_PAIEMENT_SAAS,
 ];
 
 export const CATALOGUE_TOUS_MOYENS_DON: DefinitionMoyenPaiementSaas[] = [

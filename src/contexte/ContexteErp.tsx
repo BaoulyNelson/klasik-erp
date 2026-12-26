@@ -926,7 +926,11 @@ interface ValeurContexteErp {
     nouvelles_unites: UniteAcademique[],
     nouveaux_elements: ElementPedagogique[],
     compte_fondateur?: SaisieFondateurEtablissement,
-    options?: { simuler_confirmation?: boolean; rattacher_compte_existant?: boolean }
+    options?: {
+      simuler_confirmation?: boolean;
+      rattacher_compte_existant?: boolean;
+      sur_etablissement_cree?: (etablissement: ConfigurationEtablissement) => void;
+    }
   ) => Promise<boolean>;
   supprimer_etablissement: (
     id_etablissement: string,
@@ -3057,7 +3061,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       nouvelles_unites: UniteAcademique[],
       nouveaux_elements: ElementPedagogique[],
       compte_fondateur?: SaisieFondateurEtablissement,
-      options?: { simuler_confirmation?: boolean; rattacher_compte_existant?: boolean }
+      options?: {
+        simuler_confirmation?: boolean;
+        rattacher_compte_existant?: boolean;
+        sur_etablissement_cree?: (etablissement: ConfigurationEtablissement) => void;
+      }
     ): Promise<boolean> => {
       if (!etablissement.nom.trim() || etablissement.nom.trim().length < 2) {
         ajouter_toast({
@@ -3094,10 +3102,14 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return false;
       }
+      const est_paiement_en_ligne_saas =
+        etablissement.moyen_paiement_saas === 'CARTE_BANCAIRE' ||
+        etablissement.moyen_paiement_saas === 'PAYPAL';
       if (
         etablissement.offre_saas !== 'Gratuit' &&
         (etablissement.statut_abonnement_saas === 'PAYE' ||
           etablissement.statut_abonnement_saas === 'EN_ATTENTE_PAIEMENT') &&
+        !est_paiement_en_ligne_saas &&
         !(etablissement.reference_paiement_saas ?? '').trim()
       ) {
         ajouter_toast({
@@ -3316,6 +3328,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                   }),
             variante: 'success',
           });
+          options?.sur_etablissement_cree?.(etab_serveur);
           return true;
         } catch (err) {
           ajouter_toast({

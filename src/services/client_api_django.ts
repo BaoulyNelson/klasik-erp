@@ -1111,6 +1111,66 @@ export async function rembourser_paiement_saas_api(id: string, motif: string): P
   });
 }
 
+export interface ReponseSessionPaiementEnLigne {
+  provider: 'stripe' | 'paypal';
+  session_id?: string;
+  order_id?: string;
+  checkout_url: string;
+  reference: string;
+  montant_usd_net: number;
+}
+
+export function est_url_checkout_securisee(url?: string | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function creer_session_paiement_en_ligne_api(
+  id_etablissement: string,
+  payload: {
+    offre_saas: string;
+    moyen_paiement_saas: 'CARTE_BANCAIRE' | 'PAYPAL';
+    code_promo?: string;
+    success_url?: string;
+    cancel_url?: string;
+  }
+): Promise<ReponseSessionPaiementEnLigne> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/creer-session-paiement-en-ligne/`,
+    {
+      methode: 'POST',
+      id_etablissement,
+      corps: payload,
+    }
+  );
+}
+
+export async function capturer_paiement_paypal_api(
+  id_etablissement: string,
+  order_id: string
+): Promise<ConfigurationEtablissement> {
+  return requete_api(
+    `/api/etablissements/${encodeURIComponent(id_etablissement)}/capturer-paypal/`,
+    {
+      methode: 'POST',
+      id_etablissement,
+      corps: { order_id },
+    }
+  );
+}
+
 export async function lister_factures_saas_api(): Promise<FactureSaas[]> {
   return lister_tout_api('/api/plateforme/factures-saas/');
 }

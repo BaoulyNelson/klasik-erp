@@ -46,7 +46,9 @@ import {
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import {
   charger_catalogue_configuration_api,
+  creer_session_paiement_en_ligne_api,
   est_mode_backend_actif,
+  est_url_checkout_securisee,
   lister_organisations_reseau_api,
   lister_tout_api,
   suivre_evenement_funnel_api,
@@ -309,11 +311,14 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   const etape3_valide =
     annee_academique.trim().length >= 4 && libelle_periode.trim().length >= 2;
   const etape4_valide = demarrer_vierge || nom_unite_defaut.trim().length >= 2;
+  const est_moyen_en_ligne_saas =
+    moyen_paiement_saas === 'CARTE_BANCAIRE' || moyen_paiement_saas === 'PAYPAL';
   const etape5_valide =
     frais_inscription_pivot_htg >= 0 &&
     frais_scolarite_pivot_htg >= 0 &&
     (offre_saas === 'Gratuit' ||
       (mode_activation_saas === 'ESSAI_14J' && !essai_gratuit_deja_utilise) ||
+      est_moyen_en_ligne_saas ||
       reference_paiement_saas.trim().length >= 4);
 
   const courriel_admin_propre = courriel_admin.trim().toLowerCase();
@@ -562,6 +567,8 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       langue
     );
     const paiement_saisi = offre_saas !== 'Gratuit' && mode_activation_saas === 'PAYE';
+    const paiement_en_ligne =
+      paiement_saisi && (moyen_def.id === 'CARTE_BANCAIRE' || moyen_def.id === 'PAYPAL');
 
     const nouvel_etablissement: ConfigurationEtablissement & { code_promo?: string } = {
       id,
@@ -606,24 +613,28 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       statut_abonnement_saas:
         offre_saas === 'Gratuit'
           ? 'GRATUIT'
-          : paiement_saisi
-            ? simuler_paiement_dev
-              ? 'PAYE'
-              : 'EN_ATTENTE_PAIEMENT'
-            : 'ESSAI_14J',
+          : paiement_en_ligne
+            ? 'EN_ATTENTE_PAIEMENT'
+            : paiement_saisi
+              ? simuler_paiement_dev
+                ? 'PAYE'
+                : 'EN_ATTENTE_PAIEMENT'
+              : 'ESSAI_14J',
       date_fin_essai_saas:
         offre_saas !== 'Gratuit' && mode_activation_saas === 'ESSAI_14J'
           ? new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)
           : undefined,
-      reference_paiement_saas: paiement_saisi
-        ? reference_paiement_saas.trim() || `PAY-${Date.now().toString().slice(-6)}`
-        : undefined,
+      reference_paiement_saas:
+        paiement_saisi && !paiement_en_ligne
+          ? reference_paiement_saas.trim() || `PAY-${Date.now().toString().slice(-6)}`
+          : undefined,
       moyen_paiement_saas: paiement_saisi ? moyen_def.id : undefined,
       devise_paiement_saas: paiement_saisi ? moyen_def.devise : undefined,
       taux_change_paiement_saas: paiement_saisi ? moyen_def.taux_usd : undefined,
       montant_paiement_saas: paiement_saisi ? conversion_saas.montant_converti : undefined,
       coordonnees_paiement_saas: paiement_saisi ? moyen_def.coordonnees_resume : undefined,
-      date_paiement_saas: paiement_saisi ? new Date().toISOString() : undefined,
+      date_paiement_saas:
+        paiement_saisi && !paiement_en_ligne ? new Date().toISOString() : undefined,
       bloquer_documents_si_impaye: true,
       ...(id_organisation ? { id_organisation } : {}),
       ...(paiement_saisi && promo_valide ? { code_promo: promo_valide.code } : {}),
@@ -669,6 +680,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
 
     definir_creation_en_cours(true);
     try {
+      let etab_cree_serveur: ConfigurationEtablissement | null = null;
       const ok = await creer_etablissement_complet(
         nouvel_etablissement,
         demarrer_vierge ? [] : [nouvelle_unite],
@@ -680,8 +692,11 @@ export const ModaleNouvelEtablissement: React.FC = () => {
           mot_de_passe: mot_de_passe_admin.trim(),
         },
         {
-          simuler_confirmation: paiement_saisi && simuler_paiement_dev,
+          simuler_confirmation: paiement_saisi && !paiement_en_ligne && simuler_paiement_dev,
           rattacher_compte_existant: rattache_compte_existant,
+          sur_etablissement_cree: (etab) => {
+            etab_cree_serveur = etab;
+          },
         }
       );
       if (!ok) return;
@@ -694,6 +709,59 @@ export const ModaleNouvelEtablissement: React.FC = () => {
         code_pays,
         offre_saas,
       });
+
+      if (paiement_en_ligne) {
+        const etab_cible = etab_cree_serveur as ConfigurationEtablissement | null;
+        if (est_mode_backend_actif() && etab_cible) {
+          try {
+            const origine =
+              typeof window !== 'undefined' ? window.location.origin : '';
+            const session = await creer_session_paiement_en_ligne_api(etab_cible.id, {
+              offre_saas,
+              moyen_paiement_saas: moyen_def.id as 'CARTE_BANCAIRE' | 'PAYPAL',
+              ...(promo_valide?.code ? { code_promo: promo_valide.code } : {}),
+              ...(origine
+                ? {
+                    success_url: `${origine}/?paiement=succes&etab=${encodeURIComponent(etab_cible.id)}`,
+                    cancel_url: `${origine}/?paiement=annule&etab=${encodeURIComponent(etab_cible.id)}`,
+                  }
+                : {}),
+            });
+            if (est_url_checkout_securisee(session.checkout_url)) {
+              window.location.assign(session.checkout_url);
+              return;
+            }
+            ajouter_toast({
+              titre: t_ui("Session de paiement incomplète"),
+              description: t_ui(
+                "Votre établissement est créé en attente de paiement. Vous pourrez finaliser le règlement dans Paramètres."
+              ),
+              variante: 'warning',
+            });
+          } catch (err) {
+            ajouter_toast({
+              titre:
+                moyen_def.id === 'CARTE_BANCAIRE'
+                  ? t_ui("Passerelle Stripe non disponible")
+                  : t_ui("Passerelle PayPal non disponible"),
+              description:
+                err instanceof Error
+                  ? `${err.message} ${t_ui("Votre établissement reste prêt en attente de paiement dans Paramètres.")}`
+                  : t_ui("Votre établissement reste prêt en attente de paiement dans Paramètres."),
+              variante: 'warning',
+            });
+          }
+        } else {
+          ajouter_toast({
+            titre: t_ui("Paiement en ligne en attente"),
+            description: t_ui(
+              "La redirection Stripe / PayPal nécessite le backend actif et les clés serveur configurées."
+            ),
+            variante: 'warning',
+          });
+        }
+      }
+
       gerer_fermeture(true);
       definir_nom('');
       definir_code('');
@@ -1361,10 +1429,10 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                   >
                     <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1">
                       <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>{t_ui("Payer maintenant (7 moyens)")}</span>
+                      <span>{t_ui("Payer maintenant (9 moyens)")}</span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t_ui("Moncash, Natcash, Sogebank, Unibank, Zelle")}
+                      {t_ui("Stripe, PayPal, Moncash, Natcash, Sogebank, Unibank, Zelle")}
                     </div>
                   </button>
                 </div>
@@ -1430,6 +1498,8 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                       payeur_nom={nom.trim() || t_ui("Nouvel établissement")}
                       payeur_detail={courriel_admin.trim() || nom_pays_effectif}
                       nom_plateforme={configuration_plateforme.nom_plateforme}
+                      inclure_en_ligne_saas
+                      mode_creation_assistant
                       id_moyen_initial={moyen_paiement_saas}
                       reference_initiale={reference_paiement_saas}
                       recu_initial={recu_paiement_etape5}
@@ -1441,6 +1511,24 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                         if (!brouillon.confirme) {
                           definir_recu_paiement_etape5(null);
                         }
+                      }}
+                      sur_continuer_instantane={({ moyen, montant_usd }) => {
+                        definir_moyen_paiement_saas(moyen.id);
+                        definir_reference_paiement_saas('');
+                        definir_simuler_paiement_dev(false);
+                        definir_recu_paiement_etape5(null);
+                        ajouter_toast({
+                          titre:
+                            moyen.id === 'CARTE_BANCAIRE'
+                              ? t_ui("Stripe sélectionné")
+                              : t_ui("PayPal sélectionné"),
+                          description: `${montant_usd.toLocaleString(locale, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })} USD · ${t_ui("Redirection sécurisée après la création de l’établissement.")}`,
+                          variante: 'info',
+                        });
+                        definir_etape(6);
                       }}
                       sur_confirmer={({ moyen, reference, simuler_confirmation, recu }) => {
                         definir_moyen_paiement_saas(moyen.id);
@@ -1680,7 +1768,18 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                             'USD',
                             132
                           );
-                          const c = calculer_conversion_moyen_paiement(f.prix_mensuel_usd, m, langue);
+                          const montant_net = promo_valide
+                            ? promo_valide.montant_usd_net
+                            : f.prix_mensuel_usd;
+                          if (est_moyen_en_ligne_saas) {
+                            const nom_passerelle =
+                              m.id === 'CARTE_BANCAIRE' ? 'Stripe Checkout' : 'PayPal Checkout';
+                            return `${nom_passerelle} · ${montant_net.toLocaleString(locale, {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })} USD · ${t_ui('Redirection sécurisée après création')}`;
+                          }
+                          const c = calculer_conversion_moyen_paiement(montant_net, m, langue);
                           return `${m.nom} · ${c.montant_formate} · ${reference_paiement_saas || t_ui('Confirmé')}`;
                         })()
                       : t_ui("Essai gratuit 14 jours (paiement non encore encaissé)")}
@@ -1696,7 +1795,9 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                 {offre_saas === 'Gratuit'
                   ? t_ui("0 $/mois")
                   : mode_activation_saas === 'PAYE'
-                    ? t_ui("Payé")
+                    ? est_moyen_en_ligne_saas
+                      ? t_ui("Paiement en ligne")
+                      : t_ui("Payé")
                     : t_ui("Essai 14j")}
                 )
               </div>
