@@ -226,7 +226,7 @@ urlpatterns = [
     path("site-logo", servir_logo_site_dynamique, name="site-logo"),
     path("pwa-icon.svg", servir_icone_pwa, name="pwa-platform-icon"),
     re_path(
-        r"^(?P<nom_fichier>(?:sw\.js|registerSW\.js|manifest\.webmanifest|workbox-[A-Za-z0-9_-]+\.js|offline\.html|favicon\.ico|icon\.svg|apple-touch-icon\.png|pwa-192x192\.png|pwa-512x512\.png|pwa-maskable-512x512\.png|screenshot-wide\.png|screenshot-narrow\.png))$",
+        r"^(?P<nom_fichier>(?:sw\.js|registerSW\.js|manifest\.webmanifest|workbox-[A-Za-z0-9_-]+\.js|offline\.html|favicon\.ico|icon\.svg|apple-touch-icon\.png|logo\.png|pwa-192x192\.png|pwa-512x512\.png|pwa-maskable-512x512\.png|screenshot-wide\.png|screenshot-narrow\.png))$",
         servir_fichier_racine_pwa,
         name="pwa-root-file",
     ),

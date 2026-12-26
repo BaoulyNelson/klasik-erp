@@ -35,7 +35,7 @@ from comptes.models import (
     Utilisateur,
 )
 from comptes.totp import code_totp_pour_instant
-from config.settings import _construire_configuration_base_de_donnees
+from backends.config.settings import _construire_configuration_base_de_donnees
 from documents.models import DocumentOfficielEmis, JournalVerificationDocument
 from etablissements.models import (
     CodePromoSaas,

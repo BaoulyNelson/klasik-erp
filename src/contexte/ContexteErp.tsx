@@ -1817,19 +1817,15 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     } else {
       const lien_apple = document.createElement('link');
       lien_apple.rel = 'apple-touch-icon';
-      lien_apple.href = '/apple-touch-icon.png';
+      lien_apple.href = '/logo.png';
       document.head.appendChild(lien_apple);
 
       const lien_favicon = document.createElement('link');
       lien_favicon.rel = 'icon';
-      lien_favicon.href = '/favicon.ico';
+      lien_favicon.type = 'image/png';
+      lien_favicon.sizes = 'any';
+      lien_favicon.href = '/logo.png';
       document.head.appendChild(lien_favicon);
-
-      const lien_svg = document.createElement('link');
-      lien_svg.rel = 'icon';
-      lien_svg.type = 'image/svg+xml';
-      lien_svg.href = '/icon.svg?v=2';
-      document.head.appendChild(lien_svg);
     }
 
     let lien_manifeste = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');

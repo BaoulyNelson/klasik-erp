@@ -5,6 +5,7 @@ import gzip
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -30,7 +31,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backends"))
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backends.config.settings")
     from django.conf import settings
 
     database = settings.DATABASES["default"]

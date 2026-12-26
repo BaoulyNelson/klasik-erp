@@ -28,6 +28,7 @@ class PwaRootFilesMiddleware:
                 "/favicon.ico": "favicon.ico",
                 "/icon.svg": "icon.svg",
                 "/apple-touch-icon.png": "apple-touch-icon.png",
+                "/logo.png": "logo.png",
                 "/pwa-192x192.png": "pwa-192x192.png",
                 "/pwa-512x512.png": "pwa-512x512.png",
                 "/pwa-maskable-512x512.png": "pwa-maskable-512x512.png",

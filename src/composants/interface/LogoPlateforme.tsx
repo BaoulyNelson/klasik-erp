@@ -32,25 +32,20 @@ export const LogoPlateforme: React.FC<ProprietesLogoPlateforme> = ({
   utiliserTraduction();
   const classe_taille = CLASSE_TAILLE[taille];
 
-  if (configuration.url_logo) {
-    return (
-      <div
-        className={`${classe_taille} overflow-hidden bg-white dark:bg-slate-900 ring-1 ring-slate-200 dark:ring-slate-700 flex items-center justify-center shrink-0`}
-      >
-        <img
-          src={configuration.url_logo}
-          alt={configuration.nom_plateforme}
-          className="w-full h-full object-contain"
-        />
-      </div>
-    );
-  }
-
+  const source_logo = configuration.url_logo?.trim() || '/logo.png';
   return (
     <div
-      className={`${classe_taille} ${CLASSE_COULEUR[configuration.couleur_marque] ?? CLASSE_COULEUR.slate} flex items-center justify-center font-display font-bold shrink-0 select-none`}
+      className={`${classe_taille} overflow-hidden bg-white dark:bg-slate-900 ring-1 ring-slate-200 dark:ring-slate-700 flex items-center justify-center shrink-0`}
     >
-      {configuration.initiales_logo.slice(0, 3).toUpperCase() || 'K'}
+      <img
+        src={source_logo}
+        alt={configuration.nom_plateforme}
+        className="w-full h-full object-contain"
+        onError={(event) => {
+          event.currentTarget.onerror = null;
+          event.currentTarget.src = '/logo.png';
+        }}
+      />
     </div>
   );
 };

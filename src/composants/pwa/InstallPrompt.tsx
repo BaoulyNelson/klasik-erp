@@ -23,7 +23,7 @@ export const InstallPrompt: React.FC = () => {
   const position_basse =
     mode_affichage === 'espace_travail' ? 'bottom-20 md:bottom-5' : 'bottom-4 sm:bottom-6';
 
-  const source_icone = configuration_plateforme.url_logo?.trim() || '/pwa-192x192.png';
+  const source_icone = configuration_plateforme.url_logo?.trim() || '/logo.png';
 
   const gerer_clic_installer = async () => {
     if (est_installable) {
@@ -46,7 +46,7 @@ export const InstallPrompt: React.FC = () => {
             alt={configuration_plateforme.nom_plateforme}
             className="w-full h-full object-contain rounded-lg"
             onError={(e) => {
-              e.currentTarget.src = '/pwa-192x192.png';
+              e.currentTarget.src = '/logo.png';
             }}
           />
         </div>
