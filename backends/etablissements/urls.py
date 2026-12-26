@@ -25,6 +25,7 @@ from etablissements.views import (
     funnel_creation_statistiques_vue,
     metriques_plateforme_vue,
     sante_plateforme_vue,
+    statut_passerelles_dons_vue,
     valider_code_promo_vue,
 )
 
@@ -109,6 +110,7 @@ urlpatterns = [
     path("plateforme/valider-code-promo/", valider_code_promo_vue, name="plateforme-valider-promo"),
     path("plateforme/metriques/", metriques_plateforme_vue, name="plateforme-metriques"),
     path("plateforme/sante/", sante_plateforme_vue, name="plateforme-sante"),
+    path("plateforme/dons/statut/", statut_passerelles_dons_vue, name="plateforme-dons-statut"),
     path("plateforme/funnel-evenement/", enregistrer_evenement_funnel_vue, name="plateforme-funnel-evt"),
     path("plateforme/funnel/", funnel_creation_statistiques_vue, name="plateforme-funnel-stats"),
     path("etablissements/creer-complet/", creer_etablissement_complet_vue, name="etablissements-creer-complet"),

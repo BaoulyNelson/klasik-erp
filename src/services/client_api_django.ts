@@ -33,6 +33,7 @@ import {
   JournalAuditPlateforme,
   LivreBibliotheque,
   LotImportation,
+  StatutPasserellesDons,
   MessageCommunication,
   MetriquesPlateforme,
   ModeleConfigurationType,
@@ -1075,6 +1076,10 @@ export async function charger_metriques_plateforme_api(): Promise<MetriquesPlate
 
 export async function charger_sante_plateforme_api(): Promise<SantePlateforme> {
   return requete_api('/api/plateforme/sante/');
+}
+
+export async function charger_statut_passerelles_dons_api(): Promise<StatutPasserellesDons> {
+  return requete_api('/api/plateforme/dons/statut/');
 }
 
 export async function charger_funnel_statistiques_api(): Promise<StatsFunnelCreation> {

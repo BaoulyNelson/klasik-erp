@@ -45,7 +45,7 @@ export const ModaleDon: React.FC = () => {
         <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/60 dark:bg-rose-950/20 p-3.5 flex items-start gap-3">
           <Heart className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
           <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-            {t_ui("Votre contribution soutient le développement continu de l’infrastructure éducative, l’hébergement sécurisé et l’accès gratuit pour les écoles pilotes. Sélectionnez un montant en USD et l’un des 7 canaux ci-dessous.")}
+            {t_ui("Votre contribution soutient le développement continu de l’infrastructure éducative, l’hébergement sécurisé et l’accès gratuit pour les écoles pilotes. Choisissez un paiement instantané en USD ou un transfert local ci-dessous.")}
           </p>
         </div>
 
@@ -133,9 +133,10 @@ export const ModaleDon: React.FC = () => {
           </div>
         </div>
 
-        {/* Panneau unifié : 7 moyens, logos, coordonnées copiables, récapitulatif & reçu */}
+        {/* Panneau unifié : 4 canaux instantanés + 7 canaux locaux, logos officiels, coordonnées copiables & reçu */}
         <PanneauPaiementSaas
           type_operation_recu="DON"
+          inclure_paiement_instantane
           titre_objet={
             message_soutien.trim()
               ? `${t_ui("Don de soutien")} — ${message_soutien.trim()}`
@@ -146,6 +147,16 @@ export const ModaleDon: React.FC = () => {
           payeur_detail={donateur_courriel.trim() || undefined}
           nom_plateforme={configuration_plateforme.nom_plateforme}
           libelle_bouton_soumission={t_ui("Enregistrer ma contribution")}
+          sur_continuer_instantane={({ moyen, montant_usd: montant }) => {
+            ajouter_toast({
+              variante: 'info',
+              titre: t_ui("Passerelle de paiement en ligne requise"),
+              description: t_ui(
+                "Le canal {p0} ({p1} USD) nécessite l’activation de la passerelle serveur (Stripe / PayPal). Vous pouvez aussi choisir un transfert Mobile Money ou bancaire ci-dessous.",
+                { p0: t_ui(moyen.nom), p1: montant.toFixed(2) }
+              ),
+            });
+          }}
           sur_confirmer={({ moyen, reference, simuler_confirmation, recu }): DonneesRecuPaiementSaas => {
             ajouter_toast({
               variante: simuler_confirmation ? 'success' : 'info',

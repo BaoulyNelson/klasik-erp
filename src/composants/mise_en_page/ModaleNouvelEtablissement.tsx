@@ -76,6 +76,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     connecter_avec_google,
     utilisateur_actif,
     est_authentifie,
+    etablissements,
     utilisateurs,
     ajouter_toast,
   } = utiliserErp();
@@ -154,11 +155,20 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   );
   const ref_creation_terminee = useRef(false);
 
+  const essai_gratuit_deja_utilise =
+    est_authentifie &&
+    (Boolean(utilisateur_actif.essai_gratuit_utilise) ||
+      etablissements.some(
+        (e) =>
+          e.id_proprietaire === utilisateur_actif.id &&
+          (e.statut_abonnement_saas === 'ESSAI_14J' || Boolean(e.date_fin_essai_saas))
+      ));
+
   useEffect(() => {
     if (modale_nouvel_etablissement_ouverte) {
       ref_creation_terminee.current = false;
       definir_offre_saas(offre_saas_creation_selectionnee);
-      definir_mode_activation_saas('ESSAI_14J');
+      definir_mode_activation_saas(essai_gratuit_deja_utilise ? 'PAYE' : 'ESSAI_14J');
       definir_moyen_paiement_saas('MONCASH');
       definir_reference_paiement_saas('');
       definir_simuler_paiement_dev(false);
@@ -199,6 +209,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     modale_nouvel_etablissement_ouverte,
     offre_saas_creation_selectionnee,
     utilisateur_actif.est_super_admin_plateforme,
+    essai_gratuit_deja_utilise,
   ]);
 
   useEffect(() => {
@@ -302,7 +313,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     frais_inscription_pivot_htg >= 0 &&
     frais_scolarite_pivot_htg >= 0 &&
     (offre_saas === 'Gratuit' ||
-      mode_activation_saas === 'ESSAI_14J' ||
+      (mode_activation_saas === 'ESSAI_14J' && !essai_gratuit_deja_utilise) ||
       reference_paiement_saas.trim().length >= 4);
 
   const courriel_admin_propre = courriel_admin.trim().toLowerCase();
@@ -1313,18 +1324,30 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => definir_mode_activation_saas('ESSAI_14J')}
-                    className={`text-left p-2 rounded-lg border cursor-pointer ${
-                      mode_activation_saas === 'ESSAI_14J'
-                        ? 'border-amber-600 bg-white dark:bg-slate-900'
-                        : 'border-amber-200/70 dark:border-amber-800/60 bg-white/50 dark:bg-slate-950/40'
+                    disabled={essai_gratuit_deja_utilise}
+                    onClick={() => {
+                      if (!essai_gratuit_deja_utilise) definir_mode_activation_saas('ESSAI_14J');
+                    }}
+                    className={`text-left p-2 rounded-lg border ${
+                      essai_gratuit_deja_utilise
+                        ? 'opacity-60 cursor-not-allowed border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900/50'
+                        : mode_activation_saas === 'ESSAI_14J'
+                          ? 'cursor-pointer border-amber-600 bg-white dark:bg-slate-900'
+                          : 'cursor-pointer border-amber-200/70 dark:border-amber-800/60 bg-white/50 dark:bg-slate-950/40'
                     }`}
                   >
-                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                      {t_ui("Essai gratuit 14 jours")}
+                    <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+                      <span>{t_ui("Essai gratuit 14 jours")}</span>
+                      {essai_gratuit_deja_utilise && (
+                        <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          {t_ui("Déjà utilisé")}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t_ui("Sans paiement immédiat · statut marqué « Essai (non payé) »")}
+                      {essai_gratuit_deja_utilise
+                        ? t_ui("Un seul essai gratuit de 14 jours est accordé par propriétaire de compte.")
+                        : t_ui("Sans paiement immédiat · statut marqué « Essai (non payé) »")}
                     </div>
                   </button>
                   <button

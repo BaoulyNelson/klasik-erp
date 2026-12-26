@@ -13,6 +13,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.db import connection, transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -95,6 +96,24 @@ def _ip_client(request) -> str | None:
         return transmis.split(",")[0].strip()[:45] or None
     ip = str(request.META.get("REMOTE_ADDR") or "").strip()
     return ip[:45] if ip else None
+
+
+def _utilisateur_a_deja_utilise_essai(utilisateur: Utilisateur | None) -> bool:
+    if utilisateur is None:
+        return False
+    if bool(getattr(utilisateur, "essai_gratuit_utilise", False)):
+        return True
+    return Etablissement.objects.filter(proprietaire=utilisateur).filter(
+        Q(statut_abonnement_saas="ESSAI_14J") | Q(date_fin_essai_saas__isnull=False)
+    ).exists()
+
+
+def _marquer_essai_utilise(utilisateur: Utilisateur | None) -> None:
+    if utilisateur is None or getattr(utilisateur, "essai_gratuit_utilise", False):
+        return
+    utilisateur.essai_gratuit_utilise = True
+    utilisateur.date_essai_gratuit_utilise = timezone.now()
+    utilisateur.save(update_fields=["essai_gratuit_utilise", "date_essai_gratuit_utilise"])
 
 
 def _journaliser_plateforme(
@@ -532,9 +551,15 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             extra_updates["statut_abonnement_saas"] = "GRATUIT"
             extra_updates["date_fin_essai_saas"] = None
         elif nouvelle_offre and nouvelle_offre != etab.offre_saas:
-            if etab.date_fin_essai_saas is None and etab.statut_abonnement_saas in {"GRATUIT", "ESSAI_14J"}:
+            proprio_cible = etab.proprietaire or request.user
+            if (
+                etab.date_fin_essai_saas is None
+                and etab.statut_abonnement_saas in {"GRATUIT", "ESSAI_14J"}
+                and not _utilisateur_a_deja_utilise_essai(proprio_cible)
+            ):
                 extra_updates["statut_abonnement_saas"] = "ESSAI_14J"
                 extra_updates["date_fin_essai_saas"] = timezone.localdate() + timedelta(days=14)
+                _marquer_essai_utilise(proprio_cible)
             else:
                 extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
 
@@ -1378,6 +1403,87 @@ def sante_plateforme_vue(request):
     )
 
 
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def statut_passerelles_dons_vue(request):
+    """État en temps réel des passerelles de dons (Stripe / PayPal) — aucune clé secrète exposée."""
+    if not (
+        getattr(request.user, "est_super_admin_plateforme", False)
+        or a_permission_plateforme(request.user, "plateforme:facturation:gerer")
+        or a_permission_plateforme(request.user, "plateforme:securite:voir")
+    ):
+        raise PermissionDenied("Accès réservé à la Console Plateforme.")
+
+    stripe_public = str(
+        os.environ.get("STRIPE_PUBLISHABLE_KEY")
+        or os.environ.get("STRIPE_PUBLIC_KEY")
+        or getattr(settings, "STRIPE_PUBLISHABLE_KEY", "")
+        or ""
+    ).strip()
+    stripe_secret = str(
+        os.environ.get("STRIPE_SECRET_KEY")
+        or getattr(settings, "STRIPE_SECRET_KEY", "")
+        or ""
+    ).strip()
+    stripe_actif = bool(stripe_public and stripe_secret)
+    wallets_env = str(
+        os.environ.get("STRIPE_WALLETS")
+        or getattr(settings, "STRIPE_WALLETS", "")
+        or ""
+    ).strip()
+    if wallets_env:
+        stripe_portefeuilles = [w.strip() for w in wallets_env.split(",") if w.strip()]
+    else:
+        stripe_portefeuilles = ["Apple Pay", "Google Pay"] if stripe_actif else []
+
+    paypal_client_id = str(
+        os.environ.get("PAYPAL_CLIENT_ID")
+        or getattr(settings, "PAYPAL_CLIENT_ID", "")
+        or ""
+    ).strip()
+    paypal_secret = str(
+        os.environ.get("PAYPAL_CLIENT_SECRET")
+        or getattr(settings, "PAYPAL_CLIENT_SECRET", "")
+        or ""
+    ).strip()
+    paypal_env_raw = str(
+        os.environ.get("PAYPAL_MODE")
+        or os.environ.get("PAYPAL_ENV")
+        or getattr(settings, "PAYPAL_MODE", "sandbox")
+        or "sandbox"
+    ).strip().lower()
+    paypal_env = "live" if paypal_env_raw in {"live", "prod", "production"} else "sandbox"
+    paypal_actif = bool(paypal_client_id and paypal_secret)
+
+    devises_raw = str(
+        os.environ.get("DONATIONS_CURRENCIES")
+        or os.environ.get("DONATION_CURRENCIES")
+        or getattr(settings, "DONATIONS_CURRENCIES", "")
+        or ""
+    ).strip()
+    if devises_raw:
+        devises_actives = [d.strip().upper() for d in devises_raw.split(",") if d.strip()]
+    else:
+        devises_actives = ["USD"] if (stripe_actif or paypal_actif) else []
+
+    return Response(
+        {
+            "stripe": {
+                "actif": stripe_actif,
+                "cle_publique_configuree": bool(stripe_public),
+                "portefeuilles": stripe_portefeuilles,
+            },
+            "paypal": {
+                "actif": paypal_actif,
+                "environnement": paypal_env,
+            },
+            "devises_actives": devises_actives,
+            "historique_disponible": False,
+            "verifie_le": timezone.now().isoformat(),
+        }
+    )
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def enregistrer_evenement_funnel_vue(request):
@@ -1611,7 +1717,23 @@ def creer_etablissement_complet_vue(request):
             initiales_avatar=initiales,
         )
 
+    demande_essai_gratuit = offre != "Gratuit" and not paiement_initial_args
+    if demande_essai_gratuit and utilisateur_existant is not None:
+        if _utilisateur_a_deja_utilise_essai(utilisateur_existant):
+            return Response(
+                {
+                    "detail": (
+                        "Vous avez déjà bénéficié de votre essai gratuit de 14 jours sur un autre établissement. "
+                        "Choisissez le forfait Gratuit ou procédez au paiement d'un abonnement."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
     etablissement = serializer_etab.save(proprietaire=proprietaire)
+
+    if demande_essai_gratuit:
+        _marquer_essai_utilise(proprietaire)
 
     if paiement_initial_args:
         o_p, m_p, r_p, s_p, c_p = paiement_initial_args

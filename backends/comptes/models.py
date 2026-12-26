@@ -129,6 +129,8 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
     tentatives_connexion_echouees = models.PositiveIntegerField(default=0)
     verrouille_jusqua = models.DateTimeField(null=True, blank=True)
     ids_apprenants_lies = models.JSONField(default=list, blank=True)
+    essai_gratuit_utilise = models.BooleanField(default=False)
+    date_essai_gratuit_utilise = models.DateTimeField(null=True, blank=True)
     cree_le = models.DateTimeField(auto_now_add=True)
 
     objects = UtilisateurManager()

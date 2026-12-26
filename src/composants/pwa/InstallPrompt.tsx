@@ -37,7 +37,7 @@ export const InstallPrompt: React.FC = () => {
     <div
       role="region"
       aria-label={t_ui("Installer l’application")}
-      className={`no-print fixed ${position_basse} left-4 z-40 w-[calc(100vw-2rem)] max-w-[360px] rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-700 shadow-2xl p-4 text-slate-900 dark:text-slate-100`}
+      className={`no-print fixed ${position_basse} right-4 z-40 w-[calc(100vw-2rem)] max-w-[360px] rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-700 shadow-2xl p-4 text-slate-900 dark:text-slate-100`}
     >
       <div className="flex items-start gap-3">
         <div className="w-11 h-11 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800 p-1 flex items-center justify-center shrink-0 shadow-2xs overflow-hidden">
@@ -58,7 +58,7 @@ export const InstallPrompt: React.FC = () => {
                 {t_ui("Installer {p0}", { p0: configuration_plateforme.nom_plateforme })}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-                {t_ui("Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux.")}
+                {t_ui("Accès rapide en fenêtre dédiée sur Android, Windows, macOS ou Linux")}
               </p>
             </div>
             <button

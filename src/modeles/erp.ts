@@ -312,6 +312,7 @@ export interface CompteUtilisateur {
   verrouille_jusqua?: string;
   affiliations: AffiliationEtablissement[];
   ids_apprenants_lies?: string[]; // Pour les comptes Parents ou Apprenants
+  essai_gratuit_utilise?: boolean;
 }
 
 export interface UtilisateurPlateforme {
@@ -1281,4 +1282,19 @@ export interface ResultatVerificationDocumentPublic {
   autorite_tutelle: string;
   code_pays?: string;
   verifications_totales?: number;
+}
+
+export interface StatutPasserellesDons {
+  stripe: {
+    actif: boolean;
+    cle_publique_configuree: boolean;
+    portefeuilles: string[];
+  };
+  paypal: {
+    actif: boolean;
+    environnement: 'sandbox' | 'live';
+  };
+  devises_actives: string[];
+  historique_disponible: boolean;
+  verifie_le: string;
 }
