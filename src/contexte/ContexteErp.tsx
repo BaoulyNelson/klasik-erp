@@ -1438,6 +1438,7 @@ interface ValeurContexteErp {
         CompteUtilisateur,
         | 'nom_complet'
         | 'courriel'
+        | 'nom_utilisateur'
         | 'telephone'
         | 'url_avatar'
         | 'initiales_avatar'
@@ -12607,6 +12608,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           CompteUtilisateur,
           | 'nom_complet'
           | 'courriel'
+          | 'nom_utilisateur'
           | 'telephone'
           | 'url_avatar'
           | 'initiales_avatar'
@@ -12650,6 +12652,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
         const corps: Record<string, unknown> = {};
         const cles_autorisees = [
           'nom_complet',
+          'nom_utilisateur',
           'telephone',
           'url_avatar',
           'biographie',

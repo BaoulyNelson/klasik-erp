@@ -285,6 +285,7 @@ export interface CompteUtilisateur {
   id: string;
   nom_complet: string;
   courriel: string;
+  nom_utilisateur?: string;
   telephone: string;
   mot_de_passe_demo: string; // Affiché uniquement sur l'écran de connexion démo
   initiales_avatar: string;
@@ -317,6 +318,7 @@ export interface UtilisateurPlateforme {
   id: string;
   nom_complet: string;
   courriel: string;
+  nom_utilisateur?: string;
   telephone: string;
   initiales_avatar: string;
   url_avatar?: string;

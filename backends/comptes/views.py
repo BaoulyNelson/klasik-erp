@@ -100,6 +100,11 @@ def _trouver_utilisateur_par_identifiant(identifiant: str) -> Utilisateur | None
     if par_courriel:
         return par_courriel
 
+    if "@" not in ident_propre:
+        par_username = Utilisateur.objects.filter(nom_utilisateur__iexact=ident_propre.lower()).first()
+        if par_username:
+            return par_username
+
     tel_norm = _normaliser_telephone_recherche(ident_propre)
     if len(tel_norm) >= 6:
         correspondances = list(
@@ -500,6 +505,7 @@ def profil_courant_vue(request):
 
     champs_autorises = {
         "nom_complet",
+        "nom_utilisateur",
         "telephone",
         "url_avatar",
         "biographie",

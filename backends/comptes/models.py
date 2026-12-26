@@ -1,9 +1,50 @@
 """Modèles Utilisateur personnalisé, AffiliationEtablissement, 2FA, sessions et journaux de connexion."""
+import re
 import time
+import unicodedata
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.db import models
+
+LONGUEUR_MAX_NOM_UTILISATEUR = 64
+LONGUEUR_BASE_NOM_UTILISATEUR = 56
+REGEX_CARACTERES_INTERDITS_USERNAME = re.compile(r"[^a-z0-9._-]+")
+
+
+def normaliser_base_nom_utilisateur(source: str | None) -> str:
+    """Extrait la partie locale avant '@', retire les accents/caractères interdits et borne la longueur."""
+    brut = (source or "").strip()
+    if "@" in brut:
+        brut = brut.split("@", 1)[0]
+    sans_accents = (
+        unicodedata.normalize("NFKD", brut).encode("ascii", "ignore").decode("ascii")
+    )
+    nettoye = REGEX_CARACTERES_INTERDITS_USERNAME.sub("", sans_accents.lower()).strip("._-")
+    if len(nettoye) < 3:
+        nettoye = f"{nettoye}utilisateur" if nettoye else "utilisateur"
+    return nettoye[:LONGUEUR_BASE_NOM_UTILISATEUR]
+
+
+def generer_nom_utilisateur_unique(
+    source: str | None,
+    queryset=None,
+    exclure_id: str | None = None,
+) -> str:
+    """Génère un nom d'utilisateur unique avec suffixe numérique incrémental en cas de doublon."""
+    base = normaliser_base_nom_utilisateur(source)
+    qs = queryset if queryset is not None else Utilisateur.objects
+    if exclure_id:
+        qs = qs.exclude(pk=exclure_id)
+
+    candidat = base
+    suffixe = 1
+    while qs.filter(nom_utilisateur__iexact=candidat).exists():
+        suffixe_str = str(suffixe)
+        racine = base[: LONGUEUR_MAX_NOM_UTILISATEUR - len(suffixe_str)]
+        candidat = f"{racine}{suffixe_str}"
+        suffixe += 1
+    return candidat
 
 
 class UtilisateurManager(BaseUserManager):
@@ -12,7 +53,16 @@ class UtilisateurManager(BaseUserManager):
             raise ValueError("L'adresse courriel est obligatoire.")
         courriel_norm = self.normalize_email(courriel).strip().lower()
         user_id = extra_fields.pop("id", None) or f"usr-{int(time.time() * 1000)}"
-        user = self.model(id=user_id, courriel=courriel_norm, **extra_fields)
+        nom_utilisateur_brut = str(extra_fields.pop("nom_utilisateur", "") or "").strip()
+        if not nom_utilisateur_brut or "@" in nom_utilisateur_brut:
+            nom_utilisateur_brut = courriel_norm
+        nom_utilisateur = generer_nom_utilisateur_unique(nom_utilisateur_brut, queryset=self.model.objects)
+        user = self.model(
+            id=user_id,
+            courriel=courriel_norm,
+            nom_utilisateur=nom_utilisateur,
+            **extra_fields,
+        )
         if password:
             user.set_password(password)
         else:
@@ -49,6 +99,7 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
     id = models.CharField(max_length=64, primary_key=True)
     nom_complet = models.CharField(max_length=160)
     courriel = models.EmailField(unique=True)
+    nom_utilisateur = models.CharField(max_length=64, unique=True, db_index=True)
     telephone = models.CharField(max_length=40, blank=True, default="")
     initiales_avatar = models.CharField(max_length=4, default="UT")
     url_avatar = models.TextField(blank=True, default="")
@@ -87,6 +138,13 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
 
     def save(self, *args, **kwargs):
         self.is_active = self.est_actif
+        if not self.nom_utilisateur or "@" in self.nom_utilisateur:
+            self.nom_utilisateur = generer_nom_utilisateur_unique(
+                self.nom_utilisateur or self.courriel,
+                exclure_id=self.pk,
+            )
+        else:
+            self.nom_utilisateur = self.nom_utilisateur.strip().lower()
         if self.est_super_admin_plateforme and not self.role_plateforme:
             self.role_plateforme = "SUPER_ADMIN"
         super().save(*args, **kwargs)
