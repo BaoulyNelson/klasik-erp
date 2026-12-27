@@ -6,7 +6,7 @@ Architecture Django / Django REST Framework alignée sur les modèles TypeScript
 
 - `config/` : Paramètres Django, JWT (`SimpleJWT`), CORS/CSRF, COOP (`same-origin-allow-popups` pour les popups Google), routage principal.
 - `api/` : Socle multi-tenant (`TenantScopedViewSetMixin`), permissions RBAC (`PermissionTenantRBAC`), validateurs ISO (`pycountry`, `phonenumbers`, `zoneinfo`) et tests.
-- `comptes/` : Modèle utilisateur personnalisé (`courriel` unique), affiliations par établissement, connexion JWT et Google Identity Services (jeton vérifié par Django).
+- `comptes/` : Modèle utilisateur personnalisé (`courriel` unique), affiliations par établissement et connexion OAuth Google avec jetons JWT vérifiés par Django.
 - `etablissements/` : Configuration plateforme marque blanche, établissements multi-pays (`PRO` / `SCOLAIRE` / `UNIVERSITE`), création atomique.
 - `scolarite/` : Unités académiques, apprenants, tuteurs, échéanciers, inscriptions (modification/annulation/archivage), enseignants, stages, soutenances, badges.
 - `pedagogie/` : Éléments pédagogiques, évaluations/notes verrouillables, présences, emplois du temps, cahier de textes, calendrier académique.
@@ -76,7 +76,9 @@ npm run dev
 
 Pour servir le frontend et l’API Django sur le même domaine en production, activez `DJANGO_SERVE_FRONTEND=true` et construisez les assets avec `VITE_API_URL=/api npm run build` avant `python manage.py collectstatic --noinput`. Django sert les routes React, WhiteNoise sert les fichiers compilés depuis `dist`, et les routes `/api/` et `/admin/` restent gérées par Django.
 
-La connexion Google utilise Google Identity Services, sans Firebase Auth. Configurez `DJANGO_GOOGLE_CLIENT_ID` avec l’identifiant OAuth de type **Application Web** dans l’environnement privé de Django, puis ajoutez l’origine exacte de l’application (par exemple `https://erp.clairlivre.com`) aux **Origines JavaScript autorisées** de ce client dans Google Cloud Console. Le frontend récupère cet identifiant public via `/api/auth/google/config/`; Django vérifie ensuite le jeton Google avant d’émettre ses propres cookies JWT.
+La connexion Google utilise le flux OAuth 2.0 Authorization Code côté serveur avec PKCE et redirection complète, sans script externe avant le clic. Configurez `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` et `PUBLIC_APP_URL`; `GOOGLE_OAUTH_REDIRECT_URI` peut être défini explicitement ou calculé depuis la requête. Les noms historiques `DJANGO_GOOGLE_*` restent acceptés pour la compatibilité. L’URI de callback exacte doit être autorisée dans Google Cloud Console. Django valide l’identité Google, synchronise les cookies JWT HttpOnly et redirige vers la page appropriée avec `Cache-Control: no-store`.
+
+L’assistant IA utilise `GEMINI_API_KEY` uniquement côté serveur. Ne placez jamais ce secret dans une variable `VITE_*` ni dans le code frontend. Le fichier `.env.example` liste les variables Google et Gemini attendues sans contenir de secret.
 
 L’onglet **Identité & Marque blanche** de l’administration plateforme permet de définir le nom, le logo et les couleurs de la marque. Avec le frontend servi par Django (`DJANGO_SERVE_FRONTEND=true`), ces réglages alimentent aussi le titre du navigateur, les icônes et le manifeste PWA. Sans logo compatible, les icônes Klasik ERP par défaut sont conservées.
 

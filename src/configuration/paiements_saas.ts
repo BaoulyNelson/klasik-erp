@@ -121,7 +121,8 @@ export const CATALOGUE_MOYENS_INSTANTANES_DON: DefinitionMoyenPaiementSaas[] = [
     devise: 'USD',
     taux_usd: 1.0,
     type_operation: 'Paiement instantané',
-    fichier_logo: 'visa-mastercard.svg',
+    fichier_logo: 'visa.svg',
+    fichiers_repli: ['mastercard.svg'],
     monogramme: 'CB',
     couleur_badge: '#0F172A',
     coordonnees_resume: 'Paiement sécurisé par carte (Visa & Mastercard)',
@@ -302,7 +303,8 @@ export const CATALOGUE_MOYENS_EN_LIGNE_SAAS: DefinitionMoyenPaiementSaas[] = [
     devise: 'USD',
     taux_usd: 1.0,
     type_operation: 'Paiement instantané par carte',
-    fichier_logo: 'visa-mastercard.svg',
+    fichier_logo: 'visa.svg',
+    fichiers_repli: ['mastercard.svg'],
     monogramme: 'CB',
     couleur_badge: '#0F172A',
     coordonnees_resume: 'Stripe Checkout — Visa / Mastercard (USD)',
@@ -426,6 +428,10 @@ function echapper_html(texte: string): string {
 }
 
 export function construire_html_recu_paiement(donnees: DonneesRecuPaiementSaas): string {
+  if (donnees.type_recu === 'DON') {
+    throw new Error('Les reçus de don doivent être générés au format PDF.');
+  }
+
   const origine =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const url_logo_static = `${origine}/images/payments/${donnees.moyen.fichier_logo}`;
@@ -435,10 +441,7 @@ export function construire_html_recu_paiement(donnees: DonneesRecuPaiementSaas):
     dateStyle: 'long',
     timeStyle: 'short',
   });
-  const titre_doc =
-    donnees.type_recu === 'DON'
-      ? `Reçu de don — ${donnees.reference_transaction}`
-      : `Reçu d'abonnement SaaS — ${donnees.reference_transaction}`;
+  const titre_doc = `Reçu d'abonnement SaaS — ${donnees.reference_transaction}`;
 
   return `<!DOCTYPE html>
 <html lang="fr">
@@ -471,7 +474,7 @@ export function construire_html_recu_paiement(donnees: DonneesRecuPaiementSaas):
     <div class="header">
       <div>
         <div class="brand">${echapper_html(donnees.nom_plateforme || 'Klasik ERP')}</div>
-        <div class="sub">${echapper_html(donnees.type_recu === 'DON' ? 'Justificatif de don & soutien' : 'Reçu officiel de règlement SaaS')}</div>
+        <div class="sub">${echapper_html('Reçu officiel de règlement SaaS')}</div>
       </div>
       <div class="ref">${echapper_html(donnees.reference_transaction)}</div>
     </div>
@@ -548,16 +551,126 @@ function tradi(libelle: string): string {
   return traduire_ui(libelle);
 }
 
-export function telecharger_recu_paiement(donnees: DonneesRecuPaiementSaas): void {
+export async function construire_pdf_recu_don(
+  donnees: DonneesRecuPaiementSaas
+): Promise<Blob> {
+  const { jsPDF } = await import('jspdf');
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+  const largeur_page = pdf.internal.pageSize.getWidth();
+  const marge = 18;
+  const largeur_contenu = largeur_page - marge * 2;
+  const date_lisible = new Date(donnees.date_iso).toLocaleString('fr-FR', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+  });
+
+  pdf.setProperties({
+    title: `Recu de don - ${donnees.reference_transaction}`,
+    subject: donnees.libelle_objet,
+    author: donnees.nom_plateforme || 'Klasik ERP',
+    creator: 'Klasik ERP',
+  });
+
+  pdf.setFillColor(15, 23, 42);
+  pdf.rect(0, 0, largeur_page, 43, 'F');
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(16);
+  pdf.text(pdf.splitTextToSize(donnees.nom_plateforme || 'Klasik ERP', 112), marge, 17);
+  pdf.setFontSize(10);
+  pdf.text(tradi('Justificatif de don'), marge, 31);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  pdf.text(donnees.reference_transaction, largeur_page - marge, 20, { align: 'right' });
+
+  let position_y = 57;
+  const ajouter_champ = (libelle: string, valeur: string) => {
+    const lignes = pdf.splitTextToSize(valeur.trim() || '-', largeur_contenu);
+    const hauteur = Math.max(14, lignes.length * 5 + 8);
+    if (position_y + hauteur > 270) {
+      pdf.addPage();
+      position_y = 20;
+    }
+
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(tradi(libelle), marge, position_y);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(10);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(lignes, marge, position_y + 6);
+    position_y += hauteur;
+    pdf.setDrawColor(226, 232, 240);
+    pdf.line(marge, position_y - 2, largeur_page - marge, position_y - 2);
+  };
+
+  ajouter_champ('Payeur / Institution', donnees.payeur_detail
+    ? `${donnees.payeur_nom} · ${donnees.payeur_detail}`
+    : donnees.payeur_nom);
+  ajouter_champ('Objet', donnees.libelle_objet);
+  ajouter_champ('Moyen de paiement', `${donnees.moyen.nom} · ${donnees.moyen.type_operation}`);
+  ajouter_champ('Référence de transaction', donnees.reference_transaction);
+  ajouter_champ('Taux de change appliqué', donnees.taux_formate);
+  ajouter_champ('Coordonnées utilisées', donnees.coordonnees_utilisees);
+  ajouter_champ('Statut', donnees.statut_libelle);
+  ajouter_champ('Date et heure', date_lisible);
+  ajouter_champ('Montant de référence (USD)', `${donnees.montant_usd.toFixed(2)} USD`);
+
+  if (position_y + 25 > 280) {
+    pdf.addPage();
+    position_y = 20;
+  }
+  pdf.setFillColor(236, 253, 245);
+  pdf.setDrawColor(167, 243, 208);
+  pdf.roundedRect(marge, position_y + 2, largeur_contenu, 22, 3, 3, 'FD');
+  pdf.setFont('helvetica', 'bold');
+  pdf.setTextColor(6, 95, 70);
+  pdf.setFontSize(10);
+  pdf.text(tradi('Montant converti réglé'), marge + 5, position_y + 11);
+  pdf.setTextColor(4, 120, 87);
+  pdf.setFontSize(15);
+  pdf.text(donnees.montant_formate, largeur_page - marge - 5, position_y + 16, {
+    align: 'right',
+  });
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8);
+  pdf.setTextColor(100, 116, 139);
+  pdf.text(
+    `${donnees.nom_plateforme || 'Klasik ERP'} · ${donnees.reference_transaction}`,
+    marge,
+    287
+  );
+
+  return pdf.output('blob');
+}
+
+export async function telecharger_recu_paiement(
+  donnees: DonneesRecuPaiementSaas
+): Promise<void> {
+  const ref_propre = donnees.reference_transaction.replace(/[^A-Za-z0-9_-]/g, '_');
+  if (donnees.type_recu === 'DON') {
+    const blob = await construire_pdf_recu_don(donnees);
+    const url = URL.createObjectURL(blob);
+    const lien = document.createElement('a');
+    lien.href = url;
+    lien.download = `recu-don-${ref_propre}.pdf`;
+    document.body.appendChild(lien);
+    lien.click();
+    document.body.removeChild(lien);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+
   const html = construire_html_recu_paiement(donnees);
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const lien = document.createElement('a');
-  const ref_propre = donnees.reference_transaction.replace(/[^A-Za-z0-9_-]/g, '_');
   lien.href = url;
   lien.download = `recu-${ref_propre}.html`;
   document.body.appendChild(lien);
   lien.click();
   document.body.removeChild(lien);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

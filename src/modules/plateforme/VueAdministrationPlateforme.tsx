@@ -60,6 +60,7 @@ import {
   formater_statut_abonnement_saas,
   obtenir_catalogue_forfaits_localise,
   obtenir_definition_forfait,
+  obtenir_duree_essai_gratuit,
   resoudre_statut_abonnement_saas,
   StatutAbonnementSaas,
   TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
@@ -250,6 +251,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
   const [modeles_config, definir_modeles_config] = useState<ModeleConfigurationType[]>([]);
   const [sessions_support, definir_sessions_support] = useState<SessionSupportExceptionnel[]>([]);
   const [tickets_support, definir_tickets_support] = useState<TicketSupportPlateforme[]>([]);
+  const [chargement_tickets_support, definir_chargement_tickets_support] = useState(true);
+  const [erreur_tickets_support, definir_erreur_tickets_support] = useState<string | null>(null);
   const [annonces_plateforme, definir_annonces_plateforme] = useState<AnnonceGlobalePlateforme[]>(
     []
   );
@@ -269,6 +272,9 @@ export const VueAdministrationPlateforme: React.FC = () => {
   const [enregistrement_forfaits, definir_enregistrement_forfaits] = useState(false);
   const [tarifs_ebauche, definir_tarifs_ebauche] = useState<ConfigurationTarifsForfaits>(
     () => configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT
+  );
+  const [duree_essai_jours, definir_duree_essai_jours] = useState<number>(() =>
+    obtenir_duree_essai_gratuit(configuration_plateforme.parametres_systeme)
   );
 
   // Gestion Utilisateurs globaux
@@ -323,7 +329,10 @@ export const VueAdministrationPlateforme: React.FC = () => {
     definir_tarifs_ebauche(
       configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT
     );
-  }, [configuration_plateforme.tarifs_forfaits_usd]);
+    definir_duree_essai_jours(
+      obtenir_duree_essai_gratuit(configuration_plateforme.parametres_systeme)
+    );
+  }, [configuration_plateforme.tarifs_forfaits_usd, configuration_plateforme.parametres_systeme]);
 
   // En mode autonome, garder utilisateurs_globaux aligné avec le contexte ERP
   useEffect(() => {
@@ -333,7 +342,15 @@ export const VueAdministrationPlateforme: React.FC = () => {
   }, [utilisateurs]);
 
   const charger_donnees_gouvernance = useCallback(async () => {
-    if (!est_mode_backend_actif()) return;
+    if (!est_mode_backend_actif()) {
+      definir_erreur_tickets_support(
+        t_ui("La liste des tickets nécessite une connexion au serveur.")
+      );
+      definir_chargement_tickets_support(false);
+      return;
+    }
+    definir_erreur_tickets_support(null);
+    definir_chargement_tickets_support(true);
     const resultats = await Promise.allSettled([
       charger_metriques_plateforme_api(),
       charger_sante_plateforme_api(),
@@ -380,8 +397,18 @@ export const VueAdministrationPlateforme: React.FC = () => {
     if (mod) definir_modeles_config(mod);
     const sup = val<SessionSupportExceptionnel[]>(10);
     if (sup) definir_sessions_support(sup);
-    const tks = val<TicketSupportPlateforme[]>(11);
-    if (tks) definir_tickets_support(tks);
+    const tks = resultats[11];
+    if (tks.status === 'fulfilled') {
+      definir_tickets_support(tks.value);
+      definir_erreur_tickets_support(null);
+    } else {
+      definir_erreur_tickets_support(
+        tks.reason instanceof Error
+          ? tks.reason.message
+          : t_ui("Impossible de charger les tickets d’assistance.")
+      );
+    }
+    definir_chargement_tickets_support(false);
     const ann = val<AnnonceGlobalePlateforme[]>(12);
     if (ann) definir_annonces_plateforme(ann);
     const aud = val<JournalAuditPlateforme[]>(13);
@@ -485,8 +512,12 @@ export const VueAdministrationPlateforme: React.FC = () => {
 
   const forfaits_modifies = useMemo(() => {
     const ref = configuration_plateforme.tarifs_forfaits_usd ?? TARIFS_FORFAITS_SAAS_PAR_DEFAUT;
-    return JSON.stringify(tarifs_ebauche) !== JSON.stringify(ref);
-  }, [tarifs_ebauche, configuration_plateforme.tarifs_forfaits_usd]);
+    const duree_ref = obtenir_duree_essai_gratuit(configuration_plateforme.parametres_systeme);
+    return (
+      JSON.stringify(tarifs_ebauche) !== JSON.stringify(ref)
+      || duree_essai_jours !== duree_ref
+    );
+  }, [tarifs_ebauche, configuration_plateforme.tarifs_forfaits_usd, duree_essai_jours, configuration_plateforme.parametres_systeme]);
 
   const marque_modifiee = useMemo(
     () => JSON.stringify(ebauche) !== JSON.stringify(configuration_plateforme),
@@ -507,7 +538,13 @@ export const VueAdministrationPlateforme: React.FC = () => {
     evenement.preventDefault();
     definir_enregistrement_forfaits(true);
     try {
-      await mettre_a_jour_configuration_plateforme({ tarifs_forfaits_usd: tarifs_ebauche });
+      await mettre_a_jour_configuration_plateforme({
+        tarifs_forfaits_usd: tarifs_ebauche,
+        parametres_systeme: {
+          ...(configuration_plateforme.parametres_systeme ?? {}),
+          duree_essai_jours,
+        },
+      });
     } finally {
       definir_enregistrement_forfaits(false);
     }
@@ -734,34 +771,42 @@ export const VueAdministrationPlateforme: React.FC = () => {
 
   const utilisateurs_filtres = useMemo(() => {
     const requete = recherche_utilisateurs.trim().toLocaleLowerCase(locale);
-    return utilisateurs_globaux.filter((utilisateur) => {
-      if (filtre_securite_utilisateur === 'ACTIFS' && !utilisateur.est_actif) return false;
-      if (filtre_securite_utilisateur === 'SUSPENDUS' && utilisateur.est_actif) return false;
-      if (filtre_securite_utilisateur === 'SUPER_ADMIN' && !utilisateur.est_super_admin_plateforme)
-        return false;
-      if (filtre_securite_utilisateur === '2FA' && !utilisateur.double_facteur_actif)
-        return false;
-      if (filtre_securite_utilisateur === 'VERROUILLES' && !est_compte_verrouille(utilisateur))
-        return false;
+    return utilisateurs_globaux
+      .filter((utilisateur) => {
+        if (filtre_securite_utilisateur === 'ACTIFS' && !utilisateur.est_actif) return false;
+        if (filtre_securite_utilisateur === 'SUSPENDUS' && utilisateur.est_actif) return false;
+        if (filtre_securite_utilisateur === 'SUPER_ADMIN' && !utilisateur.est_super_admin_plateforme)
+          return false;
+        if (filtre_securite_utilisateur === '2FA' && !utilisateur.double_facteur_actif)
+          return false;
+        if (filtre_securite_utilisateur === 'VERROUILLES' && !est_compte_verrouille(utilisateur))
+          return false;
 
-      if (!requete) return true;
-      const noms_etabs = utilisateur.affiliations
-        .map(
-          (aff) =>
-            etablissements.find((e) => e.id === aff.id_etablissement)?.nom_court ??
-            aff.id_etablissement
-        )
-        .join(' ')
-        .toLocaleLowerCase(locale);
+        if (!requete) return true;
+        const noms_etabs = utilisateur.affiliations
+          .map(
+            (aff) =>
+              etablissements.find((e) => e.id === aff.id_etablissement)?.nom_court ??
+              aff.id_etablissement
+          )
+          .join(' ')
+          .toLocaleLowerCase(locale);
 
-      return (
-        utilisateur.nom_complet.toLocaleLowerCase(locale).includes(requete) ||
-        utilisateur.courriel.toLocaleLowerCase(locale).includes(requete) ||
-        utilisateur.telephone.toLocaleLowerCase(locale).includes(requete) ||
-        (utilisateur.poste ?? '').toLocaleLowerCase(locale).includes(requete) ||
-        noms_etabs.includes(requete)
-      );
-    });
+        return (
+          utilisateur.nom_complet.toLocaleLowerCase(locale).includes(requete) ||
+          utilisateur.courriel.toLocaleLowerCase(locale).includes(requete) ||
+          utilisateur.telephone.toLocaleLowerCase(locale).includes(requete) ||
+          (utilisateur.poste ?? '').toLocaleLowerCase(locale).includes(requete) ||
+          noms_etabs.includes(requete)
+        );
+      })
+      .sort((a, b) => {
+        const date_a = Date.parse(a.cree_le);
+        const date_b = Date.parse(b.cree_le);
+        const horodatage_a = Number.isFinite(date_a) ? date_a : Number.NEGATIVE_INFINITY;
+        const horodatage_b = Number.isFinite(date_b) ? date_b : Number.NEGATIVE_INFINITY;
+        return horodatage_b - horodatage_a;
+      });
   }, [
     utilisateurs_globaux,
     recherche_utilisateurs,
@@ -2161,6 +2206,29 @@ export const VueAdministrationPlateforme: React.FC = () => {
               </div>
             </div>
 
+            <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3">
+              <div className="min-w-[220px]">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  {t_ui("Durée de l'essai gratuit (jours)")}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={duree_essai_jours}
+                  onChange={(e) =>
+                    definir_duree_essai_jours(
+                      Math.min(90, Math.max(1, Math.floor(Number(e.target.value) || 1)))
+                    )
+                  }
+                  className="w-28 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 pb-2">
+                {t_ui("Cette durée limite l'accès gratuit des nouveaux établissements et fixe leur date d'expiration.")}
+              </p>
+            </div>
+
             {/* Grille des 4 formules SaaS */}
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
               {catalogue_forfaits.map((forfait) => {
@@ -2397,6 +2465,8 @@ export const VueAdministrationPlateforme: React.FC = () => {
           tutelles_config={tutelles_config}
           modeles_config={modeles_config}
           tickets={tickets_support}
+          erreur_tickets={erreur_tickets_support}
+          chargement_tickets={chargement_tickets_support}
           annonces={annonces_plateforme}
           audit_logs={audit_plateforme}
           sauvegardes={sauvegardes_plateforme}

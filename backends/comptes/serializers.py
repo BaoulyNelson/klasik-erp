@@ -25,6 +25,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
     totp_configure = serializers.SerializerMethodField()
     codes_secours_restants = serializers.SerializerMethodField()
     essai_gratuit_utilise = serializers.SerializerMethodField()
+    has_usable_password = serializers.SerializerMethodField()
 
     class Meta:
         model = Utilisateur
@@ -32,6 +33,11 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "id",
             "nom_complet",
             "courriel",
+            "auth_provider",
+            "google_email",
+            "google_picture_url",
+            "email_verified",
+            "has_usable_password",
             "nom_utilisateur",
             "telephone",
             "initiales_avatar",
@@ -61,6 +67,11 @@ class UtilisateurSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "courriel",
+            "auth_provider",
+            "google_email",
+            "google_picture_url",
+            "email_verified",
+            "has_usable_password",
             "est_super_admin_plateforme",
             "role_plateforme",
             "double_facteur_configure_le",
@@ -93,6 +104,9 @@ class UtilisateurSerializer(serializers.ModelSerializer):
 
     def get_codes_secours_restants(self, obj: Utilisateur) -> int:
         return len(obj.codes_secours_2fa_hashes or [])
+
+    def get_has_usable_password(self, obj: Utilisateur) -> bool:
+        return obj.has_usable_password()
 
     def get_essai_gratuit_utilise(self, obj: Utilisateur) -> bool:
         if getattr(obj, "essai_gratuit_utilise", False):

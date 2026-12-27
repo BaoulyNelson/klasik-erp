@@ -36,11 +36,25 @@ from securite.services import enregistrer_audit
 def _verifier_abonnement_et_quota_apprenants(etab: Etablissement, verifier_quota: bool = True) -> None:
     if etab.statut == "SUSPENDU":
         raise PermissionDenied("Cet établissement est actuellement suspendu.")
-    if etab.statut_abonnement_saas == "ESSAI_14J" and etab.date_fin_essai_saas:
+    acces_limite_dans_le_temps = (
+        etab.statut_abonnement_saas == "ESSAI_14J" or etab.offre_saas == "Gratuit"
+    )
+    if acces_limite_dans_le_temps and etab.date_fin_essai_saas:
         if timezone.localdate() > etab.date_fin_essai_saas:
-            raise PermissionDenied(
-                "La période d'essai SaaS de 14 jours est expirée. Régularisez l'abonnement dans Paramètres."
+            configuration = ConfigurationPlateforme.objects.filter(pk=1).first()
+            try:
+                duree_essai = int(
+                    (configuration.parametres_systeme or {}).get("duree_essai_jours", 14)
+                ) if configuration else 14
+            except (TypeError, ValueError):
+                duree_essai = 14
+            duree_bornee = max(1, min(90, duree_essai))
+            message_expiration = (
+                f"L'accès gratuit de {duree_bornee} jours est expiré."
+                if etab.offre_saas == "Gratuit"
+                else f"La période d'essai SaaS de {duree_bornee} jours est expirée."
             )
+            raise PermissionDenied(f"{message_expiration} Régularisez l'abonnement dans Paramètres.")
     if verifier_quota:
         configuration = ConfigurationPlateforme.objects.filter(pk=1).only(
             "tarifs_forfaits_usd"

@@ -1,4 +1,5 @@
 export const TRADUCTIONS_ES: Record<string, string> = {
+  "Politique de confidentialité": "Política de privacidad",
   "Prix mensuel ({p0})": "Precio mensual ({p0})",
   "Les prix sont saisis en {p0} et convertis en USD avant enregistrement.": "Los precios se introducen en {p0} y se convierten a USD antes de guardarse.",
   "____/____/____ à ____________": "____/____/____ a las ____________",

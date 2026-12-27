@@ -1,4 +1,5 @@
 export const TRADUCTIONS_HT: Record<string, string> = {
+  "Politique de confidentialité": "Règle sou enfòmasyon prive",
   "Prix mensuel ({p0})": "Pri pa mwa ({p0})",
   "Les prix sont saisis en {p0} et convertis en USD avant enregistrement.": "Antre pri yo an {p0} epi konvèti yo an USD anvan yo anrejistre.",
   "____/____/____ à ____________": "____/____/____ a ____________",

@@ -21,6 +21,7 @@ import {
   formater_statut_abonnement_saas,
   obtenir_catalogue_forfaits_localise,
   obtenir_definition_forfait,
+  obtenir_duree_essai_gratuit,
   resoudre_statut_abonnement_saas,
 } from '../../configuration/forfaits_saas';
 import {
@@ -780,7 +781,12 @@ export const VueParametres: React.FC = () => {
                       date_fin_essai_saas:
                         nouvelle_offre === 'Gratuit'
                           ? undefined
-                          : new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                          : new Date(
+                              Date.now()
+                              + obtenir_duree_essai_gratuit(
+                                  configuration_plateforme.parametres_systeme
+                                ) * 86400000
+                            ).toISOString().slice(0, 10),
                     });
                   }}
                   className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold text-xs disabled:opacity-60"
@@ -879,7 +885,7 @@ export const VueParametres: React.FC = () => {
                 reference_initiale={etablissement_actif.reference_paiement_saas || ''}
                 recu_initial={recu_existant}
                 desactive={!peut_gerer}
-                sur_continuer_instantane={async ({ moyen }) => {
+                sur_continuer_instantane={async ({ moyen, idempotency_key }) => {
                   if (!est_mode_backend_actif()) {
                     ajouter_toast({
                       titre: t_ui("Backend requis"),
@@ -904,7 +910,8 @@ export const VueParametres: React.FC = () => {
                               cancel_url: `${origine}/?paiement=annule&etab=${encodeURIComponent(etablissement_actif.id)}`,
                             }
                           : {}),
-                      }
+                      },
+                      idempotency_key
                     );
                     if (est_url_checkout_securisee(session.checkout_url)) {
                       window.location.assign(session.checkout_url);
@@ -929,13 +936,20 @@ export const VueParametres: React.FC = () => {
                     });
                   }
                 }}
-                sur_confirmer={async ({ moyen, reference, simuler_confirmation, recu }) => {
+                sur_confirmer={async ({
+                  moyen,
+                  reference,
+                  simuler_confirmation,
+                  recu,
+                  idempotency_key,
+                }) => {
                   const maj = await confirmer_paiement_saas({
                     id_etablissement: etablissement_actif.id,
                     offre_saas: etablissement_actif.offre_saas,
                     moyen_paiement_saas: moyen.id,
                     reference_paiement_saas: reference,
                     simuler_confirmation,
+                    idempotency_key,
                   });
                   if (!maj) return false;
                   const statut_maj = resoudre_statut_abonnement_saas(maj);

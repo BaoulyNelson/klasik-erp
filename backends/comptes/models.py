@@ -99,6 +99,15 @@ class Utilisateur(AbstractBaseUser, PermissionsMixin):
     id = models.CharField(max_length=64, primary_key=True)
     nom_complet = models.CharField(max_length=160)
     courriel = models.EmailField(unique=True)
+    auth_provider = models.CharField(
+        max_length=16,
+        choices=[("local", "Local"), ("google", "Google")],
+        default="local",
+    )
+    google_sub = models.CharField(max_length=255, unique=True, null=True, blank=True, default=None)
+    google_email = models.EmailField(blank=True, default="")
+    google_picture_url = models.URLField(max_length=2048, blank=True, default="")
+    email_verified = models.BooleanField(default=False)
     nom_utilisateur = models.CharField(max_length=64, unique=True, db_index=True)
     telephone = models.CharField(max_length=40, blank=True, default="")
     initiales_avatar = models.CharField(max_length=4, default="UT")

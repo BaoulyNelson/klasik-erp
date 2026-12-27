@@ -1,9 +1,15 @@
 """Vues d'authentification (JWT cookies/Bearer, Google OAuth, OTP reset, profil, comptes tenant et invitations)."""
+import base64
 import hashlib
 import hmac
+import json
+import logging
 import re
 import secrets
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import timedelta
 
 from django.conf import settings
@@ -12,8 +18,10 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
+from django.core import signing
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.db import transaction
+from django.http import HttpResponse, HttpResponseRedirect
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from google.auth.transport import requests as google_requests
@@ -69,6 +77,8 @@ from etablissements.models import ConfigurationPlateforme, Etablissement
 from etablissements.serializers import EtablissementSerializer
 from scolarite.models import Apprenant
 from securite.services import enregistrer_audit
+
+logger = logging.getLogger(__name__)
 
 
 class ThrottleConnexion(AnonRateThrottle):
@@ -126,8 +136,21 @@ def _masquer_identifiant(valeur: str) -> str:
     return "***"
 
 
-def _attacher_cookies_jwt(reponse: Response, refresh: RefreshToken) -> None:
-    secure = settings.SECURE_COOKIES
+def _attacher_cookies_jwt(
+    reponse: Response,
+    refresh: RefreshToken,
+    request=None,
+) -> None:
+    secure = bool(
+        settings.SECURE_COOKIES
+        or (
+            request
+            and (
+                request.is_secure()
+                or "https" in str(request.META.get("HTTP_X_FORWARDED_PROTO") or "").lower()
+            )
+        )
+    )
     samesite = getattr(settings, "JWT_COOKIE_SAMESITE", "Lax")
     reponse.set_cookie(
         key=settings.JWT_COOKIE_ACCESS,
@@ -270,6 +293,14 @@ def connexion_token_vue(request):
     ip_client = _ip_client_requete(request)
     ua_client = _ua_requete(request)
     candidat = _trouver_utilisateur_par_identifiant(identifiant)
+    if candidat and candidat.auth_provider == "google" and not candidat.has_usable_password():
+        return Response(
+            {
+                "detail": "Ce compte utilise Google. Connectez-vous avec Google ou définissez un mot de passe dans votre profil.",
+                "code": "GOOGLE_ACCOUNT_ONLY",
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
     if candidat and candidat.verrouille_jusqua and candidat.verrouille_jusqua > maintenant:
         TentativeConnexion.objects.create(
             identifiant=identifiant[:160],
@@ -361,7 +392,7 @@ def connexion_token_vue(request):
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
-    _attacher_cookies_jwt(reponse, refresh)
+    _attacher_cookies_jwt(reponse, refresh, request)
     return reponse
 
 
@@ -430,7 +461,7 @@ def ouvrir_session_admin_vue(request):
         utilisateur.save(update_fields=["langue_preferee"])
 
     reponse = Response(status=status.HTTP_204_NO_CONTENT)
-    _attacher_cookies_jwt(reponse, refresh)
+    _attacher_cookies_jwt(reponse, refresh, request)
     reponse.set_cookie(
         key="klasik_langue",
         value=code_langue,
@@ -472,7 +503,7 @@ def rafraichir_token_vue(request):
                 derniere_activite_le=timezone.now(),
             )
         reponse = Response({"ok": True, "access": str(nouveau_refresh.access_token)})
-        _attacher_cookies_jwt(reponse, nouveau_refresh)
+        _attacher_cookies_jwt(reponse, nouveau_refresh, request)
         return reponse
     except TokenError:
         return Response({"detail": "Session expirée."}, status=status.HTTP_401_UNAUTHORIZED)
@@ -760,15 +791,236 @@ def confirmer_reinitialisation_vue(request):
 
 
 
+def _google_client_id() -> str:
+    return str(getattr(settings, "DJANGO_GOOGLE_CLIENT_ID", "")).strip()
+
+
+def _google_client_secret() -> str:
+    return str(getattr(settings, "DJANGO_GOOGLE_CLIENT_SECRET", "")).strip()
+
+
+def _google_redirect_uri(request) -> str:
+    configured = str(getattr(settings, "DJANGO_GOOGLE_REDIRECT_URI", "")).strip()
+    if configured:
+        return configured
+    chemin = request.path.rsplit("/", 2)[0] + "/callback/"
+    return request.build_absolute_uri(chemin)
+
+
+GOOGLE_OAUTH_STATE_SALT = "klasik.google.oauth.state"
+
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def configuration_google_vue(_request):
-    if not settings.DJANGO_GOOGLE_CLIENT_ID:
+    client_id = _google_client_id()
+    client_secret_configure = bool(_google_client_secret())
+    if not client_id:
         return Response(
             {"detail": "Authentification Google non configurée sur le serveur (DJANGO_GOOGLE_CLIENT_ID manquant)."},
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
-    return Response({"client_id": settings.DJANGO_GOOGLE_CLIENT_ID})
+    return Response({
+        "client_id": client_id,
+        "google_client_id": client_id,
+        "oauth_configured": client_secret_configure,
+        "gis_available": True,
+    })
+
+
+def _origine_frontend_google(candidate: str = "") -> str:
+    origine_configuree = urllib.parse.urlsplit(settings.FRONTEND_URL)
+    origine_defaut = f"{origine_configuree.scheme}://{origine_configuree.netloc}"
+    origines_autorisees = {
+        origine_defaut,
+        *getattr(settings, "CORS_ALLOWED_ORIGINS", []),
+    }
+    return candidate if candidate in origines_autorisees else origine_defaut
+
+
+def _reponse_popup_google(
+    id_token: str = "",
+    erreur: str = "",
+    origine_frontend: str | None = None,
+) -> HttpResponse:
+    origine = _origine_frontend_google(origine_frontend or "")
+    nonce = secrets.token_urlsafe(18)
+    resultat = json.dumps(
+        {
+            "type": "klasik-google-oauth",
+            "id_token": id_token,
+            "erreur": erreur,
+        },
+        ensure_ascii=False,
+    ).replace("<", "\\u003c")
+    origine_js = json.dumps(origine)
+    reponse = HttpResponse(
+        f"""<!doctype html>
+<html lang="fr"><meta charset="utf-8"><title>Connexion Google</title>
+<p id="etat">Retour à Klasik ERP…</p>
+<script nonce="{nonce}">
+const resultat = {resultat};
+if (window.opener) {{
+  window.opener.postMessage(resultat, {origine_js});
+  window.close();
+}} else {{
+  document.getElementById('etat').textContent = resultat.erreur || 'Connexion terminée. Fermez cette fenêtre.';
+}}
+</script></html>""",
+        content_type="text/html; charset=utf-8",
+    )
+    reponse["Cache-Control"] = "no-store"
+    reponse["Content-Security-Policy"] = (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    return reponse
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+@throttle_classes([ThrottleConnexion])
+def demarrer_connexion_google_vue(request):
+    flow = str(request.query_params.get("flow") or "login").strip().lower()
+    invitation_code = str(request.query_params.get("invitation_code") or "").strip()
+    if flow not in {"login", "register", "invite"}:
+        return _rediriger_erreur_google_frontend("google_invalid_flow")
+    if flow == "invite" and not invitation_code:
+        return _rediriger_erreur_google_frontend("google_invitation_required")
+    client_id = _google_client_id()
+    if not client_id or not _google_client_secret():
+        return _rediriger_erreur_google_frontend("google_not_configured")
+
+    verifier = secrets.token_urlsafe(64)
+    nonce = secrets.token_urlsafe(32)
+    etat = signing.dumps(
+        {"flow": flow, "invitation_code": invitation_code, "nonce": nonce},
+        salt=GOOGLE_OAUTH_STATE_SALT,
+        compress=True,
+    )
+    empreinte_etat = hashlib.sha256(etat.encode("utf-8")).hexdigest()
+    cache.set(
+        "google-oauth-state:" + empreinte_etat,
+        {"verifier": verifier, "nonce": nonce},
+        timeout=600,
+    )
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    parametres = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": _google_redirect_uri(request),
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": etat,
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "prompt": "select_account",
+            "access_type": "online",
+            "include_granted_scopes": "true",
+        }
+    )
+    return HttpResponseRedirect(
+        f"https://accounts.google.com/o/oauth2/v2/auth?{parametres}"
+    )
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+@throttle_classes([ThrottleConnexion])
+def retour_connexion_google_vue(request):
+    etat = str(request.query_params.get("state") or "").strip()
+    try:
+        charge_etat = signing.loads(
+            etat,
+            salt=GOOGLE_OAUTH_STATE_SALT,
+            max_age=600,
+        )
+    except (BadSignature, SignatureExpired, TypeError):
+        return _rediriger_erreur_google_frontend("google_state_invalid")
+    if not isinstance(charge_etat, dict) or charge_etat.get("flow") not in {
+        "login", "register", "invite"
+    }:
+        return _rediriger_erreur_google_frontend("google_state_invalid")
+
+    empreinte_etat = hashlib.sha256(etat.encode("utf-8")).hexdigest()
+    cle_cache = "google-oauth-state:" + empreinte_etat
+    if not cache.add("google-oauth-state-used:" + empreinte_etat, True, timeout=600):
+        return _rediriger_erreur_google_frontend("google_state_reused")
+    donnees_oauth = cache.get(cle_cache)
+    cache.delete(cle_cache)
+    if not isinstance(donnees_oauth, dict):
+        return _rediriger_erreur_google_frontend("google_state_expired")
+
+    if request.query_params.get("error"):
+        return _rediriger_erreur_google_frontend("google_cancelled")
+    code = str(request.query_params.get("code") or "").strip()
+    if not code:
+        return _rediriger_erreur_google_frontend("google_code_missing")
+    client_id = _google_client_id()
+    client_secret = _google_client_secret()
+    if not client_id or not client_secret:
+        return _rediriger_erreur_google_frontend("google_not_configured")
+
+    corps = urllib.parse.urlencode(
+        {
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": _google_redirect_uri(request),
+            "grant_type": "authorization_code",
+            "code_verifier": donnees_oauth["verifier"],
+        }
+    ).encode("utf-8")
+    requete = urllib.request.Request(
+        "https://oauth2.googleapis.com/token",
+        data=corps,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(requete, timeout=10) as reponse_google:
+            jeton = json.loads(reponse_google.read().decode("utf-8")).get("id_token")
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
+        logger.exception("Échec de l’échange du code OAuth Google.")
+        return _rediriger_erreur_google_frontend("google_exchange_failed")
+
+    if not isinstance(jeton, str) or not jeton:
+        return _rediriger_erreur_google_frontend("google_id_token_missing")
+
+    resultat = _authentifier_google(
+        request,
+        jeton,
+        flow=charge_etat["flow"],
+        invitation_code=str(charge_etat.get("invitation_code") or ""),
+        nonce_attendu=str(donnees_oauth.get("nonce") or ""),
+    )
+    if resultat.status_code >= 400:
+        code_erreur = str(resultat.data.get("code") or "google_auth_failed")
+        return _rediriger_erreur_google_frontend(code_erreur)
+
+    if resultat.data.get("necessite_2fa"):
+        cible = _url_frontend_google()
+        fragment = urllib.parse.urlencode(
+            {
+                "google_2fa": resultat.data["jeton_2fa_temporaire"],
+                "google_user": resultat.data["utilisateur_masque"],
+            }
+        )
+        redirection = HttpResponseRedirect(f"{cible}/#/?{fragment}")
+    else:
+        utilisateur = Utilisateur.objects.filter(
+            courriel__iexact=str(resultat.data.get("utilisateur", {}).get("courriel") or "")
+        ).first()
+        source_admin = bool(utilisateur and utilisateur.est_super_admin_plateforme)
+        suffixe = "?source=admin" if source_admin else ""
+        redirection = HttpResponseRedirect(f"{_url_frontend_google()}/{suffixe}")
+
+    _copier_cookies_reponse(resultat, redirection)
+    redirection["Cache-Control"] = "no-store"
+    redirection["Pragma"] = "no-cache"
+    return redirection
 
 
 @api_view(["POST"])
@@ -776,34 +1028,118 @@ def configuration_google_vue(_request):
 @throttle_classes([ThrottleConnexion])
 @ensure_csrf_cookie
 def connexion_google_vue(request):
-    if not settings.DJANGO_GOOGLE_CLIENT_ID:
-        return Response(
-            {"detail": "Authentification Google non configurée sur le serveur (DJANGO_GOOGLE_CLIENT_ID manquant)."},
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
     jeton = str(request.data.get("id_token") or request.data.get("credential") or "").strip()
     if not jeton:
-        return Response({"detail": "Jeton Google requis."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"detail": "Jeton Google requis.", "code": "google_id_token_required"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
+    return _authentifier_google(
+        request,
+        jeton,
+        flow=str(request.data.get("flow") or "login").strip().lower(),
+        invitation_code=str(request.data.get("invitation_code") or "").strip(),
+    )
+
+
+def _url_frontend_google() -> str:
+    url = str(getattr(settings, "FRONTEND_URL", "") or getattr(settings, "PUBLIC_APP_URL", "")).strip().rstrip("/")
+    return url or "http://localhost:3000"
+
+
+def _rediriger_erreur_google_frontend(code: str) -> HttpResponseRedirect:
+    fragment = urllib.parse.urlencode({"google_error": code[:80]})
+    response = HttpResponseRedirect(f"{_url_frontend_google()}/#/?{fragment}")
+    response["Cache-Control"] = "no-store"
+    response["Pragma"] = "no-cache"
+    return response
+
+
+def _copier_cookies_reponse(source: Response, destination: HttpResponse) -> None:
+    for nom, cookie in source.cookies.items():
+        try:
+            max_age = int(cookie["max-age"]) if cookie["max-age"] else None
+        except (TypeError, ValueError):
+            max_age = None
+        destination.set_cookie(
+            nom,
+            cookie.value,
+            max_age=max_age,
+            expires=cookie["expires"] or None,
+            path=cookie["path"] or "/",
+            domain=cookie["domain"] or None,
+            secure=bool(cookie["secure"]),
+            httponly=bool(cookie["httponly"]),
+            samesite=cookie["samesite"] or "Lax",
+        )
+
+
+def _authentifier_google(
+    request,
+    jeton: str,
+    *,
+    flow: str = "login",
+    invitation_code: str = "",
+    nonce_attendu: str = "",
+) -> Response:
+    if flow not in {"login", "register", "invite"}:
+        return Response(
+            {"detail": "Parcours Google invalide.", "code": "google_invalid_flow"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if flow == "invite" and not invitation_code:
+        return Response(
+            {"detail": "Code d’invitation requis.", "code": "google_invitation_required"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    client_id = _google_client_id()
+    if not client_id:
+        return Response(
+            {"detail": "Authentification Google non configurée.", "code": "google_not_configured"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
     try:
         info = google_id_token.verify_oauth2_token(
             jeton,
             google_requests.Request(),
-            settings.DJANGO_GOOGLE_CLIENT_ID,
+            client_id,
+        )
+    except (ValueError, TypeError):
+        return Response(
+            {"detail": "Jeton Google invalide ou expiré.", "code": "google_invalid_token"},
+            status=status.HTTP_401_UNAUTHORIZED,
         )
     except Exception:
-        return Response({"detail": "Jeton Google invalide ou expiré."}, status=status.HTTP_401_UNAUTHORIZED)
-
-    if not info.get("email_verified"):
+        logger.exception("Échec de validation cryptographique du jeton Google.")
         return Response(
-            {"detail": "L'adresse courriel Google doit être vérifiée."},
+            {"detail": "La validation Google est temporairement indisponible.", "code": "google_verification_failed"},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if nonce_attendu and info.get("nonce") != nonce_attendu:
+        return Response(
+            {"detail": "La vérification de sécurité Google a échoué.", "code": "google_nonce_invalid"},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    if info.get("aud") != client_id:
+        return Response(
+            {"detail": "Le jeton Google n’est pas destiné à cette application.", "code": "google_audience_invalid"},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    if info.get("email_verified") is not True:
+        return Response(
+            {"detail": "L'adresse courriel Google doit être vérifiée.", "code": "google_email_unverified"},
             status=status.HTTP_403_FORBIDDEN,
         )
 
     courriel = str(info.get("email") or "").strip().lower()
-    if not courriel:
-        return Response({"detail": "Aucun courriel dans le jeton Google."}, status=status.HTTP_400_BAD_REQUEST)
+    google_sub = str(info.get("sub") or "").strip()
+    if not courriel or not google_sub:
+        return Response(
+            {"detail": "Le jeton Google ne contient pas d’identité complète.", "code": "google_identity_incomplete"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     nom_google_brut = str(info.get("name") or "").strip()
     if not nom_google_brut:
@@ -812,40 +1148,120 @@ def connexion_google_vue(request):
             f"{str(info.get('family_name') or '').strip()}"
         ).strip()
     nom_affiche = (nom_google_brut or courriel.split("@")[0])[:160]
-    url_photo = str(info.get("picture") or "")[:1024]
+    url_photo = _normaliser_photo_google(str(info.get("picture") or ""))
+    invitation = None
+    if invitation_code:
+        invitation = (
+            InvitationUtilisateur.objects.select_related("etablissement")
+            .filter(jeton=invitation_code)
+            .first()
+        )
+    if flow == "invite" and (
+        not invitation or invitation.statut_effectif != "EN_ATTENTE"
+    ):
+        return Response(
+            {"detail": "Invitation invalide, expirée ou déjà utilisée.", "code": "google_invitation_invalid"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if invitation and invitation.courriel.strip().lower() != courriel:
+        return Response(
+            {
+                "detail": "Cette adresse Google ne correspond pas à l’adresse invitée.",
+                "code": "google_email_mismatch",
+                "invited_email": invitation.courriel,
+                "google_email": courriel,
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if invitation and invitation.id_role == "SUPER_ADMIN":
+        return Response(
+            {"detail": "Le rôle Super-Administrateur ne peut pas être attribué par invitation."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
 
-    utilisateur = Utilisateur.objects.filter(courriel__iexact=courriel).first()
-    if utilisateur:
-        if not utilisateur.est_actif:
+    utilisateur = (
+        Utilisateur.objects.filter(google_sub=google_sub).first()
+        or Utilisateur.objects.filter(courriel__iexact=courriel).first()
+        or Utilisateur.objects.filter(google_email__iexact=courriel).first()
+    )
+    nouvel_utilisateur = utilisateur is None
+    if nouvel_utilisateur and not invitation:
+        configuration = ConfigurationPlateforme.objects.filter(pk=1).only(
+            "autoriser_creation_autonome"
+        ).first()
+        if configuration and not configuration.autoriser_creation_autonome:
             return Response(
-                {"detail": "Ce compte utilisateur est actuellement suspendu."},
+                {"detail": "Les inscriptions publiques sont actuellement désactivées.", "code": "google_registration_disabled"},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        champs_maj: list[str] = []
-        if url_photo and not utilisateur.url_avatar:
+
+    with transaction.atomic():
+        if utilisateur:
+            utilisateur = Utilisateur.objects.select_for_update().get(pk=utilisateur.pk)
+            if not utilisateur.est_actif:
+                return Response(
+                    {"detail": "Ce compte utilisateur est actuellement suspendu.", "code": "google_account_disabled"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if utilisateur.google_sub and utilisateur.google_sub != google_sub:
+                return Response(
+                    {"detail": "Un autre compte Google est déjà lié à ce compte.", "code": "google_account_conflict"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+        else:
+            initiales = "".join(p[0].upper() for p in nom_affiche.split()[:2]) or "UG"
+            utilisateur = Utilisateur.objects.create_user(
+                courriel=courriel,
+                password=None,
+                nom_complet=invitation.nom_complet if invitation else nom_affiche,
+                initiales_avatar=initiales,
+                url_avatar=url_photo,
+            )
+            utilisateur.auth_provider = "google"
+
+        utilisateur.google_sub = google_sub
+        utilisateur.google_email = courriel
+        utilisateur.google_picture_url = url_photo
+        utilisateur.email_verified = True
+        champs_maj = [
+            "google_sub",
+            "google_email",
+            "google_picture_url",
+            "email_verified",
+        ]
+        if url_photo:
             utilisateur.url_avatar = url_photo
             champs_maj.append("url_avatar")
-        if nom_google_brut and (
-            not utilisateur.nom_complet.strip()
-            or utilisateur.nom_complet.strip().lower() == courriel.split("@")[0].lower()
-        ):
-            utilisateur.nom_complet = nom_affiche
-            utilisateur.initiales_avatar = (
-                "".join(part[0].upper() for part in nom_affiche.split()[:2]) or "UG"
-            )
+        if not utilisateur.has_usable_password():
+            utilisateur.auth_provider = "google"
+            champs_maj.append("auth_provider")
+        if nouvel_utilisateur:
             champs_maj.extend(["nom_complet", "initiales_avatar"])
-        if champs_maj:
-            utilisateur.save(update_fields=champs_maj)
-    else:
-        initiales = "".join(p[0].upper() for p in nom_affiche.split()[:2]) or "UG"
-        utilisateur = Utilisateur.objects.create_user(
-            courriel=courriel,
-            password=None,
-            nom_complet=nom_affiche,
-            initiales_avatar=initiales,
-            url_avatar=url_photo,
-            mot_de_passe_mis_a_jour_le=timezone.now(),
-        )
+        utilisateur.save(update_fields=champs_maj)
+
+        if invitation:
+            AffiliationEtablissement.objects.update_or_create(
+                utilisateur=utilisateur,
+                etablissement=invitation.etablissement,
+                defaults={
+                    "id_role": invitation.id_role,
+                    "fonction_locale": invitation.fonction_locale,
+                },
+            )
+            if invitation.double_facteur_actif and not utilisateur.double_facteur_actif:
+                utilisateur.double_facteur_actif = True
+                utilisateur.save(update_fields=["double_facteur_actif"])
+            invitation.statut = "ACCEPTEE"
+            invitation.acceptee_le = timezone.now()
+            invitation.save(update_fields=["statut", "acceptee_le"])
+            enregistrer_audit(
+                etablissement_id=invitation.etablissement_id,
+                utilisateur=utilisateur,
+                role=invitation.id_role,
+                action=f"Activation invitation Google ({invitation.id_role})",
+                cible=courriel,
+                categorie="RBAC",
+            )
 
     if utilisateur.double_facteur_actif and utilisateur.secret_totp_2fa:
         signer = TimestampSigner(salt="klasik-2fa-challenge")
@@ -855,6 +1271,7 @@ def connexion_google_vue(request):
                 "necessite_2fa": True,
                 "jeton_2fa_temporaire": jeton_2fa,
                 "utilisateur_masque": _masquer_identifiant(utilisateur.courriel),
+                "status": "2fa_required",
             },
             status=status.HTTP_200_OK,
         )
@@ -870,9 +1287,27 @@ def connexion_google_vue(request):
     _synchroniser_session_admin_si_staff(request, utilisateur)
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
+    donnees["status"] = "onboarding_required" if nouvel_utilisateur and not invitation else "authenticated"
+    donnees["nextRoute"] = (
+        "plateforme"
+        if utilisateur.est_super_admin_plateforme and not donnees["etablissements"]
+        else "creer_etablissement"
+        if donnees["besoin_etablissement"]
+        else "tableau_de_bord"
+    )
     reponse = Response(donnees, status=status.HTTP_200_OK)
-    _attacher_cookies_jwt(reponse, refresh)
+    _attacher_cookies_jwt(reponse, refresh, request)
     return reponse
+
+
+def _normaliser_photo_google(url: str) -> str:
+    url = url.strip()
+    if not url or len(url) > 2048:
+        return ""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".googleusercontent.com"):
+        return ""
+    return url
 
 
 class _TenantVerificationMixin:
@@ -1492,7 +1927,7 @@ def activer_invitation_publique_vue(request, jeton: str):
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
-    _attacher_cookies_jwt(reponse, refresh)
+    _attacher_cookies_jwt(reponse, refresh, request)
     return reponse
 
 
@@ -1553,7 +1988,7 @@ def verifier_connexion_2fa_vue(request):
     donnees = _charge_utilisateur_etablissements(utilisateur)
     donnees["access"] = str(refresh.access_token)
     reponse = Response(donnees, status=status.HTTP_200_OK)
-    _attacher_cookies_jwt(reponse, refresh)
+    _attacher_cookies_jwt(reponse, refresh, request)
     return reponse
 
 

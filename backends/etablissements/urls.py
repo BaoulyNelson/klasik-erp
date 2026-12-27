@@ -21,9 +21,12 @@ from etablissements.views import (
     catalogue_configuration_publique_vue,
     configuration_plateforme_vue,
     creer_etablissement_complet_vue,
+    enregistrer_don_plateforme_vue,
     enregistrer_evenement_funnel_vue,
     funnel_creation_statistiques_vue,
+    historique_dons_plateforme_vue,
     metriques_plateforme_vue,
+    mes_dons_plateforme_vue,
     sante_plateforme_vue,
     statut_passerelles_dons_vue,
     valider_code_promo_vue,
@@ -106,12 +109,19 @@ router_plateforme.register(
 )
 
 urlpatterns = [
+    path("dons/", enregistrer_don_plateforme_vue, name="dons-enregistrer"),
+    path("dons/mes-dons/", mes_dons_plateforme_vue, name="dons-mes-dons"),
     path("plateforme/config/", configuration_plateforme_vue, name="plateforme-config"),
     path("plateforme/catalogue-configuration/", catalogue_configuration_publique_vue, name="plateforme-catalogue"),
     path("plateforme/valider-code-promo/", valider_code_promo_vue, name="plateforme-valider-promo"),
     path("plateforme/metriques/", metriques_plateforme_vue, name="plateforme-metriques"),
     path("plateforme/sante/", sante_plateforme_vue, name="plateforme-sante"),
     path("plateforme/dons/statut/", statut_passerelles_dons_vue, name="plateforme-dons-statut"),
+    path(
+        "plateforme/dons/historique/",
+        historique_dons_plateforme_vue,
+        name="plateforme-dons-historique",
+    ),
     path("plateforme/webhooks/stripe/", webhook_stripe_paiement_vue, name="plateforme-webhook-stripe"),
     path("plateforme/funnel-evenement/", enregistrer_evenement_funnel_vue, name="plateforme-funnel-evt"),
     path("plateforme/funnel/", funnel_creation_statistiques_vue, name="plateforme-funnel-stats"),

@@ -30,7 +30,10 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { obtenir_catalogue_forfaits_localise } from '../../configuration/forfaits_saas';
+import {
+  obtenir_catalogue_forfaits_localise,
+  obtenir_duree_essai_gratuit,
+} from '../../configuration/forfaits_saas';
 import {
   DICTIONNAIRE_ACCUEIL,
   LangueSupportee,
@@ -151,6 +154,9 @@ export const PageAccueil: React.FC = () => {
   const peut_entrer_espace =
     est_authentifie &&
     (utilisateur_actif.est_super_admin_plateforme || etablissements_accessibles.length > 0);
+  const duree_essai_gratuit = obtenir_duree_essai_gratuit(
+    configuration_plateforme.parametres_systeme
+  );
 
   const [confirmation_deconnexion_ouverte, definir_confirmation_deconnexion_ouverte] =
     useState(false);
@@ -1074,7 +1080,7 @@ export const PageAccueil: React.FC = () => {
                       ? t_ui("Accès permanent gratuit · {p0}", {
                           p0: forfait.libelle_quota,
                         })
-                      : t_ui("Essai gratuit 14 jours ou activation immédiate")}
+                      : t_ui("Essai gratuit {p0} jours ou activation immédiate", { p0: duree_essai_gratuit })}
                   </div>
                   <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                     {forfait.description}
@@ -1273,6 +1279,11 @@ export const PageAccueil: React.FC = () => {
                   >
                     <Mail className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                     <span>{configuration_plateforme.courriel_support}</span>
+                  </a>
+                </li>
+                <li>
+                  <a href="/confidentialite/" className="hover:text-white transition-colors">
+                    {t_ui("Politique de confidentialité")}
                   </a>
                 </li>
                 <li>

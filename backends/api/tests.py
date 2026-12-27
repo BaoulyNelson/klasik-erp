@@ -17,6 +17,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.contrib.staticfiles import finders
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
 from api.validators import (
@@ -38,17 +39,37 @@ from comptes.totp import code_totp_pour_instant
 from backends.config.settings import _construire_configuration_base_de_donnees
 from documents.models import DocumentOfficielEmis, JournalVerificationDocument
 from etablissements.models import (
+    AnnonceGlobalePlateforme,
     CodePromoSaas,
     ConfigurationPlateforme,
+    DonPlateforme,
     Etablissement,
     FactureSaas,
     JournalAuditPlateforme,
     PaiementSaas,
     SessionSupportExceptionnel,
+    TicketSupportPlateforme,
 )
+from etablissements.views import _obtenir_duree_essai_jours
 from finances.models import PaiementEnregistre
 from pedagogie.models import ElementPedagogique, NoteEvaluation
 from scolarite.models import Apprenant, InscriptionApprenant, UniteAcademique
+from scolarite.views import _verifier_abonnement_et_quota_apprenants
+
+
+class TestsDureeEssaiGratuit(TestCase):
+    def test_configuration_essai_utilisee_et_limitee(self):
+        config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
+        config.parametres_systeme = {
+            **(config.parametres_systeme or {}),
+            "duree_essai_jours": 30,
+        }
+        config.save(update_fields=["parametres_systeme"])
+        self.assertEqual(_obtenir_duree_essai_jours(config), 30)
+
+        config.parametres_systeme["duree_essai_jours"] = 120
+        config.save(update_fields=["parametres_systeme"])
+        self.assertEqual(_obtenir_duree_essai_jours(config), 90)
 
 
 class TestsConfigurationBaseDeDonnees(SimpleTestCase):
@@ -156,6 +177,17 @@ class TestsFichiersStatiquesPaiement(SimpleTestCase):
         ):
             with self.subTest(nom_fichier=nom_fichier):
                 self.assertIsNotNone(finders.find(f"images/{nom_fichier}"))
+
+
+class TestsPageConfidentialite(SimpleTestCase):
+    def test_page_publique_disponible_avec_ou_sans_slash(self):
+        for chemin in ("/confidentialite", "/confidentialite/"):
+            with self.subTest(chemin=chemin):
+                reponse = self.client.get(chemin)
+                self.assertEqual(reponse.status_code, 200)
+                self.assertContains(reponse, "Politique de confidentialité")
+                self.assertContains(reponse, "support@klasik-erp.org")
+                self.assertContains(reponse, "Gemini")
 
 
 class TestsValidateursInternationaux(TestCase):
@@ -297,18 +329,72 @@ class TestsDiagnosticAssistantApi(SimpleTestCase):
 
 
 class TestsConfigurationGoogleAuth(SimpleTestCase):
-    @override_settings(DJANGO_GOOGLE_CLIENT_ID="client-public-id")
+    @override_settings(
+        DJANGO_GOOGLE_CLIENT_ID="client-public-id",
+        DJANGO_GOOGLE_CLIENT_SECRET="",
+    )
     def test_configuration_google_expose_le_client_id_public(self):
         response = APIClient().get("/api/auth/google/config/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data, {"client_id": "client-public-id"})
+        self.assertEqual(response.data, {
+            "client_id": "client-public-id",
+            "google_client_id": "client-public-id",
+            "oauth_configured": False,
+            "gis_available": True,
+        })
 
     @override_settings(DJANGO_GOOGLE_CLIENT_ID="")
     def test_configuration_google_signale_un_client_id_manquant(self):
         response = APIClient().get("/api/auth/google/config/")
 
         self.assertEqual(response.status_code, 503)
+
+    @override_settings(
+        DJANGO_GOOGLE_CLIENT_ID="client-public-id",
+        DJANGO_GOOGLE_CLIENT_SECRET="client-secret-test",
+        DJANGO_GOOGLE_REDIRECT_URI="https://app.example.test/api/auth/google/callback/",
+        FRONTEND_URL="https://app.example.test",
+    )
+    def test_oauth_google_utilise_state_pkce_et_retourne_le_jeton_au_popup(self):
+        import hashlib
+        from urllib.parse import parse_qs, urlparse
+
+        client = APIClient()
+        demarrage = client.get(
+            "/api/auth/google/start/",
+            {"origin": "https://app.example.test"},
+        )
+
+        self.assertEqual(demarrage.status_code, 302)
+        url_google = urlparse(demarrage["Location"])
+        parametres = parse_qs(url_google.query)
+        self.assertEqual(url_google.netloc, "accounts.google.com")
+        self.assertEqual(parametres["redirect_uri"], ["https://app.example.test/api/auth/google/callback/"])
+        self.assertEqual(parametres["code_challenge_method"], ["S256"])
+        self.assertEqual(parametres["prompt"], ["select_account"])
+
+        etat = parametres["state"][0]
+        cle_cache = "google-oauth-state:" + hashlib.sha256(etat.encode("utf-8")).hexdigest()
+        donnees_oauth = cache.get(cle_cache)
+        self.assertIsNotNone(donnees_oauth)
+        jeton_google = "header.payload.signature"
+        with patch(
+            "comptes.views.google_id_token.verify_oauth2_token",
+            return_value={"nonce": donnees_oauth["nonce"]},
+        ) as verifier, patch(
+            "comptes.views.urllib.request.urlopen",
+            return_value=io.BytesIO(json.dumps({"id_token": jeton_google}).encode("utf-8")),
+        ):
+            retour = client.get(
+                "/api/auth/google/callback/",
+                {"code": "authorization-code", "state": etat},
+            )
+
+        self.assertEqual(retour.status_code, 302)
+        self.assertTrue(retour["Location"].startswith("https://app.example.test/"))
+        self.assertIsNone(cache.get(cle_cache))
+        verifier.assert_called_once()
 
 
 class TestsSecuriteEtIsolationApi(TestCase):
@@ -1309,6 +1395,240 @@ class TestsSecuriteEtIsolationApi(TestCase):
         self.assertEqual(resp_onboard.status_code, 201)
         self.assertIn("access", resp_onboard.data)
         self.assertIn("utilisateur", resp_onboard.data)
+        donnees_etablissement = resp_onboard.data["etablissement"]
+        self.assertEqual(donnees_etablissement["statut_abonnement_saas"], "GRATUIT")
+        self.assertEqual(
+            date.fromisoformat(donnees_etablissement["date_fin_essai_saas"]),
+            timezone.localdate() + timedelta(days=_obtenir_duree_essai_jours()),
+        )
+
+    def test_creation_forfait_payant_sans_moyen_de_paiement_est_refusee(self):
+        self.client.force_authenticate(user=None)
+        nombre_etablissements = Etablissement.objects.count()
+        reponse = self.client.post(
+            "/api/etablissements/creer-complet/",
+            {"etablissement": {"offre_saas": "Essentiel"}},
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 400)
+        self.assertEqual(Etablissement.objects.count(), nombre_etablissements)
+
+    def test_creation_etablissement_envoie_courriel_bienvenue_apres_commit(self):
+        from django.core import mail
+
+        self.client.force_authenticate(user=None)
+        donnees = {
+            "etablissement": {
+                "code": "MAIL1",
+                "nom": "École du Courriel",
+                "nom_court": "École Courriel",
+                "type": "SCOLAIRE",
+                "code_pays": "FR",
+                "nom_pays": "France",
+                "fuseau_horaire": "Europe/Paris",
+                "ville": "Lyon",
+                "adresse": "1 rue du Test",
+                "telephone": "+33142685500",
+                "courriel": "ecole@courriel.test",
+                "annee_academique": "2026-2027",
+                "libelle_periode_courante": "Trimestre 1",
+                "devise_defaut": "EUR",
+                "nom_direction": "Nadia Test",
+                "code_sceau": "SCEAU-MAIL1",
+                "offre_saas": "Gratuit",
+            },
+            "fondateur": {
+                "nom_complet": "Nadia Test",
+                "courriel": "nadia@courriel.test",
+                "mot_de_passe": "BienvenueCourriel2026!",
+            },
+        }
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=True):
+                reponse = self.client.post(
+                    "/api/etablissements/creer-complet/",
+                    donnees,
+                    format="json",
+                    HTTP_IDEMPOTENCY_KEY="welcome-email-test",
+                )
+
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("École du Courriel", mail.outbox[0].body)
+        self.assertIn("Gratuit limité", mail.outbox[0].body)
+        self.assertIn("période d'essai", mail.outbox[0].body)
+        self.assertEqual(mail.outbox[0].to, ["nadia@courriel.test"])
+
+    def test_confirmation_paiement_saas_idempotente(self):
+        self.client.force_authenticate(user=self.directeur_a)
+        url = f"/api/etablissements/{self.etab.id}/confirmer-paiement-saas/"
+        donnees = {
+            "offre_saas": "Essentiel",
+            "moyen_paiement_saas": "MONCASH",
+            "reference_paiement_saas": "PAY-IDEMPOTENT-001",
+        }
+        reponse_sans_cle = self.client.post(url, donnees, format="json")
+        self.assertEqual(reponse_sans_cle.status_code, 400)
+        self.assertFalse(PaiementSaas.objects.filter(id_etablissement=self.etab).exists())
+
+        premiere_reponse = self.client.post(
+            url,
+            donnees,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="manual-payment-idempotency",
+        )
+        seconde_reponse = self.client.post(
+            url,
+            donnees,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="manual-payment-idempotency",
+        )
+
+        self.assertEqual(premiere_reponse.status_code, 200, premiere_reponse.data)
+        self.assertEqual(seconde_reponse.status_code, 200, seconde_reponse.data)
+        self.assertEqual(
+            PaiementSaas.objects.filter(id_etablissement=self.etab).count(),
+            1,
+        )
+        reponse_mauvaise_reutilisation = self.client.post(
+            url,
+            {**donnees, "reference_paiement_saas": "PAY-IDEMPOTENT-DIFFERENT"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="manual-payment-idempotency",
+        )
+        self.assertEqual(reponse_mauvaise_reutilisation.status_code, 400)
+        self.assertEqual(PaiementSaas.objects.filter(id_etablissement=self.etab).count(), 1)
+
+    def test_session_stripe_reutilise_le_checkout_et_le_paiement(self):
+        class ReponseStripe:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self):
+                return json.dumps(
+                    {"id": "cs_test_idempotent", "url": "https://checkout.stripe.test/session"}
+                ).encode("utf-8")
+
+        self.client.force_authenticate(user=self.directeur_a)
+        url = f"/api/etablissements/{self.etab.id}/creer-session-paiement-en-ligne/"
+        donnees = {"offre_saas": "Essentiel", "moyen_paiement_saas": "CARTE_BANCAIRE"}
+        with patch.dict(os.environ, {"STRIPE_SECRET_KEY": "sk_test_idempotence"}):
+            with patch("etablissements.views.urllib.request.urlopen", return_value=ReponseStripe()) as stripe:
+                premiere_reponse = self.client.post(
+                    url,
+                    donnees,
+                    format="json",
+                    HTTP_IDEMPOTENCY_KEY="stripe-session-idempotency",
+                )
+                seconde_reponse = self.client.post(
+                    url,
+                    donnees,
+                    format="json",
+                    HTTP_IDEMPOTENCY_KEY="stripe-session-idempotency",
+                )
+
+        self.assertEqual(premiere_reponse.status_code, 200, premiere_reponse.data)
+        self.assertEqual(seconde_reponse.status_code, 200, seconde_reponse.data)
+        self.assertEqual(premiere_reponse.data["checkout_url"], seconde_reponse.data["checkout_url"])
+        self.assertEqual(stripe.call_count, 1)
+        self.assertEqual(PaiementSaas.objects.filter(id_etablissement=self.etab).count(), 1)
+
+    def test_console_refuse_un_essai_sur_un_forfait_payant(self):
+        self.client.force_authenticate(user=self.super_admin)
+        reponse = self.client.patch(
+            f"/api/plateforme/etablissements/{self.etab.id}/",
+            {
+                "offre_saas": "Essentiel",
+                "statut_abonnement_saas": "ESSAI_14J",
+                "motif": "Le forfait payant exige un paiement",
+            },
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 400)
+        self.etab.refresh_from_db()
+        self.assertEqual(self.etab.offre_saas, "Gratuit")
+        self.assertEqual(self.etab.statut_abonnement_saas, "GRATUIT")
+
+    def test_creation_annonce_globale_genere_id_et_mappe_message_niveau(self):
+        self.client.force_authenticate(user=self.super_admin)
+        for niveau in ("INFO", "AVERTISSEMENT"):
+            reponse = self.client.post(
+                "/api/plateforme/annonces/",
+                {
+                    "titre": f"Annonce {niveau}",
+                    "message": "Message publié depuis la console.",
+                    "niveau": niveau,
+                    "est_active": True,
+                },
+                format="json",
+            )
+            self.assertEqual(reponse.status_code, 201, reponse.data)
+            self.assertTrue(reponse.data["id"].startswith("ann-"))
+            self.assertEqual(reponse.data["message"], "Message publié depuis la console.")
+            self.assertEqual(reponse.data["niveau"], niveau)
+            annonce = AnnonceGlobalePlateforme.objects.get(pk=reponse.data["id"])
+            self.assertEqual(annonce.contenu, "Message publié depuis la console.")
+
+    def test_upgrade_payant_sans_paiement_reste_en_attente_sans_essai(self):
+        self.client.force_authenticate(user=self.directeur_a)
+        reponse = self.client.patch(
+            f"/api/etablissements/{self.etab.id}/",
+            {"offre_saas": "Essentiel"},
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        self.etab.refresh_from_db()
+        self.assertEqual(self.etab.offre_saas, "Essentiel")
+        self.assertEqual(self.etab.statut_abonnement_saas, "EN_ATTENTE_PAIEMENT")
+        self.assertIsNone(self.etab.date_fin_essai_saas)
+
+    def test_forfait_gratuit_expire_a_la_duree_configuree(self):
+        self.etab.date_fin_essai_saas = timezone.localdate() - timedelta(days=1)
+        self.etab.save(update_fields=["date_fin_essai_saas"])
+        with self.assertRaises(PermissionDenied):
+            _verifier_abonnement_et_quota_apprenants(self.etab, verifier_quota=False)
+
+    def test_creation_forfait_payant_avec_reference_reste_hors_essai(self):
+        self.client.force_authenticate(user=None)
+        reponse = self.client.post(
+            "/api/etablissements/creer-complet/",
+            {
+                "etablissement": {
+                    "offre_saas": "Essentiel",
+                    "moyen_paiement_saas": "MONCASH",
+                    "reference_paiement_saas": "PAY-TEST-1234",
+                    "code": "PAYT",
+                    "nom": "Établissement Payant Test",
+                    "nom_court": "Payant Test",
+                    "type": "SCOLAIRE",
+                    "code_pays": "HT",
+                    "nom_pays": "Haïti",
+                    "fuseau_horaire": "America/Port-au-Prince",
+                    "ville": "Port-au-Prince",
+                    "adresse": "Port-au-Prince",
+                    "telephone": "+50937000000",
+                    "courriel": "direction@payant-test.org",
+                    "annee_academique": "2026-2027",
+                    "libelle_periode_courante": "1er trimestre",
+                    "devise_defaut": "HTG",
+                    "nom_direction": "Direction Test",
+                    "code_sceau": "SCEAU-PAYT",
+                },
+                "fondateur": {
+                    "nom_complet": "Direction Test",
+                    "courriel": "fondateur@payant-test.org",
+                    "mot_de_passe": "FondateurRobuste2026!",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        donnees_etablissement = reponse.data["etablissement"]
+        self.assertEqual(donnees_etablissement["statut_abonnement_saas"], "EN_ATTENTE_PAIEMENT")
+        self.assertIsNone(donnees_etablissement["date_fin_essai_saas"])
 
     def test_reinitialisation_otp_et_connexion_telephone(self):
         from django.test import override_settings
@@ -1440,6 +1760,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
                 "reference_paiement_saas": "PAY-20261209-100001",
             },
             format="json",
+            HTTP_IDEMPOTENCY_KEY="invalid-free-plan",
         )
         self.assertEqual(resp_gratuit.status_code, 400)
 
@@ -1452,6 +1773,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
                 "reference_paiement_saas": "AB",
             },
             format="json",
+            HTTP_IDEMPOTENCY_KEY="invalid-short-reference",
         )
         self.assertEqual(resp_ref_courte.status_code, 400)
 
@@ -1466,6 +1788,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
                     "simuler_confirmation": True,
                 },
                 format="json",
+                HTTP_IDEMPOTENCY_KEY="invalid-simulation",
             )
             self.assertEqual(resp_sim_interdite.status_code, 403)
 
@@ -1479,6 +1802,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
                 "simuler_confirmation": False,
             },
             format="json",
+            HTTP_IDEMPOTENCY_KEY="moncash-first",
         )
         self.assertEqual(resp_moncash.status_code, 200)
         self.etab.refresh_from_db()
@@ -1500,6 +1824,7 @@ class TestsSecuriteEtIsolationApi(TestCase):
                     "simuler_confirmation": True,
                 },
                 format="json",
+                HTTP_IDEMPOTENCY_KEY="natcash-first",
             )
             self.assertEqual(resp_natcash.status_code, 200)
             self.etab.refresh_from_db()
@@ -2020,6 +2345,7 @@ class TestsGouvernanceIsolationEt2FA(TestCase):
                 "simuler_confirmation": False,
             },
             format="json",
+            HTTP_IDEMPOTENCY_KEY="promo-payment",
         )
         self.assertEqual(rep_paiement.status_code, 200, rep_paiement.data)
         paiement = PaiementSaas.objects.get(id_etablissement=self.etab, reference_paiement="MC-99887766")
@@ -2342,4 +2668,247 @@ class TestsPersistanceMySqlSourceDeVerite(TestCase):
         self.assertEqual(self.apprenant.statut_paiement, "EN_RETARD")
 
 
+class TestsHistoriqueDonsPlateforme(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.donateur_a = Utilisateur.objects.create_user(
+            courriel="donateur.a@exemple.org",
+            password="DonateurRobuste2026!",
+            nom_complet="Donateur A",
+        )
+        self.donateur_b = Utilisateur.objects.create_user(
+            courriel="donateur.b@exemple.org",
+            password="DonateurRobuste2026!",
+            nom_complet="Donateur B",
+        )
+        self.super_admin = Utilisateur.objects.create_superuser(
+            courriel="dons.admin@exemple.org",
+            password="AdminRobuste2026!",
+            nom_complet="Admin des dons",
+            est_super_admin_plateforme=True,
+            role_plateforme="SUPER_ADMIN",
+        )
+
+    @staticmethod
+    def payload(reference="PAY-DON-1234", **supplement):
+        return {
+            "nom_donateur": "Donateur",
+            "courriel_donateur": "donateur@exemple.org",
+            "libelle_objet": "Soutien à la plateforme",
+            "moyen_paiement": "MONCASH",
+            "reference_transaction": reference,
+            "montant_usd": "25.00",
+            "montant_converti": "3325.00",
+            "devise": "HTG",
+            "taux_change_usd": "133.000000",
+            **supplement,
+        }
+
+    def test_don_associe_au_compte_et_historique_isole(self):
+        self.client.force_authenticate(user=self.donateur_a)
+        reponse_a = self.client.post(
+            "/api/dons/",
+            self.payload(
+                donateur=self.donateur_b.pk,
+                statut="VALIDE",
+                mode_test=True,
+            ),
+            format="json",
+        )
+        self.assertEqual(reponse_a.status_code, 201, reponse_a.data)
+        self.assertNotIn("donateur", reponse_a.data)
+        self.assertFalse(reponse_a.data["mode_test"])
+        self.assertEqual(reponse_a.data["statut"], "EN_ATTENTE")
+        self.assertEqual(
+            DonPlateforme.objects.get(pk=reponse_a.data["id"]).donateur,
+            self.donateur_a,
+        )
+        historique_a = self.client.get("/api/dons/mes-dons/")
+        self.assertEqual(
+            [don["reference_transaction"] for don in historique_a.data],
+            ["PAY-DON-1234"],
+        )
+
+        self.client.force_authenticate(user=self.donateur_b)
+        self.client.post(
+            "/api/dons/",
+            self.payload(reference="PAY-DON-5678"),
+            format="json",
+        )
+        reponse_historique = self.client.get("/api/dons/mes-dons/")
+        self.assertEqual(reponse_historique.status_code, 200)
+        self.assertEqual(
+            [don["reference_transaction"] for don in reponse_historique.data],
+            ["PAY-DON-5678"],
+        )
+
+    def test_don_anonyme_est_enregistre_sans_compte_associe(self):
+        reponse = self.client.post(
+            "/api/dons/",
+            self.payload(simuler_confirmation=True),
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        don = DonPlateforme.objects.get(pk=reponse.data["id"])
+        self.assertIsNone(don.donateur)
+        self.assertTrue(don.mode_test)
+        self.assertEqual(don.statut, "EN_ATTENTE")
+
+    def test_historique_plateforme_est_protege_et_trie_du_plus_recent(self):
+        ancien = DonPlateforme.objects.create(
+            donateur=self.donateur_a,
+            **self.payload(reference="PAY-DON-ANCIEN"),
+        )
+        recent = DonPlateforme.objects.create(
+            donateur=self.donateur_b,
+            **self.payload(reference="PAY-DON-RECENT"),
+        )
+        ancien.cree_le = timezone.now() - timedelta(days=1)
+        ancien.save(update_fields=["cree_le"])
+
+        self.client.force_authenticate(user=self.donateur_a)
+        reponse_refusee = self.client.get("/api/plateforme/dons/historique/")
+        self.assertEqual(reponse_refusee.status_code, 403)
+
+        self.client.force_authenticate(user=self.super_admin)
+        reponse = self.client.get("/api/plateforme/dons/historique/")
+        self.assertEqual(reponse.status_code, 200)
+        self.assertEqual(
+            [don["id"] for don in reponse.data],
+            [str(recent.id), str(ancien.id)],
+        )
+
+
+class TestsTicketsSupportTenant(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.etab = Etablissement.objects.create(
+            id="etab-ticket-test",
+            code="TKT1",
+            nom="Établissement Ticket",
+            nom_court="Ticket",
+            type="PRO",
+            code_pays="FR",
+            nom_pays="France",
+            fuseau_horaire="Europe/Paris",
+            ville="Lyon",
+            adresse="Lyon, France",
+            telephone="+33142685500",
+            courriel="admin@ticket.org",
+            annee_academique="2026-2027",
+            libelle_periode_courante="Session 1",
+            devise_defaut="EUR",
+            nom_direction="Direction",
+            code_sceau="SCEAU-TICKET",
+            offre_saas="Gratuit",
+            statut_abonnement_saas="GRATUIT",
+        )
+        self.utilisateur_a = self._creer_utilisateur_affilie(
+            "ticket.a@exemple.org", "ENSEIGNANT"
+        )
+        self.utilisateur_b = self._creer_utilisateur_affilie(
+            "ticket.b@exemple.org", "ENSEIGNANT"
+        )
+        self.directeur = self._creer_utilisateur_affilie(
+            "ticket.directeur@exemple.org", "DIRECTEUR"
+        )
+        self.super_admin = Utilisateur.objects.create_superuser(
+            courriel="ticket.super@exemple.org",
+            password="AdminTicketRobuste2026!",
+            nom_complet="Support Plateforme",
+        )
+
+    def _creer_utilisateur_affilie(self, courriel, role):
+        utilisateur = Utilisateur.objects.create_user(
+            courriel=courriel,
+            password="TicketRobuste2026!",
+            nom_complet=courriel,
+        )
+        AffiliationEtablissement.objects.create(
+            utilisateur=utilisateur,
+            etablissement=self.etab,
+            id_role=role,
+        )
+        return utilisateur
+
+    @staticmethod
+    def _payload(**supplement):
+        return {
+            "sujet": "Aide de connexion",
+            "categorie": "ACCES",
+            "priorite": "NORMALE",
+            "message_initial": "Je ne peux pas accéder à mon compte.",
+            **supplement,
+        }
+
+    def test_tout_utilisateur_affilie_peut_envoyer_et_suivre_ses_tickets(self):
+        url = f"/api/etablissements/{self.etab.pk}/tickets-support/"
+        self.client.force_authenticate(user=self.utilisateur_a)
+        creation_a = self.client.post(url, self._payload(), format="json")
+        self.assertEqual(creation_a.status_code, 201, creation_a.data)
+        self.assertEqual(creation_a.data["cree_par"], self.utilisateur_a.pk)
+
+        self.client.force_authenticate(user=self.utilisateur_b)
+        historique_b = self.client.get(url)
+        self.assertEqual(historique_b.status_code, 200)
+        self.assertEqual(historique_b.data, [])
+
+        creation_b = self.client.post(
+            url,
+            self._payload(sujet="Erreur technique"),
+            format="json",
+        )
+        self.assertEqual(creation_b.status_code, 201, creation_b.data)
+
+        self.client.force_authenticate(user=self.utilisateur_a)
+        historique_a = self.client.get(url)
+        self.assertEqual(historique_a.status_code, 200)
+        self.assertEqual([ticket["id"] for ticket in historique_a.data], [creation_a.data["id"]])
+
+        self.client.force_authenticate(user=self.directeur)
+        tickets_etablissement = self.client.get(url)
+        self.assertEqual(tickets_etablissement.status_code, 200)
+        self.assertEqual(len(tickets_etablissement.data), 2)
+
+        self.client.force_authenticate(user=self.super_admin)
+        tickets_plateforme = self.client.get("/api/plateforme/tickets/")
+        self.assertEqual(tickets_plateforme.status_code, 200)
+        ids_tickets_plateforme = {
+            ticket["id"] for ticket in tickets_plateforme.data["results"]
+        }
+        self.assertIn(creation_a.data["id"], ids_tickets_plateforme)
+        self.assertIn(creation_b.data["id"], ids_tickets_plateforme)
+        self.assertEqual(
+            TicketSupportPlateforme.objects.filter(id_etablissement=self.etab).count(),
+            2,
+        )
+
+    def test_ticket_refuse_les_categorie_et_priorite_non_reconnues(self):
+        url = f"/api/etablissements/{self.etab.pk}/tickets-support/"
+        self.client.force_authenticate(user=self.utilisateur_a)
+
+        reponse = self.client.post(
+            url,
+            self._payload(categorie="ACCOMPAGNEMENT"),
+            format="json",
+        )
+
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("categorie", reponse.data)
+
+    def test_utilisateur_non_affilie_ne_peut_pas_acceder_aux_tickets(self):
+        utilisateur_externe = Utilisateur.objects.create_user(
+            courriel="externe@exemple.org",
+            password="TicketRobuste2026!",
+            nom_complet="Utilisateur externe",
+        )
+        self.client.force_authenticate(user=utilisateur_externe)
+
+        reponse = self.client.post(
+            f"/api/etablissements/{self.etab.pk}/tickets-support/",
+            self._payload(),
+            format="json",
+        )
+
+        self.assertEqual(reponse.status_code, 404)
 

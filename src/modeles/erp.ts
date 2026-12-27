@@ -285,6 +285,11 @@ export interface CompteUtilisateur {
   id: string;
   nom_complet: string;
   courriel: string;
+  auth_provider?: 'local' | 'google';
+  google_email?: string;
+  google_picture_url?: string;
+  email_verified?: boolean;
+  has_usable_password?: boolean;
   nom_utilisateur?: string;
   telephone: string;
   mot_de_passe_demo: string; // Affiché uniquement sur l'écran de connexion démo
@@ -1148,7 +1153,7 @@ export interface TicketSupportPlateforme {
   cree_par?: string | null;
   cree_par_courriel?: string;
   sujet: string;
-  categorie: 'FACTURATION' | 'TECHNIQUE' | 'ACCES' | 'AUTRE';
+  categorie: 'FACTURATION' | 'TECHNIQUE' | 'CONFIGURATION' | 'ACCES';
   priorite: 'BASSE' | 'NORMALE' | 'HAUTE' | 'CRITIQUE';
   statut: 'OUVERT' | 'EN_COURS' | 'RESOLU' | 'FERME';
   message_initial: string;
@@ -1207,6 +1212,39 @@ export interface SauvegardeTenantLog {
   note: string;
   cree_le: string;
 }
+
+export interface DonPlateforme {
+  id: string;
+  donateur_nom_compte?: string | null;
+  donateur_courriel_compte?: string | null;
+  nom_donateur: string;
+  courriel_donateur: string;
+  libelle_objet: string;
+  moyen_paiement: string;
+  reference_transaction: string;
+  montant_usd: number | string;
+  montant_converti: number | string;
+  devise: 'USD' | 'HTG';
+  taux_change_usd: number | string;
+  statut: 'EN_ATTENTE' | 'VALIDE' | 'REFUSE';
+  mode_test: boolean;
+  cree_le: string;
+}
+
+export type SoumissionDonPlateforme = Pick<
+  DonPlateforme,
+  | 'nom_donateur'
+  | 'courriel_donateur'
+  | 'libelle_objet'
+  | 'moyen_paiement'
+  | 'reference_transaction'
+  | 'montant_usd'
+  | 'montant_converti'
+  | 'devise'
+  | 'taux_change_usd'
+> & {
+  simuler_confirmation: boolean;
+};
 
 export interface MetriquesPlateforme {
   total_etablissements: number;

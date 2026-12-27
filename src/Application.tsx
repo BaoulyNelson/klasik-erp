@@ -21,7 +21,10 @@ import { VueVerificationPublique } from './composants/public/VueVerificationPubl
 import { InstallPrompt } from './composants/pwa/InstallPrompt';
 import { OfflineBanner } from './composants/pwa/OfflineBanner';
 import { UpdateNotification } from './composants/pwa/UpdateNotification';
-import { resoudre_statut_abonnement_saas } from './configuration/forfaits_saas';
+import {
+  obtenir_duree_essai_gratuit,
+  resoudre_statut_abonnement_saas,
+} from './configuration/forfaits_saas';
 import { DICTIONNAIRE_I18N, t_ui, utiliserTraduction } from './configuration/internationalisation';
 import { obtenir_libelle_role_etablissement, PERMISSIONS_PAR_ROUTE } from './configuration/roles_permissions';
 import { FournisseurErp, utiliserErp } from './contexte/ContexteErp';
@@ -146,6 +149,9 @@ const CoquilleEspaceTravail: React.FC = () => {
   const [motif_reactivation, definir_motif_reactivation] = useState('');
 
   const textes = DICTIONNAIRE_I18N[langue_active];
+  const duree_essai_gratuit = obtenir_duree_essai_gratuit(
+    configuration_plateforme.parametres_systeme
+  );
   const etablissement_suspendu = etablissement_actif.statut === 'SUSPENDU';
   const statut_abonnement_saas = resoudre_statut_abonnement_saas(etablissement_actif);
   const afficher_bandeau_essai_saas =
@@ -514,10 +520,11 @@ const CoquilleEspaceTravail: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <strong>{t_ui("Essai gratuit 14 jours :")}</strong> {t_ui("forfait")}{' '}
+                    <strong>{t_ui("Essai gratuit {p0} jours :", { p0: duree_essai_gratuit })}</strong>{' '}
+                    {t_ui("forfait")}{' '}
                     {etablissement_actif.offre_saas} {t_ui("actif sans paiement jusqu’au")}{' '}
                     <span className="font-mono">
-                      {etablissement_actif.date_fin_essai_saas ?? t_ui("14 jours")}
+                      {etablissement_actif.date_fin_essai_saas ?? t_ui("{p0} jours", { p0: duree_essai_gratuit })}
                     </span>
                     .
                   </>

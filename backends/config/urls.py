@@ -10,7 +10,9 @@ from django.conf import settings
 from django.contrib import admin
 from django.db.utils import OperationalError, ProgrammingError
 from django.http import Http404, HttpResponse, HttpResponseRedirect
+from django.shortcuts import render
 from django.urls import include, path, re_path
+from django.views.decorators.http import require_GET
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
@@ -207,6 +209,11 @@ def deconnexion_admin_synchronisee_vue(request):
     return reponse
 
 
+@require_GET
+def page_politique_confidentialite(request):
+    return render(request, "politique_confidentialite.html")
+
+
 _docs_permissions = (
     [AllowAny]
     if (settings.DEBUG or getattr(settings, "EXPOSE_API_DOCS", False))
@@ -216,6 +223,8 @@ _docs_permissions = (
 urlpatterns = [
     path("admin/logout/", deconnexion_admin_synchronisee_vue, name="admin-logout-sync"),
     path("admin/", admin.site.urls),
+    path("confidentialite", page_politique_confidentialite, name="politique-confidentialite"),
+    path("confidentialite/", page_politique_confidentialite, name="politique-confidentialite-slash"),
     path("", redirection_accueil_frontend, name="site-home"),
     path("api/schema/", SpectacularAPIView.as_view(permission_classes=_docs_permissions), name="schema"),
     path(
@@ -223,6 +232,7 @@ urlpatterns = [
         SpectacularSwaggerView.as_view(url_name="schema", permission_classes=_docs_permissions),
         name="swagger-ui",
     ),
+    path("api/v1/", include("api.urls")),
     path("api/", include("api.urls")),
     path("site-logo", servir_logo_site_dynamique, name="site-logo"),
     path("pwa-icon.svg", servir_icone_pwa, name="pwa-platform-icon"),

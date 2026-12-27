@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -23,8 +23,7 @@ import { ChampMotDePasse } from '../interface/ChampMotDePasse';
 import { JaugeForceMotDePasse } from '../interface/JaugeForceMotDePasse';
 import { Modale } from '../interface/Modale';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import { est_mode_backend_actif, obtenir_client_id_google_api } from '../../services/client_api_django';
-import { afficher_bouton_google } from '../../services/service_google_identity';
+import { BoutonConnexionGoogle } from '../authentification/BoutonConnexionGoogle';
 
 const TEXTES_CONNEXION: Record<
   LangueSupportee,
@@ -38,8 +37,6 @@ const TEXTES_CONNEXION: Record<
     mdp_oublie: string;
     se_connecter: string;
     ou: string;
-    google_chargement: string;
-    google_continuer: string;
     mdp_demo: string;
     id_super: string;
     nouveau_sur: string;
@@ -60,8 +57,6 @@ const TEXTES_CONNEXION: Record<
     mdp_oublie: 'Mot de passe oublié ?',
     se_connecter: 'Se connecter',
     ou: 'ou',
-    google_chargement: 'Connexion avec Google...',
-    google_continuer: 'Continuer avec Google',
     mdp_demo: 'Mot de passe démo unifié :',
     id_super: 'Identifiant rapide super-utilisateur :',
     nouveau_sur: 'Nouveau sur',
@@ -83,8 +78,6 @@ const TEXTES_CONNEXION: Record<
     mdp_oublie: 'Forgot password?',
     se_connecter: 'Sign in',
     ou: 'or',
-    google_chargement: 'Signing in with Google...',
-    google_continuer: 'Continue with Google',
     mdp_demo: 'Unified demo password:',
     id_super: 'Quick superuser handle:',
     nouveau_sur: 'New to',
@@ -106,8 +99,6 @@ const TEXTES_CONNEXION: Record<
     mdp_oublie: '¿Olvidaste tu contraseña?',
     se_connecter: 'Entrar',
     ou: 'o',
-    google_chargement: 'Conectando con Google...',
-    google_continuer: 'Continuar con Google',
     mdp_demo: 'Contraseña demo unificada:',
     id_super: 'Acceso rápido superusuario:',
     nouveau_sur: '¿Nuevo en',
@@ -129,8 +120,6 @@ const TEXTES_CONNEXION: Record<
     mdp_oublie: 'Ou bliye modpas ou?',
     se_connecter: 'Konekte',
     ou: 'oswa',
-    google_chargement: 'Koneksyon ak Google...',
-    google_continuer: 'Kontinye ak Google',
     mdp_demo: 'Modpas demo inifye:',
     id_super: 'Idantifyan rapid sipè-itilizatè:',
     nouveau_sur: 'Nouvo sou',
@@ -165,9 +154,6 @@ export const EcranConnexion: React.FC = () => {
 
   const txt = TEXTES_CONNEXION[langue_active] ?? TEXTES_CONNEXION.fr;
   const est_en_ligne = useOnlineStatus();
-  const connexion_google_active = est_mode_backend_actif();
-  const bouton_google_ref = useRef<HTMLDivElement | null>(null);
-  const traiter_credential_google_ref = useRef<(credential: string) => void>(() => undefined);
 
   const [courriel_saisi, definir_courriel_saisi] = useState(
     EST_MODE_DEMO ? 'superadmin@klasik-erp.org' : ''
@@ -248,48 +234,6 @@ export const EcranConnexion: React.FC = () => {
       definir_chargement_google(false);
     }
   }, [connecter_avec_google]);
-
-  useEffect(() => {
-    traiter_credential_google_ref.current = (credential) => {
-      void gerer_connexion_google(credential);
-    };
-  }, [gerer_connexion_google]);
-
-  useEffect(() => {
-    const conteneur = bouton_google_ref.current;
-    if (!connexion_google_active || !ecran_connexion_ouvert || !conteneur) return;
-
-    let annuler = false;
-    let nettoyer_bouton: (() => void) | undefined;
-
-    const initialiser_bouton_google = async () => {
-      try {
-        const client_id = await obtenir_client_id_google_api();
-        if (annuler) return;
-        nettoyer_bouton = await afficher_bouton_google(
-          conteneur,
-          client_id,
-          (credential) => traiter_credential_google_ref.current(credential),
-          langue_active
-        );
-        if (annuler) nettoyer_bouton();
-      } catch (erreur: unknown) {
-        if (!annuler) {
-          definir_message_erreur(
-            erreur instanceof Error
-              ? erreur.message
-              : t_ui("Impossible de charger le service de connexion Google.")
-          );
-        }
-      }
-    };
-
-    void initialiser_bouton_google();
-    return () => {
-      annuler = true;
-      nettoyer_bouton?.();
-    };
-  }, [connexion_google_active, ecran_connexion_ouvert, langue_active]);
 
   const gerer_demande_reinitialisation = async (evenement: React.FormEvent) => {
     evenement.preventDefault();
@@ -497,29 +441,17 @@ export const EcranConnexion: React.FC = () => {
                     </Bouton>
                   </form>
 
-                  {connexion_google_active && (
-                    <>
-                      <div className="my-4 flex items-center gap-3 text-[11px] text-slate-400">
-                        <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                        <span>{txt.ou}</span>
-                        <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                      </div>
+                  <div className="my-4 flex items-center gap-3 text-[11px] text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                    <span>{txt.ou}</span>
+                    <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                  </div>
 
-                      <div
-                        ref={bouton_google_ref}
-                        aria-label={txt.google_continuer}
-                        aria-busy={chargement_google}
-                        className={`flex min-h-[40px] justify-center transition-opacity ${
-                          chargement_google || !est_en_ligne ? 'pointer-events-none opacity-60' : ''
-                        }`}
-                      />
-                      {chargement_google && (
-                        <p role="status" className="mt-2 text-center text-xs text-slate-500">
-                          {txt.google_chargement}
-                        </p>
-                      )}
-                    </>
-                  )}
+                  <BoutonConnexionGoogle
+                    sur_credential={gerer_connexion_google}
+                    en_cours={chargement_google}
+                    hors_ligne={!est_en_ligne}
+                  />
 
                   {EST_MODE_DEMO && (
                     <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1">

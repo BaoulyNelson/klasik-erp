@@ -328,6 +328,20 @@ async function demarrerServeur(): Promise<void> {
   const cibleProxy = (process.env.VITE_API_PROXY || '').trim().replace(/\/+$/, '');
   if (cibleProxy) {
     app.use('/api', (req, res) => {
+      const routeCreation = /^\/api\/etablissements\/creer-complet\/?$/.test(req.originalUrl.split('?')[0]);
+      const routePaiementSaas =
+        /^\/api\/etablissements\/[^/]+\/(?:confirmer-paiement-saas|creer-session-paiement-en-ligne)\/?$/.test(
+          req.originalUrl.split('?')[0]
+        );
+      if (req.method === 'POST' && (routeCreation || routePaiementSaas)) {
+        const cle = req.get('Idempotency-Key') ?? '';
+        if (!/^[\x21-\x7E]{1,128}$/.test(cle)) {
+          res.status(400).json({
+            detail: 'Un en-tête Idempotency-Key valide est requis pour cette opération.',
+          });
+          return;
+        }
+      }
       transfererVersProxyBackend(cibleProxy, req, res);
     });
   }

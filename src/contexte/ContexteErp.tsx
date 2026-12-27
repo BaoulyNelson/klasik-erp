@@ -19,6 +19,7 @@ import {
 import { traduire_mode_paiement, TOUTES_LES_DEVISES } from '../configuration/regions_devises';
 import {
   obtenir_definition_forfait,
+  obtenir_duree_essai_gratuit,
   TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
 } from '../configuration/forfaits_saas';
 import {
@@ -60,6 +61,7 @@ import {
   ErreurApiDjango,
   est_defi_2fa_reponse,
   est_mode_backend_actif,
+  generer_cle_idempotence,
   garantir_csrf_api,
   hydrater_donnees_etablissement_api,
   lister_paiements_saas_api,
@@ -440,6 +442,7 @@ export const CONFIGURATION_PLATEFORME_DEFAUT: ConfigurationPlateforme = {
   entite_legale: 'Klasik Technologies Éducatives SAS',
   autoriser_creation_autonome: true,
   tarifs_forfaits_usd: TARIFS_FORFAITS_SAAS_PAR_DEFAUT,
+  parametres_systeme: { duree_essai_jours: 14 },
 };
 
 interface EtatPersiste {
@@ -920,6 +923,7 @@ interface ValeurContexteErp {
     moyen_paiement_saas: IdentifiantMoyenPaiementSaas;
     reference_paiement_saas: string;
     simuler_confirmation?: boolean;
+    idempotency_key?: string;
   }) => Promise<ConfigurationEtablissement | null>;
   basculer_statut_etablissement: (id_etablissement: string, motif?: string) => void;
   creer_etablissement_complet: (
@@ -930,6 +934,7 @@ interface ValeurContexteErp {
     options?: {
       simuler_confirmation?: boolean;
       rattacher_compte_existant?: boolean;
+      idempotency_key?: string;
       sur_etablissement_cree?: (etablissement: ConfigurationEtablissement) => void;
     }
   ) => Promise<boolean>;
@@ -942,7 +947,11 @@ interface ValeurContexteErp {
   connecter_utilisateur: (id_utilisateur: string, id_etablissement_prefere?: string) => void;
   connecter_avec_google: (
     id_token_google: string,
-    options?: { rester_dans_assistant_creation?: boolean }
+    options?: {
+      rester_dans_assistant_creation?: boolean;
+      flow?: 'login' | 'register' | 'invite';
+      invitation_code?: string;
+    }
   ) => Promise<{
     ok: boolean;
     besoin_etablissement?: boolean;
@@ -2359,6 +2368,41 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
     let annule = false;
 
     const amorcer = async () => {
+      const fragment = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const params_fragment = new URLSearchParams(fragment.replace(/^\/?\?/, ''));
+      const google_error = params_fragment.get('google_error');
+      if (google_error) {
+        const messages_google: Record<string, string> = {
+          google_cancelled: 'Connexion Google annulée.',
+          google_not_configured: 'Connexion Google non configurée sur le serveur.',
+          google_invalid_flow: 'Parcours de connexion Google invalide.',
+          google_invitation_required: 'Le code d’invitation est requis.',
+          google_invitation_invalid: 'Invitation invalide ou déjà utilisée.',
+          google_email_mismatch: 'Cette adresse Google ne correspond pas à l’adresse invitée.',
+          google_email_unverified: 'Votre adresse Google doit être vérifiée.',
+          google_account_disabled: 'Ce compte utilisateur est actuellement suspendu.',
+          google_registration_disabled: 'Les inscriptions publiques sont actuellement désactivées.',
+          google_account_conflict: 'Ce compte est déjà lié à un autre compte Google.',
+          google_state_invalid: 'La vérification de sécurité Google a échoué.',
+          google_state_expired: 'La connexion Google a expiré. Réessayez.',
+          google_state_reused: 'Cette tentative Google a déjà été utilisée.',
+          google_exchange_failed: 'Google n’a pas pu terminer la connexion.',
+          google_invalid_token: 'Jeton Google invalide ou expiré.',
+          google_auth_failed: 'La connexion avec Google a échoué.',
+        };
+        ajouter_toast({
+          titre: t_ui('Erreur de connexion Google'),
+          description: t_ui(messages_google[google_error] ?? 'La connexion avec Google a échoué.'),
+          variante: 'error',
+        });
+        definir_ecran_connexion_ouvert(true);
+        const url_propre = new URL(window.location.href);
+        url_propre.hash = '';
+        window.history.replaceState({}, '', `${url_propre.pathname}${url_propre.search}`);
+      }
+
       const params_url = new URLSearchParams(window.location.search);
       const conserver_accueil_depuis_admin = params_url.get('source') === 'admin';
       const langue_url = resoudre_code_langue(params_url.get('lang'));
@@ -2835,6 +2879,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       moyen_paiement_saas: IdentifiantMoyenPaiementSaas;
       reference_paiement_saas: string;
       simuler_confirmation?: boolean;
+      idempotency_key?: string;
     }): Promise<ConfigurationEtablissement | null> => {
       const est_super = Boolean(utilisateur_actif.est_super_admin_plateforme);
       if (
@@ -2905,6 +2950,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
                 simuler_confirmation: simule,
               },
               id_etablissement: parametres.id_etablissement,
+              idempotency_key: parametres.idempotency_key ?? generer_cle_idempotence(),
             }
           );
           definir_etat((precedent) => ({
@@ -3073,6 +3119,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       options?: {
         simuler_confirmation?: boolean;
         rattacher_compte_existant?: boolean;
+        idempotency_key?: string;
         sur_etablissement_cree?: (etablissement: ConfigurationEtablissement) => void;
       }
     ): Promise<boolean> => {
@@ -3123,7 +3170,9 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       ) {
         ajouter_toast({
           titre: t_ui("Référence de paiement SaaS manquante"),
-          description: t_ui("Renseignez une référence de règlement ou activez l’essai gratuit 14 jours."),
+          description: t_ui("Renseignez une référence de règlement ou activez l’essai gratuit {p0} jours.", {
+            p0: obtenir_duree_essai_gratuit(etat.configuration_plateforme.parametres_systeme),
+          }),
           variante: 'error',
         });
         return false;
@@ -3268,6 +3317,7 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
               simuler_confirmation: Boolean(options?.simuler_confirmation),
             },
             sans_reessai_auth: !est_authentifie,
+            idempotency_key: options?.idempotency_key ?? generer_cle_idempotence(),
           });
           if (res.access) {
             const { definir_jeton_acces_memoire } = await import('../services/client_api_django');
@@ -3918,7 +3968,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
   const connecter_avec_google = useCallback(
     async (
       id_token_google: string,
-      options?: { rester_dans_assistant_creation?: boolean }
+      options?: {
+        rester_dans_assistant_creation?: boolean;
+        flow?: 'login' | 'register' | 'invite';
+        invitation_code?: string;
+      }
     ): Promise<{
       ok: boolean;
       besoin_etablissement?: boolean;
@@ -3938,7 +3992,11 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       try {
-        const res = await connexion_google_api(jeton);
+        const res = await connexion_google_api(
+          jeton,
+          options?.flow ?? 'login',
+          options?.invitation_code ?? ''
+        );
         if (est_defi_2fa_reponse(res)) {
           definir_defi_2fa_en_attente({
             jeton_2fa_temporaire: res.jeton_2fa_temporaire,

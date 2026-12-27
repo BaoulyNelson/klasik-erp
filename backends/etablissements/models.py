@@ -1,4 +1,6 @@
 """Modèles ConfigurationPlateforme, Etablissement, Gouvernance SaaS, Facturation et Support."""
+import uuid
+
 from django.conf import settings
 from django.db import models
 
@@ -327,6 +329,8 @@ class PaiementSaas(models.Model):
         on_delete=models.CASCADE,
         related_name="paiements_saas",
     )
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True, unique=True)
+    checkout_url = models.TextField(blank=True, default="")
     offre_saas = models.CharField(max_length=24)
     moyen_paiement_saas = models.CharField(max_length=32)
     reference_paiement = models.CharField(max_length=120, db_index=True)
@@ -361,6 +365,56 @@ class PaiementSaas(models.Model):
         ordering = ["-cree_le"]
         indexes = [
             models.Index(fields=["statut", "cree_le"]),
+        ]
+
+
+class DonPlateforme(models.Model):
+    MOYENS_PAIEMENT = [
+        ("CARTE_BANCAIRE", "Carte bancaire"),
+        ("PAYPAL", "PayPal"),
+        ("APPLE_PAY", "Apple Pay"),
+        ("GOOGLE_PAY", "Google Pay"),
+        ("MONCASH", "MonCash"),
+        ("NATCASH_AGENT", "Natcash"),
+        ("SOGEBANK_GDS", "Sogebank HTG"),
+        ("SOGEBANK_US", "Sogebank USD"),
+        ("UNIBANK_USD", "Unibank USD"),
+        ("UNIBANK_GDS", "Unibank HTG"),
+        ("ZELLE_USD", "Zelle"),
+    ]
+    DEVISES = [("USD", "USD"), ("HTG", "HTG")]
+    STATUTS = [
+        ("EN_ATTENTE", "En attente de vérification"),
+        ("VALIDE", "Validé"),
+        ("REFUSE", "Refusé"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    donateur = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="dons_plateforme",
+    )
+    nom_donateur = models.CharField(max_length=160, default="Contributeur solidaire")
+    courriel_donateur = models.EmailField(blank=True, default="")
+    libelle_objet = models.CharField(max_length=500, blank=True, default="")
+    moyen_paiement = models.CharField(max_length=32, choices=MOYENS_PAIEMENT)
+    reference_transaction = models.CharField(max_length=120, db_index=True)
+    montant_usd = models.DecimalField(max_digits=12, decimal_places=2)
+    montant_converti = models.DecimalField(max_digits=14, decimal_places=2)
+    devise = models.CharField(max_length=8, choices=DEVISES, default="USD")
+    taux_change_usd = models.DecimalField(max_digits=14, decimal_places=6, default=1)
+    statut = models.CharField(max_length=16, choices=STATUTS, default="EN_ATTENTE")
+    mode_test = models.BooleanField(default=False)
+    cree_le = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-cree_le"]
+        indexes = [
+            models.Index(fields=["donateur", "-cree_le"]),
+            models.Index(fields=["statut", "-cree_le"]),
         ]
 
 

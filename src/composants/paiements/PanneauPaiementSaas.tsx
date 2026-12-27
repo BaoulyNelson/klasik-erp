@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
 import { EST_MODE_DEMO } from '../../configuration/mode_demo';
+import { utiliserErp } from '../../contexte/ContexteErp';
 import {
   calculer_conversion_moyen_paiement,
   CATALOGUE_MOYENS_ABONNEMENT_SAAS,
@@ -24,6 +25,7 @@ import {
   obtenir_moyen_paiement_saas,
   telecharger_recu_paiement,
 } from '../../configuration/paiements_saas';
+import { generer_cle_idempotence } from '../../services/client_api_django';
 import { Bouton } from '../interface/Bouton';
 import { BlocCoordonneesPaiement } from './BlocCoordonneesPaiement';
 import { LogoMoyenPaiement } from './LogoMoyenPaiement';
@@ -56,12 +58,14 @@ interface ProprietesPanneauPaiementSaas {
   sur_continuer_instantane?: (donnees: {
     moyen: DefinitionMoyenPaiementSaas;
     montant_usd: number;
+    idempotency_key: string;
   }) => Promise<void> | void;
   sur_confirmer: (donnees: {
     moyen: DefinitionMoyenPaiementSaas;
     reference: string;
     simuler_confirmation: boolean;
     recu: DonneesRecuPaiementSaas;
+    idempotency_key: string;
   }) => Promise<DonneesRecuPaiementSaas | boolean | void> | DonneesRecuPaiementSaas | boolean | void;
 }
 
@@ -86,6 +90,7 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
   sur_confirmer,
 }) => {
   const { langue: langue_active, locale } = utiliserTraduction();
+  const { ajouter_toast } = utiliserErp();
   const peut_simuler_dev_test = EST_MODE_DEMO || Boolean(import.meta.env.DEV);
 
   const resoudre_moyen_saas = (id_ou_nom?: string | null): DefinitionMoyenPaiementSaas => {
@@ -109,6 +114,16 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
   const [simuler_confirmation, definir_simuler_confirmation] = useState<boolean>(false);
   const [recu_genere, definir_recu_genere] = useState<DonneesRecuPaiementSaas | null>(recu_initial);
   const [soumission_locale, definir_soumission_locale] = useState<boolean>(false);
+  const ref_action_en_cours = useRef(false);
+  const ref_cles_idempotence = useRef(new Map<string, string>());
+
+  const obtenir_cle_idempotence = (signature: string): string => {
+    const existante = ref_cles_idempotence.current.get(signature);
+    if (existante) return existante;
+    const nouvelle = generer_cle_idempotence();
+    ref_cles_idempotence.current.set(signature, nouvelle);
+    return nouvelle;
+  };
 
   useEffect(() => {
     if (id_moyen_initial) {
@@ -200,7 +215,7 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
   };
 
   const executer_confirmation = async (mode_simule: boolean) => {
-    if (desactive || occupe || montant_usd <= 0) return;
+    if (desactive || occupe || ref_action_en_cours.current || montant_usd <= 0) return;
 
     let ref_finale = reference_normalisee;
     if (mode_simule && ref_finale.length < 4) {
@@ -210,6 +225,7 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
     if (ref_finale.length < 4) return;
 
     definir_simuler_confirmation(mode_simule);
+    ref_action_en_cours.current = true;
     definir_soumission_locale(true);
     const recu_pret = construire_recu(moyen_actif, ref_finale, mode_simule);
 
@@ -219,6 +235,9 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
         reference: ref_finale,
         simuler_confirmation: mode_simule,
         recu: recu_pret,
+        idempotency_key: obtenir_cle_idempotence(
+          `confirmation:${moyen_actif.id}:${ref_finale}`
+        ),
       });
       if (resultat === false) return;
       const recu_final =
@@ -226,19 +245,25 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
       definir_recu_genere(recu_final);
       notifier_brouillon(moyen_actif, ref_finale, mode_simule, true, recu_final);
     } finally {
+      ref_action_en_cours.current = false;
       definir_soumission_locale(false);
     }
   };
 
   const executer_continuation_instantanee = async () => {
-    if (desactive || occupe || montant_usd <= 0) return;
+    if (desactive || occupe || ref_action_en_cours.current || montant_usd <= 0) return;
+    ref_action_en_cours.current = true;
     definir_soumission_locale(true);
     try {
       await sur_continuer_instantane?.({
         moyen: moyen_actif,
         montant_usd: Number(montant_usd.toFixed(2)),
+        idempotency_key: obtenir_cle_idempotence(
+          `session:${titre_objet}:${moyen_actif.id}:${montant_usd.toFixed(2)}`
+        ),
       });
     } finally {
+      ref_action_en_cours.current = false;
       definir_soumission_locale(false);
     }
   };
@@ -627,7 +652,15 @@ export const PanneauPaiementSaas: React.FC<ProprietesPanneauPaiementSaas> = ({
                   type="button"
                   variante="secondaire"
                   taille="sm"
-                  onClick={() => telecharger_recu_paiement(recu_genere)}
+                  onClick={() => {
+                    void telecharger_recu_paiement(recu_genere).catch((erreur: unknown) => {
+                      ajouter_toast({
+                        titre: t_ui("Téléchargement du reçu impossible"),
+                        description: erreur instanceof Error ? erreur.message : undefined,
+                        variante: 'error',
+                      });
+                    });
+                  }}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{t_ui("Télécharger le reçu")}</span>

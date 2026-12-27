@@ -203,6 +203,9 @@ export const VueProfil: React.FC = () => {
     SessionSupportExceptionnel[]
   >([]);
   const [tickets_tenant, definir_tickets_tenant] = useState<TicketSupportPlateforme[]>([]);
+  const [chargement_tickets_tenant, definir_chargement_tickets_tenant] = useState(false);
+  const [erreur_tickets_tenant, definir_erreur_tickets_tenant] = useState<string | null>(null);
+  const requete_tickets_ref = useRef(0);
   const [sujet_ticket, definir_sujet_ticket] = useState('');
   const [categorie_ticket, definir_categorie_ticket] = useState('TECHNIQUE');
   const [priorite_ticket, definir_priorite_ticket] = useState('NORMALE');
@@ -213,6 +216,12 @@ export const VueProfil: React.FC = () => {
     a_permission('parametres:gerer') &&
     !utilisateur_actif.est_super_admin_plateforme &&
     etablissement_actif.id !== '__aucun__';
+  const peut_envoyer_ticket_tenant =
+    !utilisateur_actif.est_super_admin_plateforme &&
+    etablissement_actif.id !== '__aucun__' &&
+    utilisateur_actif.affiliations.some(
+      (affiliation) => affiliation.id_etablissement === etablissement_actif.id
+    );
 
   useEffect(() => {
     const affiliation = utilisateur_actif.affiliations.find(
@@ -263,11 +272,54 @@ export const VueProfil: React.FC = () => {
       void lister_sessions_support_tenant_api(etablissement_actif.id)
         .then(definir_sessions_support_tenant)
         .catch(() => undefined);
-      void lister_tickets_support_tenant_api(etablissement_actif.id)
-        .then(definir_tickets_tenant)
-        .catch(() => undefined);
     }
   }, [onglet_actif, peut_gerer_support_tenant, etablissement_actif.id]);
+
+  useEffect(() => {
+    const id_requete = ++requete_tickets_ref.current;
+    definir_tickets_tenant([]);
+    definir_erreur_tickets_tenant(null);
+
+    if (onglet_actif !== 'etablissements' || !peut_envoyer_ticket_tenant) {
+      definir_chargement_tickets_tenant(false);
+      return;
+    }
+    if (!est_mode_backend_actif()) {
+      definir_chargement_tickets_tenant(false);
+      return;
+    }
+
+    definir_chargement_tickets_tenant(true);
+    void lister_tickets_support_tenant_api(etablissement_actif.id)
+      .then((tickets) => {
+        if (id_requete === requete_tickets_ref.current) {
+          definir_tickets_tenant(tickets);
+        }
+      })
+      .catch((erreur: unknown) => {
+        if (id_requete === requete_tickets_ref.current) {
+          definir_erreur_tickets_tenant(
+            erreur instanceof Error
+              ? erreur.message
+              : t_ui("Impossible de charger vos demandes d’assistance.")
+          );
+        }
+      })
+      .finally(() => {
+        if (id_requete === requete_tickets_ref.current) {
+          definir_chargement_tickets_tenant(false);
+        }
+      });
+
+    return () => {
+      requete_tickets_ref.current += 1;
+    };
+  }, [
+    onglet_actif,
+    peut_envoyer_ticket_tenant,
+    etablissement_actif.id,
+    utilisateur_actif.id,
+  ]);
 
   const demarrer_configuration_totp = async () => {
     if (!est_mode_backend_actif()) {
@@ -387,6 +439,9 @@ export const VueProfil: React.FC = () => {
         priorite: priorite_ticket,
         message_initial: message_ticket.trim(),
       });
+      requete_tickets_ref.current += 1;
+      definir_chargement_tickets_tenant(false);
+      definir_erreur_tickets_tenant(null);
       definir_tickets_tenant((prev) => [cree, ...prev]);
       definir_sujet_ticket('');
       definir_message_ticket('');
@@ -661,7 +716,9 @@ export const VueProfil: React.FC = () => {
               onClick={() => definir_onglet_actif('etablissements')}
             >
               <Building2 className="w-3.5 h-3.5" />
-              <span>{t_ui("Établissements (")}{etablissements_affilies.length}{t_ui(") & Préférences")}</span>
+              <span>
+                {t_ui("Établissements (")}{etablissements_affilies.length}{t_ui(") & Support")}
+              </span>
             </Bouton>
           </div>
         </div>
@@ -909,15 +966,17 @@ export const VueProfil: React.FC = () => {
             </div>
 
             <form onSubmit={gerer_soumission_mot_de_passe} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold mb-1">{t_ui("Mot de passe actuel *")}</label>
-                <ChampMotDePasse
-                  required
-                  value={mot_de_passe_actuel}
-                  onChange={(e) => definir_mot_de_passe_actuel(e.target.value)}
-                  className="w-full py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
+              {utilisateur_actif.has_usable_password !== false && (
+                <div>
+                  <label className="block font-semibold mb-1">{t_ui("Mot de passe actuel *")}</label>
+                  <ChampMotDePasse
+                    required
+                    value={mot_de_passe_actuel}
+                    onChange={(e) => definir_mot_de_passe_actuel(e.target.value)}
+                    className="w-full py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block font-semibold mb-1">
@@ -1440,9 +1499,10 @@ export const VueProfil: React.FC = () => {
             </div>
           </Carte>
 
-          {peut_gerer_support_tenant && est_mode_backend_actif() && (
+          {peut_envoyer_ticket_tenant && (
             <div className="lg:col-span-12 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <Carte className="lg:col-span-6 space-y-3">
+              {peut_gerer_support_tenant && est_mode_backend_actif() && (
+                <Carte className="lg:col-span-6 space-y-3">
                 <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
                   <ShieldAlert className="w-4 h-4 text-amber-500" />
                   <div>
@@ -1529,82 +1589,140 @@ export const VueProfil: React.FC = () => {
                     ))}
                   </div>
                 )}
-              </Carte>
+                </Carte>
+              )}
 
-              <Carte className="lg:col-span-6 space-y-3">
+              <Carte
+                className={`${
+                  peut_gerer_support_tenant && est_mode_backend_actif()
+                    ? 'lg:col-span-6'
+                    : 'lg:col-span-12'
+                } space-y-3`}
+              >
                 <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
                   <LifeBuoy className="w-4 h-4 text-indigo-500" />
                   <h3 className="text-sm font-display font-bold">
-                    {t_ui("Contacter le support SaaS ({p0})", {
-                      p0: configuration_plateforme.nom_plateforme,
-                    })}
+                    {t_ui("Support & tickets")}
                   </h3>
                 </div>
 
-                <form onSubmit={soumettre_ticket_tenant} className="space-y-2.5 text-xs">
-                  <input
-                    type="text"
-                    required
-                    value={sujet_ticket}
-                    onChange={(e) => definir_sujet_ticket(e.target.value)}
-                    placeholder={t_ui("Sujet de la demande...")}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={categorie_ticket}
-                      onChange={(e) => definir_categorie_ticket(e.target.value)}
-                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="TECHNIQUE">{t_ui("Technique")}</option>
-                      <option value="FACTURATION">{t_ui("Facturation / SaaS")}</option>
-                      <option value="ACCOMPAGNEMENT">{t_ui("Accompagnement")}</option>
-                    </select>
-                    <select
-                      value={priorite_ticket}
-                      onChange={(e) => definir_priorite_ticket(e.target.value)}
-                      className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="NORMALE">{t_ui("Priorité normale")}</option>
-                      <option value="HAUTE">{t_ui("Haute")}</option>
-                      <option value="URGENTE">{t_ui("Urgente")}</option>
-                    </select>
-                  </div>
-                  <textarea
-                    rows={3}
-                    required
-                    value={message_ticket}
-                    onChange={(e) => definir_message_ticket(e.target.value)}
-                    placeholder={t_ui("Décrivez votre besoin ou incident...")}
-                    className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  <div className="flex justify-end">
-                    <Bouton
-                      type="submit"
-                      variante="principal"
-                      taille="sm"
-                      disabled={envoi_ticket_en_cours}
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{t_ui("Envoyer la demande")}</span>
-                    </Bouton>
-                  </div>
-                </form>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {t_ui("Établissement actif : {p0}. Vos demandes et les réponses du support apparaissent ci-dessous.", {
+                    p0: etablissement_actif.nom_court,
+                  })}
+                </p>
 
-                {tickets_tenant.length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
-                    {tickets_tenant.slice(0, 4).map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300"
-                      >
-                        <span className="truncate font-medium">{t.sujet}</span>
-                        <span className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 shrink-0">
-                          {t.statut}
-                        </span>
+                {est_mode_backend_actif() && (
+                  <div className="space-y-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <h4 className="text-xs font-semibold">
+                      {t_ui("Tickets de cet établissement ({p0})", {
+                        p0: chargement_tickets_tenant ? '…' : tickets_tenant.length,
+                      })}
+                    </h4>
+                    {erreur_tickets_tenant ? (
+                      <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">
+                        {erreur_tickets_tenant}
+                      </p>
+                    ) : chargement_tickets_tenant ? (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {t_ui("Chargement de vos demandes…")}
+                      </p>
+                    ) : tickets_tenant.length > 0 ? (
+                      <div className="max-h-64 overflow-y-auto space-y-2">
+                        {tickets_tenant.map((ticket) => (
+                          <article
+                            key={ticket.id}
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 text-xs"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-semibold">{ticket.sujet}</span>
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 shrink-0">
+                                {ticket.statut}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {ticket.cree_par_courriel || t_ui("Utilisateur")} ·{' '}
+                              {new Date(ticket.cree_le).toLocaleString()}
+                            </p>
+                            <p className="whitespace-pre-wrap text-slate-700 dark:text-slate-300">
+                              {ticket.message_initial}
+                            </p>
+                            {ticket.reponse_plateforme && (
+                              <p className="border-l-2 border-indigo-400 pl-2 text-indigo-700 dark:text-indigo-300 whitespace-pre-wrap">
+                                <span className="font-semibold">{t_ui("Réponse du support :")} </span>
+                                {ticket.reponse_plateforme}
+                              </p>
+                            )}
+                          </article>
+                        ))}
                       </div>
-                    ))}
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {peut_gerer_support_tenant
+                          ? t_ui("Aucun ticket pour cet établissement.")
+                          : t_ui("Vous n’avez envoyé aucune demande d’assistance pour cet établissement.")}
+                      </p>
+                    )}
                   </div>
+                )}
+
+                <h4 className="text-xs font-semibold">{t_ui("Envoyer une demande")}</h4>
+                {est_mode_backend_actif() ? (
+                  <form onSubmit={soumettre_ticket_tenant} className="space-y-2.5 text-xs">
+                    <input
+                      type="text"
+                      required
+                      value={sujet_ticket}
+                      onChange={(e) => definir_sujet_ticket(e.target.value)}
+                      placeholder={t_ui("Sujet de la demande...")}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={categorie_ticket}
+                        onChange={(e) => definir_categorie_ticket(e.target.value)}
+                        className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="TECHNIQUE">{t_ui("Technique")}</option>
+                        <option value="FACTURATION">{t_ui("Facturation / SaaS")}</option>
+                        <option value="CONFIGURATION">{t_ui("Configuration")}</option>
+                        <option value="ACCES">{t_ui("Accès & sécurité")}</option>
+                      </select>
+                      <select
+                        value={priorite_ticket}
+                        onChange={(e) => definir_priorite_ticket(e.target.value)}
+                        className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="BASSE">{t_ui("Basse")}</option>
+                        <option value="NORMALE">{t_ui("Priorité normale")}</option>
+                        <option value="HAUTE">{t_ui("Haute")}</option>
+                        <option value="CRITIQUE">{t_ui("Critique")}</option>
+                      </select>
+                    </div>
+                    <textarea
+                      rows={3}
+                      required
+                      value={message_ticket}
+                      onChange={(e) => definir_message_ticket(e.target.value)}
+                      placeholder={t_ui("Décrivez votre besoin ou incident...")}
+                      className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <div className="flex justify-end">
+                      <Bouton
+                        type="submit"
+                        variante="principal"
+                        taille="sm"
+                        disabled={envoi_ticket_en_cours}
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{t_ui("Envoyer la demande")}</span>
+                      </Bouton>
+                    </div>
+                  </form>
+                ) : (
+                  <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">
+                    {t_ui("Le serveur doit être connecté pour transmettre une demande d’assistance.")}
+                  </p>
                 )}
               </Carte>
             </div>

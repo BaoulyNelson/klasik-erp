@@ -15,6 +15,7 @@ import {
   CreneauEmploiDuTemps,
   DemandeConge,
   DemandeRgpd,
+  DonPlateforme,
   DepenseEnregistree,
   DevoirLms,
   DocumentOfficielEmis,
@@ -34,6 +35,7 @@ import {
   LivreBibliotheque,
   LotImportation,
   StatutPasserellesDons,
+  SoumissionDonPlateforme,
   MessageCommunication,
   MetriquesPlateforme,
   ModeleConfigurationType,
@@ -78,6 +80,10 @@ export function obtenir_url_base_api(): string {
   return URL_BASE_API;
 }
 
+export function obtenir_url_demarrage_google_api(): string {
+  return construire_url_api('/api/auth/google/login/');
+}
+
 export function obtenir_url_admin_django(langue?: string): string {
   const suffixe_lang = langue ? `?lang=${encodeURIComponent(langue)}` : '';
   const base = URL_BASE_API.replace(/\/api(?:\/v\d+)?$/i, '');
@@ -105,6 +111,12 @@ export function definir_jeton_acces_memoire(jeton: string | null): void {
 
 export function obtenir_jeton_acces_memoire(): string | null {
   return jeton_acces_memoire;
+}
+
+export function generer_cle_idempotence(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `idem-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
 }
 
 function lire_cookie(nom: string): string | null {
@@ -263,6 +275,7 @@ export interface OptionsRequeteApi {
   sans_reessai_auth?: boolean;
   keepalive?: boolean;
   delai_ms?: number;
+  idempotency_key?: string;
 }
 
 export async function requete_api<T>(
@@ -298,6 +311,9 @@ export async function requete_api<T>(
   }
   if (options.id_etablissement) {
     entetes['X-Etablissement-Id'] = options.id_etablissement;
+  }
+  if (options.idempotency_key) {
+    entetes['Idempotency-Key'] = options.idempotency_key;
   }
   if (methode !== 'GET') {
     const csrf = lire_cookie('csrftoken');
@@ -447,10 +463,18 @@ export async function connexion_api(
   };
 }
 
-export async function connexion_google_api(id_token: string): Promise<ReponseConnexionApi> {
+export async function connexion_google_api(
+  id_token: string,
+  flow: 'login' | 'register' | 'invite' = 'login',
+  invitation_code = ''
+): Promise<ReponseConnexionApi> {
   const res = await requete_api<ReponseConnexionApi>('/api/auth/google/', {
     methode: 'POST',
-    corps: { id_token },
+    corps: {
+      id_token,
+      flow,
+      invitation_code: flow === 'invite' ? invitation_code : undefined,
+    },
     sans_reessai_auth: true,
   });
   if (est_defi_2fa_reponse(res)) return res;
@@ -546,13 +570,30 @@ export async function revoquer_ma_session_api(id_session: string): Promise<{ ok:
 }
 
 export async function obtenir_client_id_google_api(): Promise<string> {
-  const res = await requete_api<{ client_id?: unknown }>('/api/auth/google/config/', {
+  const res = await obtenir_configuration_google_api();
+  return res.client_id;
+}
+
+export async function obtenir_configuration_google_api(): Promise<{
+  client_id: string;
+  oauth_configured: boolean;
+  gis_available: boolean;
+}> {
+  const res = await requete_api<{
+    client_id?: unknown;
+    oauth_configured?: unknown;
+    gis_available?: unknown;
+  }>('/api/auth/google/config/', {
     sans_reessai_auth: true,
   });
   if (typeof res.client_id !== 'string' || !res.client_id.trim()) {
     throw new ErreurApiDjango('Configuration du client Google invalide.', 500, res);
   }
-  return res.client_id.trim();
+  return {
+    client_id: res.client_id.trim(),
+    oauth_configured: res.oauth_configured === true,
+    gis_available: res.gis_available !== false,
+  };
 }
 
 export async function charger_profil_api(): Promise<ReponseSessionApi> {
@@ -1090,6 +1131,20 @@ export async function charger_statut_passerelles_dons_api(): Promise<StatutPasse
   return requete_api('/api/plateforme/dons/statut/');
 }
 
+export async function enregistrer_don_plateforme_api(
+  don: SoumissionDonPlateforme
+): Promise<DonPlateforme> {
+  return requete_api('/api/dons/', { methode: 'POST', corps: don });
+}
+
+export async function lister_mes_dons_plateforme_api(): Promise<DonPlateforme[]> {
+  return lister_tout_api('/api/dons/mes-dons/');
+}
+
+export async function lister_dons_plateforme_api(): Promise<DonPlateforme[]> {
+  return lister_tout_api('/api/plateforme/dons/historique/');
+}
+
 export async function charger_funnel_statistiques_api(): Promise<StatsFunnelCreation> {
   return requete_api('/api/plateforme/funnel/');
 }
@@ -1153,13 +1208,15 @@ export async function creer_session_paiement_en_ligne_api(
     code_promo?: string;
     success_url?: string;
     cancel_url?: string;
-  }
+  },
+  idempotency_key = generer_cle_idempotence()
 ): Promise<ReponseSessionPaiementEnLigne> {
   return requete_api(
     `/api/etablissements/${encodeURIComponent(id_etablissement)}/creer-session-paiement-en-ligne/`,
     {
       methode: 'POST',
       id_etablissement,
+      idempotency_key,
       corps: payload,
     }
   );

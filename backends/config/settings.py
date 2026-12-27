@@ -1,4 +1,5 @@
 """Configuration principale Django / DRF de Klasik ERP."""
+
 import os
 from collections.abc import Mapping
 from datetime import timedelta
@@ -11,7 +12,7 @@ from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR / ".env", encoding="utf-8")
 
 
 def _env_bool(nom: str, defaut: bool = False) -> bool:
@@ -21,6 +22,16 @@ def _env_bool(nom: str, defaut: bool = False) -> bool:
     return valeur.strip().lower() in {"1", "true", "yes", "oui"}
 
 
+def _env_int(nom: str, defaut: int) -> int:
+    brut = os.getenv(nom, "").strip()
+    if not brut:
+        return defaut
+    try:
+        return int(brut)
+    except ValueError as erreur:
+        raise ImproperlyConfigured(f"{nom} doit être un nombre entier.") from erreur
+
+
 def _env_list(nom: str, defaut: list[str]) -> list[str]:
     brut = os.getenv(nom, "").strip()
     if not brut:
@@ -28,7 +39,7 @@ def _env_list(nom: str, defaut: list[str]) -> list[str]:
     return [item.strip() for item in brut.split(",") if item.strip()]
 
 
-DEBUG = _env_bool("DJANGO_DEBUG", True)
+DEBUG = _env_bool("DJANGO_DEBUG", False)
 SERVE_FRONTEND = _env_bool("DJANGO_SERVE_FRONTEND", False)
 TELEMETRY_TOKEN_SHA256 = os.getenv("TELEMETRY_TOKEN_SHA256", "").strip()
 _frontend_url_brut = (
@@ -113,8 +124,9 @@ TEMPLATES = [
     },
 ]
 
-WSGI_APPLICATION = "backends.config.wsgi.application"
-ASGI_APPLICATION = "backends.config.asgi.application"
+WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
+
 
 def _construire_configuration_base_de_donnees(
     variables: Mapping[str, str],
@@ -138,19 +150,14 @@ def _construire_configuration_base_de_donnees(
     else:
         moteur_saisi = variables.get("DB_ENGINE", "").strip().lower()
         if moteur_saisi != "mysql":
-            raise ImproperlyConfigured(
-                "DB_ENGINE=mysql est obligatoire."
-            )
+            raise ImproperlyConfigured("DB_ENGINE=mysql est obligatoire.")
 
         variables_db_requises = ("DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST")
         variables_db_manquantes = [
             variable
             for variable in variables_db_requises
             if variable not in variables
-            or (
-                variable != "DB_PASSWORD"
-                and not variables.get(variable, "").strip()
-            )
+            or (variable != "DB_PASSWORD" and not variables.get(variable, "").strip())
         ]
         if variables_db_manquantes:
             raise ImproperlyConfigured(
@@ -192,8 +199,13 @@ DATABASES = _construire_configuration_base_de_donnees(os.environ)
 AUTH_USER_MODEL = "comptes.Utilisateur"
 
 AUTH_PASSWORD_VALIDATORS = [
-    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    {
+        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+        "OPTIONS": {"min_length": 8},
+    },
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
@@ -210,6 +222,8 @@ STATICFILES_DIRS = [
     for dossier in (BASE_DIR / "public", BASE_DIR / "static")
     if dossier.is_dir()
 ]
+
+
 def whitenoise_headers_pwa(headers, path, _url):
     nom = Path(path).name
     if nom in {"sw.js", "registerSW.js", "manifest.webmanifest"}:
@@ -262,7 +276,7 @@ SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
 # Durcissement HTTPS / Proxy inverse & compatibilité PWA standalone
 SECURE_COOKIES = _env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
-SESSION_COOKIE_AGE = int(os.getenv("DJANGO_SESSION_COOKIE_AGE", str(30 * 86400)) or 30 * 86400)
+SESSION_COOKIE_AGE = _env_int("DJANGO_SESSION_COOKIE_AGE", 30 * 86400)
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = SECURE_COOKIES
 SESSION_COOKIE_SAMESITE = os.getenv("DJANGO_SESSION_COOKIE_SAMESITE", "Lax")
@@ -273,20 +287,25 @@ SECURE_CONTENT_TYPE_NOSNIFF = True
 USE_X_FORWARDED_HOST = _env_bool("DJANGO_USE_X_FORWARDED_HOST", not DEBUG)
 if _env_bool("DJANGO_SECURE_PROXY_SSL_HEADER", not DEBUG):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_SECURE_HSTS_SECONDS", "31536000" if not DEBUG else "0") or 0)
-SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", not DEBUG)
+SECURE_HSTS_SECONDS = _env_int("DJANGO_SECURE_HSTS_SECONDS", 0 if DEBUG else 31536000)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool(
+    "DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", not DEBUG
+)
 SECURE_HSTS_PRELOAD = _env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
-SECURE_SSL_REDIRECT = _env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
+SECURE_SSL_REDIRECT = _env_bool("DJANGO_SECURE_SSL_REDIRECT", not DEBUG)
 
 # Messagerie SMTP (console en dev par défaut, SMTP configurable en production)
 EMAIL_BACKEND = os.getenv(
     "DJANGO_EMAIL_BACKEND",
-    "django.core.mail.backends.console.EmailBackend"
-    if DEBUG
-    else "django.core.mail.backends.smtp.EmailBackend",
+    (
+        "django.core.mail.backends.console.EmailBackend"
+        if DEBUG
+        else "django.core.mail.backends.smtp.EmailBackend"
+    ),
 ).strip()
 EMAIL_HOST = os.getenv("DJANGO_EMAIL_HOST", "").strip()
-EMAIL_PORT = int(os.getenv("DJANGO_EMAIL_PORT", "587") or 587)
+EMAIL_PORT = _env_int("DJANGO_EMAIL_PORT", 587)
+EMAIL_TIMEOUT = 20
 EMAIL_HOST_USER = os.getenv("DJANGO_EMAIL_HOST_USER", "").strip()
 EMAIL_HOST_PASSWORD = os.getenv("DJANGO_EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = _env_bool("DJANGO_EMAIL_USE_TLS", True)
@@ -302,7 +321,21 @@ DEFAULT_FROM_EMAIL = (
 )
 SERVER_EMAIL = os.getenv("SERVER_EMAIL", "").strip() or DEFAULT_FROM_EMAIL
 
-DJANGO_GOOGLE_CLIENT_ID = os.getenv("DJANGO_GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_ID = (
+    os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    or os.getenv("DJANGO_GOOGLE_CLIENT_ID", "").strip()
+)
+GOOGLE_CLIENT_SECRET = (
+    os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    or os.getenv("DJANGO_GOOGLE_CLIENT_SECRET", "").strip()
+)
+GOOGLE_OAUTH_REDIRECT_URI = (
+    os.getenv("GOOGLE_OAUTH_REDIRECT_URI", "").strip()
+    or os.getenv("DJANGO_GOOGLE_REDIRECT_URI", "").strip()
+)
+DJANGO_GOOGLE_CLIENT_ID = GOOGLE_CLIENT_ID
+DJANGO_GOOGLE_CLIENT_SECRET = GOOGLE_CLIENT_SECRET
+DJANGO_GOOGLE_REDIRECT_URI = GOOGLE_OAUTH_REDIRECT_URI
 EXPOSE_API_DOCS = _env_bool("DJANGO_EXPOSE_API_DOCS", False)
 
 REST_FRAMEWORK = {
@@ -349,3 +382,8 @@ SIMPLE_JWT = {
 JWT_COOKIE_ACCESS = "klasik_access_token"
 JWT_COOKIE_REFRESH = "klasik_refresh_token"
 
+# Assistant IA Gemini
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL_ASSISTANT = (
+    os.getenv("GEMINI_MODEL_ASSISTANT", "").strip() or "gemini-2.5-flash"
+)

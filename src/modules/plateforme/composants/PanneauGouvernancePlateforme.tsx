@@ -89,6 +89,8 @@ interface ProprietesPanneauGouvernancePlateforme {
   tutelles_config: AutoriteTutelleConfig[];
   modeles_config: ModeleConfigurationType[];
   tickets: TicketSupportPlateforme[];
+  erreur_tickets?: string | null;
+  chargement_tickets?: boolean;
   annonces: AnnonceGlobalePlateforme[];
   audit_logs: JournalAuditPlateforme[];
   sauvegardes: SauvegardeTenantLog[];
@@ -110,6 +112,8 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
   tutelles_config,
   modeles_config,
   tickets,
+  erreur_tickets = null,
+  chargement_tickets = false,
   annonces,
   audit_logs,
   sauvegardes,
@@ -960,8 +964,16 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
             <span>{t_ui("Tickets support des établissements ({p0})", { p0: tickets.length })}</span>
           </div>
           <div className="space-y-2.5 max-h-64 overflow-y-auto">
-            {tickets.length === 0 ? (
-              <div className="text-slate-500 py-4 text-center">{t_ui("Aucun ticket ouvert.")}</div>
+            {erreur_tickets ? (
+              <div role="alert" className="text-amber-700 dark:text-amber-300 py-4 text-center">
+                {erreur_tickets}
+              </div>
+            ) : chargement_tickets ? (
+              <div className="py-4 text-center text-slate-500">{t_ui("Chargement des tickets…")}</div>
+            ) : tickets.length === 0 ? (
+              <div className="text-slate-500 py-4 text-center">
+                {t_ui("Aucun ticket pour le moment. Les utilisateurs peuvent en envoyer depuis Mon profil > Établissements affiliés > Contacter le support SaaS.")}
+              </div>
             ) : (
               tickets.map((tk) => (
                 <div
@@ -977,7 +989,8 @@ export const PanneauGouvernancePlateforme: React.FC<ProprietesPanneauGouvernance
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    {tk.etablissement_nom || '—'} · {tk.message_initial}
+                    {tk.etablissement_nom || '—'} · {tk.cree_par_courriel || t_ui("Utilisateur")} ·{' '}
+                    {new Date(tk.cree_le).toLocaleString(locale)} · {tk.message_initial}
                   </div>
                   <div className="flex gap-1.5">
                     <input

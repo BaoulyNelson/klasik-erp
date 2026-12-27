@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -21,7 +22,6 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.db import connection, transaction
-from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
@@ -52,6 +52,7 @@ from etablissements.models import (
     CodePromoSaas,
     CompteBancaire,
     ConfigurationPlateforme,
+    DonPlateforme,
     Etablissement,
     EvenementFunnelCreation,
     FactureSaas,
@@ -75,6 +76,7 @@ from etablissements.serializers import (
     CodePromoSaasSerializer,
     CompteBancaireSerializer,
     ConfigurationPlateformeSerializer,
+    DonPlateformeSerializer,
     EtablissementParametresTenantSerializer,
     EtablissementPlateformeSerializer,
     EtablissementSerializer,
@@ -92,6 +94,29 @@ from etablissements.serializers import (
 from pedagogie.models import ElementPedagogique, EvenementCalendrierAcademique
 from scolarite.models import UniteAcademique
 from securite.services import enregistrer_audit
+
+logger = logging.getLogger(__name__)
+
+
+def _obtenir_duree_essai_jours(config: ConfigurationPlateforme | None = None) -> int:
+    if config is None:
+        config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
+    try:
+        duree = int((config.parametres_systeme or {}).get("duree_essai_jours", 14))
+    except (TypeError, ValueError):
+        duree = 14
+    return max(1, min(90, duree))
+
+
+def _obtenir_cle_idempotence(request, obligatoire: bool = False) -> str | None:
+    cle = request.headers.get("Idempotency-Key", "")
+    if not cle and not obligatoire:
+        return None
+    if not 1 <= len(cle) <= 128 or any(ord(caractere) < 33 or ord(caractere) > 126 for caractere in cle):
+        raise ValidationError(
+            {"detail": "Un en-tête Idempotency-Key valide est requis pour cette opération."}
+        )
+    return cle
 
 
 class ThrottleCreationEtab(AnonRateThrottle):
@@ -209,24 +234,6 @@ def _ip_client(request) -> str | None:
     return ip[:45] if ip else None
 
 
-def _utilisateur_a_deja_utilise_essai(utilisateur: Utilisateur | None) -> bool:
-    if utilisateur is None:
-        return False
-    if bool(getattr(utilisateur, "essai_gratuit_utilise", False)):
-        return True
-    return Etablissement.objects.filter(proprietaire=utilisateur).filter(
-        Q(statut_abonnement_saas="ESSAI_14J") | Q(date_fin_essai_saas__isnull=False)
-    ).exists()
-
-
-def _marquer_essai_utilise(utilisateur: Utilisateur | None) -> None:
-    if utilisateur is None or getattr(utilisateur, "essai_gratuit_utilise", False):
-        return
-    utilisateur.essai_gratuit_utilise = True
-    utilisateur.date_essai_gratuit_utilise = timezone.now()
-    utilisateur.save(update_fields=["essai_gratuit_utilise", "date_essai_gratuit_utilise"])
-
-
 def _journaliser_plateforme(
     request,
     action_libelle: str,
@@ -337,7 +344,48 @@ def _enregistrer_paiement_saas_et_facture(
     utilisateur,
     simuler_confirmation: bool,
     code_promo: str | None = None,
+    idempotency_key: str | None = None,
 ) -> tuple[PaiementSaas, FactureSaas | None, dict]:
+    ref_propre = reference[:120]
+    paiement_existant = None
+    if idempotency_key:
+        paiement_existant = PaiementSaas.objects.select_for_update().filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if paiement_existant and (
+            paiement_existant.id_etablissement_id != etab.id
+            or paiement_existant.offre_saas != offre
+            or paiement_existant.moyen_paiement_saas != code_moyen
+            or paiement_existant.reference_paiement.casefold() != ref_propre.casefold()
+        ):
+            raise ValidationError(
+                {"detail": "Cette clé d’idempotence a déjà été utilisée pour un autre paiement."}
+            )
+
+    if paiement_existant is None:
+        paiement_existant = PaiementSaas.objects.select_for_update().filter(
+            reference_paiement__iexact=ref_propre
+        ).first()
+        if paiement_existant and (
+            paiement_existant.id_etablissement_id != etab.id
+            or paiement_existant.offre_saas != offre
+            or paiement_existant.moyen_paiement_saas != code_moyen
+        ):
+            raise ValidationError(
+                {"reference_paiement_saas": "Cette référence a déjà été utilisée pour un autre paiement."}
+            )
+
+    if paiement_existant:
+        calcul_existant = calculer_montant_paiement_saas(
+            paiement_existant.montant_usd_net,
+            paiement_existant.moyen_paiement_saas,
+        )
+        return (
+            paiement_existant,
+            FactureSaas.objects.filter(id_paiement=paiement_existant).first(),
+            calcul_existant,
+        )
+
     config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
     tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
     prix_brut = float(
@@ -348,14 +396,13 @@ def _enregistrer_paiement_saas_et_facture(
     )
     calcul = calculer_montant_paiement_saas(prix_net, code_moyen)
 
-    ref_propre = reference[:120]
-    doublon = PaiementSaas.objects.filter(reference_paiement__iexact=ref_propre).exists()
     statut_paiement = "VALIDE" if simuler_confirmation else "EN_ATTENTE"
     maintenant = timezone.now()
 
     paiement = PaiementSaas.objects.create(
         id=f"ps-{int(time.time() * 1000)}-{secrets.token_hex(3)}",
         id_etablissement=etab,
+        idempotency_key=idempotency_key,
         offre_saas=offre,
         moyen_paiement_saas=calcul["moyen_paiement_saas"],
         reference_paiement=ref_propre,
@@ -367,7 +414,7 @@ def _enregistrer_paiement_saas_et_facture(
         montant_devise_paiement=calcul["montant_paiement_saas"],
         code_promo=code_valide,
         statut=statut_paiement,
-        reference_doublon_detectee=doublon,
+        reference_doublon_detectee=False,
         cree_par=utilisateur if getattr(utilisateur, "is_authenticated", False) else None,
         valide_par=utilisateur if simuler_confirmation and getattr(utilisateur, "is_authenticated", False) else None,
         traite_le=maintenant if simuler_confirmation else None,
@@ -401,7 +448,9 @@ def _enregistrer_paiement_saas_et_facture(
 def configuration_plateforme_vue(request):
     config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
     if request.method == "GET":
-        return Response(ConfigurationPlateformeSerializer(config).data)
+        donnees = ConfigurationPlateformeSerializer(config).data
+        donnees["google_client_id"] = settings.GOOGLE_CLIENT_ID
+        return Response(donnees)
 
     if not a_permission_plateforme(request.user, "plateforme:marque:gerer") and not a_permission_plateforme(
         request.user, "plateforme:config:gerer"
@@ -658,21 +707,18 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
         extra_updates: dict = {"derniere_activite_le": timezone.now()}
         nouvelle_offre = serializer.validated_data.get("offre_saas")
         ref_paiement = serializer.validated_data.get("reference_paiement_saas")
+        offre_cible = nouvelle_offre or etab.offre_saas
+        statut_demande = serializer.validated_data.get("statut_abonnement_saas")
+        if offre_cible != "Gratuit" and statut_demande == "ESSAI_14J":
+            raise ValidationError(
+                {"statut_abonnement_saas": "L'essai gratuit est réservé au forfait Gratuit."}
+            )
         if nouvelle_offre == "Gratuit":
             extra_updates["statut_abonnement_saas"] = "GRATUIT"
             extra_updates["date_fin_essai_saas"] = None
         elif nouvelle_offre and nouvelle_offre != etab.offre_saas:
-            proprio_cible = etab.proprietaire or request.user
-            if (
-                etab.date_fin_essai_saas is None
-                and etab.statut_abonnement_saas in {"GRATUIT", "ESSAI_14J"}
-                and not _utilisateur_a_deja_utilise_essai(proprio_cible)
-            ):
-                extra_updates["statut_abonnement_saas"] = "ESSAI_14J"
-                extra_updates["date_fin_essai_saas"] = timezone.localdate() + timedelta(days=14)
-                _marquer_essai_utilise(proprio_cible)
-            else:
-                extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
+            extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
+            extra_updates["date_fin_essai_saas"] = None
 
         if ref_paiement and str(ref_paiement).strip():
             extra_updates["statut_abonnement_saas"] = "EN_ATTENTE_PAIEMENT"
@@ -680,7 +726,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             moyen = resoudre_moyen_paiement_saas(code_moyen)
             if moyen:
                 offre_cible = nouvelle_offre or etab.offre_saas
-                _, _, calcul = _enregistrer_paiement_saas_et_facture(
+                paiement, _, calcul = _enregistrer_paiement_saas_et_facture(
                     etab=etab,
                     offre=offre_cible,
                     code_moyen=moyen["id"],
@@ -733,6 +779,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def confirmer_paiement_saas(self, request, *args, **kwargs):
         etab: Etablissement = self.get_object()
+        etab = Etablissement.objects.select_for_update().get(pk=etab.pk)
         if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
             raise PermissionDenied("Permission parametres:gerer requise.")
         est_super = bool(getattr(request.user, "est_super_admin_plateforme", False))
@@ -762,7 +809,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
                 "La confirmation simulée est réservée à l'environnement de développement ou de test."
             )
 
-        _, _, calcul = _enregistrer_paiement_saas_et_facture(
+        paiement, _, calcul = _enregistrer_paiement_saas_et_facture(
             etab=etab,
             offre=offre,
             code_moyen=moyen["id"],
@@ -770,6 +817,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             utilisateur=request.user,
             simuler_confirmation=simuler_confirmation,
             code_promo=request.data.get("code_promo"),
+            idempotency_key=_obtenir_cle_idempotence(request, obligatoire=True),
         )
 
         etab.offre_saas = offre
@@ -781,7 +829,9 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
         etab.coordonnees_paiement_saas = calcul["coordonnees_paiement_saas"]
         etab.date_paiement_saas = timezone.now()
         etab.date_fin_essai_saas = None
-        etab.statut_abonnement_saas = "PAYE" if simuler_confirmation else "EN_ATTENTE_PAIEMENT"
+        etab.statut_abonnement_saas = (
+            "PAYE" if paiement.statut == "VALIDE" else "EN_ATTENTE_PAIEMENT"
+        )
         etab.save()
 
         enregistrer_audit(
@@ -799,6 +849,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
     def creer_session_paiement_en_ligne(self, request, *args, **kwargs):
         """Crée une session Stripe Checkout ou une commande PayPal Checkout côté serveur (montant calculé en base)."""
         etab: Etablissement = self.get_object()
+        etab = Etablissement.objects.select_for_update().get(pk=etab.pk)
         if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
             raise PermissionDenied("Permission parametres:gerer requise.")
 
@@ -812,6 +863,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             raise ValidationError(
                 {"moyen_paiement_saas": "Ce point d'accès accepte uniquement CARTE_BANCAIRE (Stripe) ou PAYPAL."}
             )
+        idempotency_key = _obtenir_cle_idempotence(request, obligatoire=True)
 
         config, _ = ConfigurationPlateforme.objects.get_or_create(pk=1)
         tarifs = config.tarifs_forfaits_usd or tarifs_forfaits_saas_defaut()
@@ -824,24 +876,52 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
         if prix_net <= 0:
             raise ValidationError({"detail": "Le montant net doit être strictement positif."})
 
+        paiement = PaiementSaas.objects.select_for_update().filter(
+            idempotency_key=idempotency_key
+        ).first()
+        if paiement and (
+            paiement.id_etablissement_id != etab.id
+            or paiement.offre_saas != offre
+            or paiement.moyen_paiement_saas != code_moyen
+            or abs(paiement.montant_usd_net - prix_net) > 0.001
+        ):
+            raise ValidationError(
+                {"detail": "Cette clé d’idempotence a déjà été utilisée pour une autre session."}
+            )
+        if paiement and paiement.checkout_url:
+            return Response(
+                {
+                    "provider": "stripe" if code_moyen == "CARTE_BANCAIRE" else "paypal",
+                    "session_id": paiement.reference_paiement if code_moyen == "CARTE_BANCAIRE" else "",
+                    "order_id": paiement.reference_paiement if code_moyen == "PAYPAL" else "",
+                    "checkout_url": paiement.checkout_url,
+                    "reference": paiement.reference_paiement,
+                    "montant_usd_net": paiement.montant_usd_net,
+                }
+            )
+
         prefixe = "STRIPE" if code_moyen == "CARTE_BANCAIRE" else "PAYPAL"
         reference = f"{prefixe}-{int(time.time())}-{secrets.token_hex(3).upper()}"
-        paiement = PaiementSaas.objects.create(
-            id=f"ps-{int(time.time() * 1000)}-{secrets.token_hex(3)}",
-            id_etablissement=etab,
-            offre_saas=offre,
-            moyen_paiement_saas=code_moyen,
-            reference_paiement=reference,
-            devise="USD",
-            taux_change_usd=1.0,
-            montant_usd_brut=prix_brut,
-            reduction_usd=reduction,
-            montant_usd_net=prix_net,
-            montant_devise_paiement=prix_net,
-            code_promo=code_promo_valide,
-            statut="EN_ATTENTE",
-            cree_par=request.user,
-        )
+        if paiement is None:
+            paiement = PaiementSaas.objects.create(
+                id=f"ps-{int(time.time() * 1000)}-{secrets.token_hex(3)}",
+                id_etablissement=etab,
+                idempotency_key=idempotency_key,
+                offre_saas=offre,
+                moyen_paiement_saas=code_moyen,
+                reference_paiement=reference,
+                devise="USD",
+                taux_change_usd=1.0,
+                montant_usd_brut=prix_brut,
+                reduction_usd=reduction,
+                montant_usd_net=prix_net,
+                montant_devise_paiement=prix_net,
+                code_promo=code_promo_valide,
+                statut="EN_ATTENTE",
+                cree_par=request.user,
+            )
+        else:
+            reference = paiement.reference_paiement
 
         etab.offre_saas = offre
         etab.statut_abonnement_saas = "EN_ATTENTE_PAIEMENT"
@@ -908,6 +988,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
                 headers={
                     "Authorization": f"Bearer {stripe_secret}",
                     "Content-Type": "application/x-www-form-urlencoded",
+                    "Idempotency-Key": idempotency_key,
                 },
                 method="POST",
             )
@@ -923,7 +1004,8 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
             checkout_url = str(session.get("url") or "")
             if session_id:
                 paiement.reference_paiement = session_id[:120]
-                paiement.save(update_fields=["reference_paiement"])
+            paiement.checkout_url = checkout_url
+            paiement.save(update_fields=["reference_paiement", "checkout_url"])
             return Response(
                 {
                     "provider": "stripe",
@@ -987,6 +1069,7 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
                 headers={
                     "Authorization": f"Bearer {token_pp}",
                     "Content-Type": "application/json",
+                    "PayPal-Request-Id": idempotency_key[:38],
                 },
                 method="POST",
             )
@@ -1005,7 +1088,8 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
         )
         if order_id:
             paiement.reference_paiement = order_id[:120]
-            paiement.save(update_fields=["reference_paiement"])
+        paiement.checkout_url = approval_url
+        paiement.save(update_fields=["reference_paiement", "checkout_url"])
         return Response(
             {
                 "provider": "paypal",
@@ -1157,23 +1241,32 @@ class EtablissementsAffiliesViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get", "post"], url_path="tickets-support")
     def gerer_tickets_support(self, request, *args, **kwargs):
         etab: Etablissement = self.get_object()
-        if not utilisateur_a_permission_etablissement(request.user, etab.id, "parametres:gerer"):
-            raise PermissionDenied("Permission parametres:gerer requise.")
+        peut_gerer_tickets = utilisateur_a_permission_etablissement(
+            request.user, etab.id, "parametres:gerer"
+        )
         if request.method == "GET":
-            tickets = TicketSupportPlateforme.objects.filter(id_etablissement=etab).order_by("-cree_le")
+            tickets = TicketSupportPlateforme.objects.filter(id_etablissement=etab)
+            if not peut_gerer_tickets:
+                tickets = tickets.filter(cree_par=request.user)
             return Response(TicketSupportPlateformeSerializer(tickets, many=True).data)
 
         sujet = str(request.data.get("sujet") or "").strip()
         message = str(request.data.get("message_initial") or "").strip()
         if len(sujet) < 3 or len(message) < 5:
             raise ValidationError({"detail": "Sujet et description détaillée requis."})
+        categorie = str(request.data.get("categorie") or "TECHNIQUE").strip().upper()
+        priorite = str(request.data.get("priorite") or "NORMALE").strip().upper()
+        if categorie not in {code for code, _ in TicketSupportPlateforme.CATEGORIES}:
+            raise ValidationError({"categorie": "Catégorie de ticket invalide."})
+        if priorite not in {code for code, _ in TicketSupportPlateforme.PRIORITES}:
+            raise ValidationError({"priorite": "Priorité de ticket invalide."})
         ticket = TicketSupportPlateforme.objects.create(
             id=f"tkt-{int(time.time() * 1000)}-{secrets.token_hex(2)}",
             id_etablissement=etab,
             cree_par=request.user,
             sujet=sujet[:180],
-            categorie=str(request.data.get("categorie") or "TECHNIQUE"),
-            priorite=str(request.data.get("priorite") or "NORMALE"),
+            categorie=categorie,
+            priorite=priorite,
             message_initial=message,
         )
         return Response(TicketSupportPlateformeSerializer(ticket).data, status=status.HTTP_201_CREATED)
@@ -1207,6 +1300,21 @@ class PlateformeEtablissementsViewSet(viewsets.ModelViewSet):
 
         serializer = self.get_serializer(etab, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        offre_cible = serializer.validated_data.get("offre_saas", etab.offre_saas)
+        statut_cible = serializer.validated_data.get(
+            "statut_abonnement_saas", etab.statut_abonnement_saas
+        )
+        if (
+            offre_cible != "Gratuit"
+            and statut_cible == "ESSAI_14J"
+            and (
+                offre_cible != etab.offre_saas
+                or statut_cible != etab.statut_abonnement_saas
+            )
+        ):
+            raise ValidationError(
+                {"statut_abonnement_saas": "L'essai gratuit est réservé au forfait Gratuit."}
+            )
         etab_maj = serializer.save(motif_statut=motif)
         _journaliser_plateforme(
             request,
@@ -1463,8 +1571,8 @@ class PlateformePaiementsSaasViewSet(viewsets.ModelViewSet):
         paiement.traite_le = timezone.now()
         paiement.save()
         etab = paiement.id_etablissement
-        if etab.statut_abonnement_saas == "EN_ATTENTE_PAIEMENT":
-            etab.statut_abonnement_saas = "ESSAI_14J" if etab.date_fin_essai_saas else "GRATUIT"
+        if etab.statut_abonnement_saas == "EN_ATTENTE_PAIEMENT" and etab.offre_saas == "Gratuit":
+            etab.statut_abonnement_saas = "GRATUIT"
             etab.save(update_fields=["statut_abonnement_saas", "modifie_le"])
         _journaliser_plateforme(request, "Refus paiement SaaS", "PaiementSaas", paiement.id, motif=motif)
         return Response(PaiementSaasSerializer(paiement).data)
@@ -1590,6 +1698,9 @@ class PlateformeAnnoncesViewSet(viewsets.ModelViewSet):
     queryset = AnnonceGlobalePlateforme.objects.all()
     serializer_class = AnnonceGlobalePlateformeSerializer
     permission_classes = [EstSuperAdminPlateforme]
+
+    def perform_create(self, serializer):
+        serializer.save(id=f"ann-{int(time.time() * 1000)}-{secrets.token_hex(3)}")
 
 
 class PlateformeAuditViewSet(viewsets.ReadOnlyModelViewSet):
@@ -1817,6 +1928,30 @@ def sante_plateforme_vue(request):
     )
 
 
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def enregistrer_don_plateforme_vue(request):
+    serializer = DonPlateformeSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    donateur = request.user if request.user.is_authenticated else None
+    don = serializer.save(donateur=donateur)
+    return Response(DonPlateformeSerializer(don).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def mes_dons_plateforme_vue(request):
+    dons = DonPlateforme.objects.filter(donateur=request.user).select_related("donateur")
+    return Response(DonPlateformeSerializer(dons, many=True).data)
+
+
+@api_view(["GET"])
+@permission_classes([EstSuperAdminPlateforme])
+def historique_dons_plateforme_vue(request):
+    dons = DonPlateforme.objects.select_related("donateur").all()
+    return Response(DonPlateformeSerializer(dons, many=True).data)
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def statut_passerelles_dons_vue(request):
@@ -1892,7 +2027,7 @@ def statut_passerelles_dons_vue(request):
                 "environnement": paypal_env,
             },
             "devises_actives": devises_actives,
-            "historique_disponible": False,
+            "historique_disponible": True,
             "verifie_le": timezone.now().isoformat(),
         }
     )
@@ -2011,6 +2146,7 @@ def creer_etablissement_complet_vue(request):
     if not config.autoriser_creation_autonome and not est_super:
         raise PermissionDenied("La création autonome d'établissements est désactivée.")
 
+    idempotency_key = _obtenir_cle_idempotence(request)
     donnees_etab = dict(request.data.get("etablissement") or {})
     donnees_fondateur = request.data.get("fondateur") or {}
     unites_initiales = request.data.get("unites") or []
@@ -2024,9 +2160,24 @@ def creer_etablissement_complet_vue(request):
     if offre not in {"Gratuit", "Essentiel", "Croissance", "Institutionnel"}:
         offre = "Gratuit"
 
-    duree_essai = int((config.parametres_systeme or {}).get("duree_essai_jours", 14))
-    statut_abo_initial = "GRATUIT" if offre == "Gratuit" else "ESSAI_14J"
-    date_fin_essai = None if offre == "Gratuit" else (timezone.localdate() + timedelta(days=duree_essai)).isoformat()
+    code_moyen_saisi = str(donnees_etab.get("moyen_paiement_saas") or "").strip()
+    ref_paiement_saisie = str(donnees_etab.get("reference_paiement_saas") or "").strip()
+    if offre != "Gratuit" and not code_moyen_saisi and not ref_paiement_saisie:
+        raise ValidationError(
+            {
+                "etablissement": {
+                    "moyen_paiement_saas": "Un moyen de paiement est requis pour souscrire à un forfait payant."
+                }
+            }
+        )
+
+    duree_essai = _obtenir_duree_essai_jours(config)
+    statut_abo_initial = "GRATUIT" if offre == "Gratuit" else "EN_ATTENTE_PAIEMENT"
+    date_fin_essai = (
+        (timezone.localdate() + timedelta(days=duree_essai)).isoformat()
+        if offre == "Gratuit"
+        else None
+    )
     reference_paiement = ""
     champs_paiement_saas: dict = {
         "moyen_paiement_saas": "",
@@ -2036,9 +2187,6 @@ def creer_etablissement_complet_vue(request):
         "coordonnees_paiement_saas": "",
         "date_paiement_saas": None,
     }
-
-    code_moyen_saisi = str(donnees_etab.get("moyen_paiement_saas") or "").strip()
-    ref_paiement_saisie = str(donnees_etab.get("reference_paiement_saas") or "").strip()
 
     paiement_initial_args = None
     attente_checkout_en_ligne = False
@@ -2084,7 +2232,14 @@ def creer_etablissement_complet_vue(request):
             reference_paiement = ref_paiement_saisie[:120]
             date_fin_essai = None
             statut_abo_initial = "PAYE" if simuler_confirmation else "EN_ATTENTE_PAIEMENT"
-            paiement_initial_args = (offre, moyen["id"], reference_paiement, simuler_confirmation, code_promo)
+            paiement_initial_args = (
+                offre,
+                moyen["id"],
+                reference_paiement,
+                simuler_confirmation,
+                code_promo,
+                idempotency_key,
+            )
 
     donnees_etab_norm = {
         **donnees_etab,
@@ -2199,28 +2354,10 @@ def creer_etablissement_complet_vue(request):
             initiales_avatar=initiales,
         )
 
-    demande_essai_gratuit = (
-        offre != "Gratuit" and not paiement_initial_args and not attente_checkout_en_ligne
-    )
-    if demande_essai_gratuit and utilisateur_existant is not None:
-        if _utilisateur_a_deja_utilise_essai(utilisateur_existant):
-            return Response(
-                {
-                    "detail": (
-                        "Vous avez déjà bénéficié de votre essai gratuit de 14 jours sur un autre établissement. "
-                        "Choisissez le forfait Gratuit ou procédez au paiement d'un abonnement."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
     etablissement = serializer_etab.save(proprietaire=proprietaire)
 
-    if demande_essai_gratuit:
-        _marquer_essai_utilise(proprietaire)
-
     if paiement_initial_args:
-        o_p, m_p, r_p, s_p, c_p = paiement_initial_args
+        o_p, m_p, r_p, s_p, c_p, cle_p = paiement_initial_args
         _enregistrer_paiement_saas_et_facture(
             etab=etablissement,
             offre=o_p,
@@ -2229,6 +2366,7 @@ def creer_etablissement_complet_vue(request):
             utilisateur=proprietaire,
             simuler_confirmation=s_p,
             code_promo=c_p,
+            idempotency_key=cle_p,
         )
 
     AffiliationEtablissement.objects.get_or_create(
@@ -2295,6 +2433,52 @@ def creer_etablissement_complet_vue(request):
         cible=etablissement.nom,
         categorie="CONFIG",
     )
+
+    if not rattache_compte_existant:
+        nom_plateforme = config.nom_plateforme.strip() or "Klasik ERP"
+        libelle_offre = "Gratuit limité" if etablissement.offre_saas == "Gratuit" else etablissement.offre_saas
+        date_fin_essai_email = (
+            etablissement.date_fin_essai_saas.isoformat()
+            if etablissement.date_fin_essai_saas
+            else ""
+        )
+        etat_espace = (
+            "est désormais prêt à l'emploi."
+            if etablissement.offre_saas == "Gratuit"
+            else f"a été créé avec la formule {libelle_offre}."
+        )
+        message_bienvenue = (
+            f"Bonjour {proprietaire.nom_complet},\n\n"
+            f"Merci d'avoir créé « {etablissement.nom} » sur {nom_plateforme}. "
+            f"Votre espace comptable ({libelle_offre}) {etat_espace}\n"
+        )
+        if date_fin_essai_email:
+            message_bienvenue += (
+                f"Rappel : votre période d'essai ({libelle_offre}) arrive à échéance "
+                f"le {date_fin_essai_email}.\n"
+            )
+        message_bienvenue += (
+            "\nVous pouvez consulter ou modifier votre formule à tout moment depuis "
+            "Forfait & abonnement."
+        )
+
+        def envoyer_courriel_bienvenue() -> None:
+            try:
+                send_mail(
+                    f"Bienvenue sur {nom_plateforme}",
+                    message_bienvenue,
+                    None,
+                    [proprietaire.courriel],
+                    fail_silently=False,
+                )
+            except Exception:
+                logger.exception(
+                    "Échec de l’envoi du courriel de bienvenue à %s pour l’établissement %s.",
+                    proprietaire.courriel,
+                    etablissement.id,
+                )
+
+        transaction.on_commit(envoyer_courriel_bienvenue)
 
     proprietaire = Utilisateur.objects.prefetch_related("affiliations").get(pk=proprietaire.pk)
     etabs_affilies = Etablissement.objects.filter(

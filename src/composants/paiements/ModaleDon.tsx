@@ -1,15 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Heart } from 'lucide-react';
 import { t_ui, utiliserTraduction } from '../../configuration/internationalisation';
-import { DonneesRecuPaiementSaas } from '../../configuration/paiements_saas';
 import { utiliserErp } from '../../contexte/ContexteErp';
+import { DonPlateforme } from '../../modeles/erp';
+import {
+  enregistrer_don_plateforme_api,
+  est_mode_backend_actif,
+  lister_mes_dons_plateforme_api,
+} from '../../services/client_api_django';
 import { Modale } from '../interface/Modale';
 import { PanneauPaiementSaas } from './PanneauPaiementSaas';
 
 const MONTANTS_DON_SUGGERES = [10, 25, 50, 100];
 
 export const ModaleDon: React.FC = () => {
-  utiliserTraduction();
+  const { locale } = utiliserTraduction();
   const {
     modale_don_ouverte,
     definir_modale_don_ouverte,
@@ -23,6 +28,10 @@ export const ModaleDon: React.FC = () => {
   const [donateur_nom, definir_donateur_nom] = useState<string>('');
   const [donateur_courriel, definir_donateur_courriel] = useState<string>('');
   const [message_soutien, definir_message_soutien] = useState<string>('');
+  const [historique_dons, definir_historique_dons] = useState<DonPlateforme[]>([]);
+  const [chargement_historique, definir_chargement_historique] = useState(false);
+  const [erreur_historique, definir_erreur_historique] = useState<string | null>(null);
+  const requete_historique_ref = useRef(0);
 
   useEffect(() => {
     if (modale_don_ouverte && est_authentifie) {
@@ -30,6 +39,54 @@ export const ModaleDon: React.FC = () => {
       definir_donateur_courriel((precedent) => precedent || utilisateur_actif.courriel || '');
     }
   }, [modale_don_ouverte, est_authentifie, utilisateur_actif.nom_complet, utilisateur_actif.courriel]);
+
+  const actualiser_historique = useCallback(async () => {
+    const id_requete = ++requete_historique_ref.current;
+    definir_historique_dons([]);
+    definir_erreur_historique(null);
+    if (!est_authentifie) {
+      definir_chargement_historique(false);
+      return;
+    }
+    if (!est_mode_backend_actif()) {
+      definir_erreur_historique(
+        t_ui("L’historique de vos dons nécessite une connexion au serveur.")
+      );
+      definir_chargement_historique(false);
+      return;
+    }
+
+    definir_chargement_historique(true);
+    try {
+      const dons = await lister_mes_dons_plateforme_api();
+      if (id_requete === requete_historique_ref.current) {
+        definir_historique_dons(dons);
+      }
+    } catch (erreur) {
+      if (id_requete === requete_historique_ref.current) {
+        definir_erreur_historique(
+          erreur instanceof Error
+            ? erreur.message
+            : t_ui("Impossible de charger votre historique de dons.")
+        );
+      }
+    } finally {
+      if (id_requete === requete_historique_ref.current) {
+        definir_chargement_historique(false);
+      }
+    }
+  }, [est_authentifie, utilisateur_actif.id]);
+
+  useEffect(() => {
+    if (modale_don_ouverte) {
+      void actualiser_historique();
+    } else {
+      requete_historique_ref.current += 1;
+    }
+    return () => {
+      requete_historique_ref.current += 1;
+    };
+  }, [modale_don_ouverte, actualiser_historique]);
 
   const montant_valide = Number.isFinite(montant_usd) && montant_usd >= 1 ? Number(montant_usd.toFixed(2)) : 0;
 
@@ -157,17 +214,126 @@ export const ModaleDon: React.FC = () => {
               ),
             });
           }}
-          sur_confirmer={({ moyen, reference, simuler_confirmation, recu }): DonneesRecuPaiementSaas => {
-            ajouter_toast({
-              variante: simuler_confirmation ? 'success' : 'info',
-              titre: simuler_confirmation
-                ? t_ui("Contribution simulée confirmée")
-                : t_ui("Référence de don enregistrée"),
-              description: `${moyen.nom} · ${recu.montant_formate} · ${reference}`,
-            });
-            return recu;
+          sur_confirmer={async ({ moyen, reference, simuler_confirmation, recu }) => {
+            try {
+              const don = await enregistrer_don_plateforme_api({
+                nom_donateur: recu.payeur_nom,
+                courriel_donateur: recu.payeur_detail || '',
+                libelle_objet: recu.libelle_objet,
+                moyen_paiement: moyen.id,
+                reference_transaction: reference,
+                montant_usd: recu.montant_usd,
+                montant_converti: recu.montant_converti,
+                devise: moyen.devise,
+                taux_change_usd: moyen.taux_usd,
+                simuler_confirmation,
+              });
+              requete_historique_ref.current += 1;
+              definir_chargement_historique(false);
+              if (est_authentifie) {
+                definir_historique_dons((precedent) => [
+                  don,
+                  ...precedent.filter((element) => element.id !== don.id),
+                ]);
+              }
+              ajouter_toast({
+                variante: simuler_confirmation ? 'info' : 'success',
+                titre: simuler_confirmation
+                  ? t_ui("Don de test enregistré")
+                  : t_ui("Référence de don enregistrée"),
+                description: `${moyen.nom} · ${recu.montant_formate} · ${reference}`,
+              });
+              return recu;
+            } catch (erreur) {
+              ajouter_toast({
+                variante: 'error',
+                titre: t_ui("Enregistrement du don impossible"),
+                description:
+                  erreur instanceof Error
+                    ? erreur.message
+                    : t_ui("Impossible de transmettre le don au serveur."),
+              });
+              return false;
+            }
           }}
         />
+
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-semibold text-slate-900 dark:text-slate-100">
+              {t_ui("Historique de mes dons")}
+            </h3>
+            {est_authentifie && (
+              <button
+                type="button"
+                onClick={() => void actualiser_historique()}
+                disabled={chargement_historique}
+                className="text-[11px] font-semibold text-indigo-600 hover:underline disabled:opacity-50 dark:text-indigo-400"
+              >
+                {t_ui("Actualiser")}
+              </button>
+            )}
+          </div>
+          {!est_authentifie ? (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t_ui("Connectez-vous pour consulter l’historique de vos dons.")}
+            </p>
+          ) : erreur_historique ? (
+            <p role="alert" className="text-[11px] text-amber-700 dark:text-amber-300">
+              {erreur_historique}
+            </p>
+          ) : chargement_historique ? (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t_ui("Chargement de votre historique…")}
+            </p>
+          ) : historique_dons.length === 0 ? (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t_ui("Vous n’avez pas encore de don enregistré.")}
+            </p>
+          ) : (
+            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {historique_dons.map((don) => (
+                <div key={don.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                      {don.reference_transaction}
+                    </div>
+                    {don.libelle_objet && (
+                      <div className="max-w-[18rem] truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        {don.libelle_objet}
+                      </div>
+                    )}
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {don.moyen_paiement} · {new Date(don.cree_le).toLocaleString(locale)}
+                      {don.mode_test ? ` · ${t_ui("TEST")}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                      {Number(don.montant_converti).toLocaleString(locale, {
+                        style: 'currency',
+                        currency: don.devise,
+                      })}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {Number(don.montant_usd).toLocaleString(locale, {
+                        style: 'currency',
+                        currency: 'USD',
+                      })}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {don.statut === 'VALIDE'
+                        ? t_ui("Validé")
+                        : don.statut === 'REFUSE'
+                          ? t_ui("Refusé")
+                          : t_ui("En attente de vérification")}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
     </Modale>
   );

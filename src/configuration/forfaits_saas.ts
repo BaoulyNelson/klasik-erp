@@ -23,6 +23,15 @@ export const TARIFS_FORFAITS_SAAS_PAR_DEFAUT: ConfigurationTarifsForfaits = {
   Institutionnel: { prix_mensuel_usd: 449, quota_apprenants: null },
 };
 
+export function obtenir_duree_essai_gratuit(
+  parametres?: Record<string, unknown>,
+  defaut = 14
+): number {
+  const valeur = Number(parametres?.duree_essai_jours);
+  if (!Number.isFinite(valeur) || valeur < 1) return defaut;
+  return Math.min(90, Math.floor(valeur));
+}
+
 export interface DefinitionForfaitSaas {
   nom: OffreSaas;
   prix_mensuel_usd: number;

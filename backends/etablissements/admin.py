@@ -7,6 +7,7 @@ from etablissements.models import (
     CodePromoSaas,
     CompteBancaire,
     ConfigurationPlateforme,
+    DonPlateforme,
     Etablissement,
     FactureSaas,
     JournalAuditPlateforme,
@@ -28,6 +29,7 @@ admin.site.register(AutoriteTutelleConfig)
 admin.site.register(ModeleConfigurationType)
 admin.site.register(CodePromoSaas)
 admin.site.register(PaiementSaas)
+admin.site.register(DonPlateforme)
 admin.site.register(FactureSaas)
 admin.site.register(JournalAuditPlateforme)
 admin.site.register(SessionSupportExceptionnel)

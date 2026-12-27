@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Building2, Check, ChevronLeft, ChevronRight, CreditCard, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Building2, Check, ChevronLeft, ChevronRight, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import {
   obtenir_catalogue_forfaits_localise,
   obtenir_definition_forfait,
+  obtenir_duree_essai_gratuit,
 } from '../../configuration/forfaits_saas';
 import {
   calculer_conversion_moyen_paiement,
@@ -49,6 +50,7 @@ import {
   creer_session_paiement_en_ligne_api,
   est_mode_backend_actif,
   est_url_checkout_securisee,
+  generer_cle_idempotence,
   lister_organisations_reseau_api,
   lister_tout_api,
   suivre_evenement_funnel_api,
@@ -82,6 +84,9 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     utilisateurs,
     ajouter_toast,
   } = utiliserErp();
+  const duree_essai_gratuit = obtenir_duree_essai_gratuit(
+    configuration_plateforme.parametres_systeme
+  );
 
   const pays_initial = detecter_pays_navigateur();
   const profil_initial = PROFILS_PAYS[pays_initial];
@@ -122,9 +127,6 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   const [erreur_google, definir_erreur_google] = useState<string | null>(null);
   const [offre_saas, definir_offre_saas] =
     useState<ConfigurationEtablissement['offre_saas']>(offre_saas_creation_selectionnee);
-  const [mode_activation_saas, definir_mode_activation_saas] = useState<'ESSAI_14J' | 'PAYE'>(
-    'ESSAI_14J'
-  );
   const [moyen_paiement_saas, definir_moyen_paiement_saas] =
     useState<IdentifiantMoyenPaiementSaas>('MONCASH');
   const [reference_paiement_saas, definir_reference_paiement_saas] = useState('');
@@ -156,21 +158,15 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       : `fun-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   );
   const ref_creation_terminee = useRef(false);
-
-  const essai_gratuit_deja_utilise =
-    est_authentifie &&
-    (Boolean(utilisateur_actif.essai_gratuit_utilise) ||
-      etablissements.some(
-        (e) =>
-          e.id_proprietaire === utilisateur_actif.id &&
-          (e.statut_abonnement_saas === 'ESSAI_14J' || Boolean(e.date_fin_essai_saas))
-      ));
+  const ref_creation_en_cours = useRef(false);
+  const ref_cle_idempotence = useRef(generer_cle_idempotence());
 
   useEffect(() => {
     if (modale_nouvel_etablissement_ouverte) {
       ref_creation_terminee.current = false;
+      ref_creation_en_cours.current = false;
+      ref_cle_idempotence.current = generer_cle_idempotence();
       definir_offre_saas(offre_saas_creation_selectionnee);
-      definir_mode_activation_saas(essai_gratuit_deja_utilise ? 'PAYE' : 'ESSAI_14J');
       definir_moyen_paiement_saas('MONCASH');
       definir_reference_paiement_saas('');
       definir_simuler_paiement_dev(false);
@@ -211,7 +207,6 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     modale_nouvel_etablissement_ouverte,
     offre_saas_creation_selectionnee,
     utilisateur_actif.est_super_admin_plateforme,
-    essai_gratuit_deja_utilise,
   ]);
 
   useEffect(() => {
@@ -317,7 +312,6 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     frais_inscription_pivot_htg >= 0 &&
     frais_scolarite_pivot_htg >= 0 &&
     (offre_saas === 'Gratuit' ||
-      (mode_activation_saas === 'ESSAI_14J' && !essai_gratuit_deja_utilise) ||
       est_moyen_en_ligne_saas ||
       reference_paiement_saas.trim().length >= 4);
 
@@ -394,13 +388,18 @@ export const ModaleNouvelEtablissement: React.FC = () => {
     }
   };
 
-  const gerer_connexion_google_assistant = async (id_token: string) => {
+  const gerer_connexion_google_assistant = async (
+    id_token: string,
+    _flow?: 'login' | 'register' | 'invite',
+    _invitation_code?: string
+  ) => {
     if (chargement_google || !est_en_ligne) return;
     definir_erreur_google(null);
     definir_chargement_google(true);
     try {
       const resultat = await connecter_avec_google(id_token, {
         rester_dans_assistant_creation: true,
+        flow: 'register',
       });
       if (!resultat.ok) {
         definir_erreur_google(resultat.erreur ?? t_ui("Connexion Google impossible."));
@@ -482,6 +481,8 @@ export const ModaleNouvelEtablissement: React.FC = () => {
   const [creation_en_cours, definir_creation_en_cours] = useState(false);
 
   const gerer_creation = async () => {
+    if (ref_creation_en_cours.current) return;
+
     if (!etape2_valide) {
       ajouter_toast({
         titre: !validation_telephone.valide
@@ -566,9 +567,19 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       moyen_def,
       langue
     );
-    const paiement_saisi = offre_saas !== 'Gratuit' && mode_activation_saas === 'PAYE';
+    const paiement_saisi = offre_saas !== 'Gratuit';
     const paiement_en_ligne =
       paiement_saisi && (moyen_def.id === 'CARTE_BANCAIRE' || moyen_def.id === 'PAYPAL');
+    const date_fin_essai_saas = (() => {
+      if (offre_saas !== 'Gratuit') return undefined;
+      const date_fin = new Date();
+      date_fin.setDate(date_fin.getDate() + duree_essai_gratuit);
+      return [
+        date_fin.getFullYear(),
+        String(date_fin.getMonth() + 1).padStart(2, '0'),
+        String(date_fin.getDate()).padStart(2, '0'),
+      ].join('-');
+    })();
 
     const nouvel_etablissement: ConfigurationEtablissement & { code_promo?: string } = {
       id,
@@ -619,11 +630,8 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               ? simuler_paiement_dev
                 ? 'PAYE'
                 : 'EN_ATTENTE_PAIEMENT'
-              : 'ESSAI_14J',
-      date_fin_essai_saas:
-        offre_saas !== 'Gratuit' && mode_activation_saas === 'ESSAI_14J'
-          ? new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)
-          : undefined,
+              : 'EN_ATTENTE_PAIEMENT',
+      date_fin_essai_saas,
       reference_paiement_saas:
         paiement_saisi && !paiement_en_ligne
           ? reference_paiement_saas.trim() || `PAY-${Date.now().toString().slice(-6)}`
@@ -678,6 +686,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
         ? validation_tel_responsable.numero_normalise
         : validation_telephone.numero_normalise;
 
+    ref_creation_en_cours.current = true;
     definir_creation_en_cours(true);
     try {
       let etab_cree_serveur: ConfigurationEtablissement | null = null;
@@ -694,6 +703,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
         {
           simuler_confirmation: paiement_saisi && !paiement_en_ligne && simuler_paiement_dev,
           rattacher_compte_existant: rattache_compte_existant,
+          idempotency_key: ref_cle_idempotence.current,
           sur_etablissement_cree: (etab) => {
             etab_cree_serveur = etab;
           },
@@ -726,7 +736,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                     cancel_url: `${origine}/?paiement=annule&etab=${encodeURIComponent(etab_cible.id)}`,
                   }
                 : {}),
-            });
+            }, ref_cle_idempotence.current);
             if (est_url_checkout_securisee(session.checkout_url)) {
               window.location.assign(session.checkout_url);
               return;
@@ -772,6 +782,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       definir_mot_de_passe_admin('');
       definir_url_logo(undefined);
     } finally {
+      ref_creation_en_cours.current = false;
       definir_creation_en_cours(false);
     }
   };
@@ -782,7 +793,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
       sur_fermeture={() => gerer_fermeture(false)}
       titre={t_ui("Assistant de création d’établissement (6 étapes)")}
       sous_titre={t_ui("Pré-remplissage intelligent des unités, tarifs et terminologie")}
-      classe_largeur_max={etape === 5 && offre_saas !== 'Gratuit' && mode_activation_saas === 'PAYE' ? 'max-w-3xl' : 'max-w-2xl'}
+      classe_largeur_max={etape === 5 && offre_saas !== 'Gratuit' ? 'max-w-3xl' : 'max-w-2xl'}
       pied_page={
         <>
           {etape > 1 ? (
@@ -880,6 +891,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               </div>
               <BoutonConnexionGoogle
                 sur_credential={gerer_connexion_google_assistant}
+                flow="register"
                 en_cours={chargement_google}
                 hors_ligne={!est_en_ligne}
                 className="shrink-0 w-full sm:w-[250px]"
@@ -1370,7 +1382,10 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               <div className="mt-2.5 p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <span>
-                  <strong>{t_ui("Forfait Gratuit (0 $/mois) :")}</strong> {t_ui("aucun paiement requis. Accès immédiat au tableau de bord avec un quota de 30 apprenants.")}
+                  <strong>{t_ui("Forfait Gratuit (0 $/mois) :")}</strong>{' '}
+                  {t_ui("aucun paiement requis. Accès pendant {p0} jours, avec un quota de 30 apprenants.", {
+                    p0: duree_essai_gratuit,
+                  })}
                 </span>
               </div>
             ) : (
@@ -1389,55 +1404,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={essai_gratuit_deja_utilise}
-                    onClick={() => {
-                      if (!essai_gratuit_deja_utilise) definir_mode_activation_saas('ESSAI_14J');
-                    }}
-                    className={`text-left p-2 rounded-lg border ${
-                      essai_gratuit_deja_utilise
-                        ? 'opacity-60 cursor-not-allowed border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900/50'
-                        : mode_activation_saas === 'ESSAI_14J'
-                          ? 'cursor-pointer border-amber-600 bg-white dark:bg-slate-900'
-                          : 'cursor-pointer border-amber-200/70 dark:border-amber-800/60 bg-white/50 dark:bg-slate-950/40'
-                    }`}
-                  >
-                    <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
-                      <span>{t_ui("Essai gratuit 14 jours")}</span>
-                      {essai_gratuit_deja_utilise && (
-                        <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                          {t_ui("Déjà utilisé")}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {essai_gratuit_deja_utilise
-                        ? t_ui("Un seul essai gratuit de 14 jours est accordé par propriétaire de compte.")
-                        : t_ui("Sans paiement immédiat · statut marqué « Essai (non payé) »")}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => definir_mode_activation_saas('PAYE')}
-                    className={`text-left p-2 rounded-lg border cursor-pointer ${
-                      mode_activation_saas === 'PAYE'
-                        ? 'border-emerald-600 bg-white dark:bg-slate-900'
-                        : 'border-amber-200/70 dark:border-amber-800/60 bg-white/50 dark:bg-slate-950/40'
-                    }`}
-                  >
-                    <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1">
-                      <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>{t_ui("Payer maintenant (9 moyens)")}</span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t_ui("Stripe, PayPal, Moncash, Natcash, Sogebank, Unibank, Zelle")}
-                    </div>
-                  </button>
-                </div>
-
-                {mode_activation_saas === 'PAYE' && (
+                <div className="space-y-3">
                   <div className="space-y-3">
                     {est_mode_backend_actif() && (
                       <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-1.5">
@@ -1546,7 +1513,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                       }}
                     />
                   </div>
-                )}
+                </div>
               </div>
             )}
           </div>
@@ -1639,6 +1606,7 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               </div>
               <BoutonConnexionGoogle
                 sur_credential={gerer_connexion_google_assistant}
+                flow="register"
                 en_cours={chargement_google}
                 hors_ligne={!est_en_ligne}
                 className="shrink-0 w-full sm:w-[250px]"
@@ -1751,38 +1719,38 @@ export const ModaleNouvelEtablissement: React.FC = () => {
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
                     {t_ui(offre_saas)} ({obtenir_definition_forfait(offre_saas, undefined, configuration_plateforme.tarifs_forfaits_usd, devise, 132).libelle_prix}{t_ui("/mois)")}
                   </div>
-                  {offre_saas !== 'Gratuit' && mode_activation_saas === 'PAYE' && (
+                  {offre_saas !== 'Gratuit' && (
                     <LogoMoyenPaiement moyen={obtenir_moyen_paiement_saas(moyen_paiement_saas)} taille="sm" />
                   )}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {offre_saas === 'Gratuit'
-                    ? t_ui("Gratuit sans paiement · Quota 30 apprenants")
-                    : mode_activation_saas === 'PAYE'
-                      ? (() => {
-                          const m = obtenir_moyen_paiement_saas(moyen_paiement_saas);
-                          const f = obtenir_definition_forfait(
-                            offre_saas,
-                            langue,
-                            configuration_plateforme.tarifs_forfaits_usd,
-                            'USD',
-                            132
-                          );
-                          const montant_net = promo_valide
-                            ? promo_valide.montant_usd_net
-                            : f.prix_mensuel_usd;
-                          if (est_moyen_en_ligne_saas) {
-                            const nom_passerelle =
-                              m.id === 'CARTE_BANCAIRE' ? 'Stripe Checkout' : 'PayPal Checkout';
-                            return `${nom_passerelle} · ${montant_net.toLocaleString(locale, {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })} USD · ${t_ui('Redirection sécurisée après création')}`;
-                          }
-                          const c = calculer_conversion_moyen_paiement(montant_net, m, langue);
-                          return `${m.nom} · ${c.montant_formate} · ${reference_paiement_saas || t_ui('Confirmé')}`;
-                        })()
-                      : t_ui("Essai gratuit 14 jours (paiement non encore encaissé)")}
+                    ? t_ui("Gratuit pendant {p0} jours · Quota 30 apprenants", {
+                        p0: duree_essai_gratuit,
+                      })
+                    : (() => {
+                        const m = obtenir_moyen_paiement_saas(moyen_paiement_saas);
+                        const f = obtenir_definition_forfait(
+                          offre_saas,
+                          langue,
+                          configuration_plateforme.tarifs_forfaits_usd,
+                          'USD',
+                          132
+                        );
+                        const montant_net = promo_valide
+                          ? promo_valide.montant_usd_net
+                          : f.prix_mensuel_usd;
+                        if (est_moyen_en_ligne_saas) {
+                          const nom_passerelle =
+                            m.id === 'CARTE_BANCAIRE' ? 'Stripe Checkout' : 'PayPal Checkout';
+                          return `${nom_passerelle} · ${montant_net.toLocaleString(locale, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })} USD · ${t_ui('Redirection sécurisée après création')}`;
+                        }
+                        const c = calculer_conversion_moyen_paiement(montant_net, m, langue);
+                        return `${m.nom} · ${c.montant_formate} · ${reference_paiement_saas || t_ui('Confirmé')}`;
+                      })()}
                 </div>
               </div>
             </div>
@@ -1793,12 +1761,10 @@ export const ModaleNouvelEtablissement: React.FC = () => {
               <div className="font-semibold">
                 {nom || t_ui("Nouvel établissement")} ({nom_pays_effectif}{t_ui(") · Forfait")} {t_ui(offre_saas)} (
                 {offre_saas === 'Gratuit'
-                  ? t_ui("0 $/mois")
-                  : mode_activation_saas === 'PAYE'
-                    ? est_moyen_en_ligne_saas
-                      ? t_ui("Paiement en ligne")
-                      : t_ui("Payé")
-                    : t_ui("Essai 14j")}
+                  ? t_ui("Gratuit · {p0} jours", { p0: duree_essai_gratuit })
+                  : est_moyen_en_ligne_saas
+                    ? t_ui("Paiement en ligne")
+                    : t_ui("Paiement requis")}
                 )
               </div>
               <div className="text-slate-500">

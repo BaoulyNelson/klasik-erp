@@ -18,6 +18,7 @@ from etablissements.models import (
     CodePromoSaas,
     CompteBancaire,
     ConfigurationPlateforme,
+    DonPlateforme,
     Etablissement,
     EvenementFunnelCreation,
     FactureSaas,
@@ -160,6 +161,16 @@ class EtablissementSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
+        offre_saas = attrs.get("offre_saas", getattr(self.instance, "offre_saas", "Gratuit"))
+        statut_abonnement = attrs.get(
+            "statut_abonnement_saas",
+            getattr(self.instance, "statut_abonnement_saas", "GRATUIT"),
+        )
+        if self.instance is None and offre_saas != "Gratuit" and statut_abonnement == "ESSAI_14J":
+            raise serializers.ValidationError(
+                {"statut_abonnement_saas": "L'essai gratuit est réservé au forfait Gratuit."}
+            )
+
         code_pays = attrs.get("code_pays", getattr(self.instance, "code_pays", "HT"))
         try:
             code_pays_norm = valider_code_pays_iso(code_pays)
@@ -406,6 +417,69 @@ class CodePromoSaasSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "cree_le", "utilisations_actuelles"]
 
 
+class DonPlateformeSerializer(serializers.ModelSerializer):
+    donateur_nom_compte = serializers.CharField(
+        source="donateur.nom_complet",
+        read_only=True,
+        allow_null=True,
+    )
+    donateur_courriel_compte = serializers.CharField(
+        source="donateur.courriel",
+        read_only=True,
+        allow_null=True,
+    )
+    reference_transaction = serializers.CharField(max_length=120, min_length=4)
+    simuler_confirmation = serializers.BooleanField(write_only=True, required=False, default=False)
+
+    class Meta:
+        model = DonPlateforme
+        fields = [
+            "id",
+            "donateur_nom_compte",
+            "donateur_courriel_compte",
+            "nom_donateur",
+            "courriel_donateur",
+            "libelle_objet",
+            "moyen_paiement",
+            "reference_transaction",
+            "montant_usd",
+            "montant_converti",
+            "devise",
+            "taux_change_usd",
+            "statut",
+            "mode_test",
+            "simuler_confirmation",
+            "cree_le",
+        ]
+        read_only_fields = [
+            "id",
+            "donateur_nom_compte",
+            "donateur_courriel_compte",
+            "statut",
+            "mode_test",
+            "cree_le",
+        ]
+
+    def validate_montant_usd(self, valeur):
+        if valeur <= 0 or valeur > 1_000_000:
+            raise serializers.ValidationError("Le montant du don doit être entre 0,01 et 1 000 000 USD.")
+        return valeur
+
+    def validate_montant_converti(self, valeur):
+        if valeur <= 0:
+            raise serializers.ValidationError("Le montant converti doit être supérieur à zéro.")
+        return valeur
+
+    def validate_taux_change_usd(self, valeur):
+        if valeur <= 0:
+            raise serializers.ValidationError("Le taux de change doit être supérieur à zéro.")
+        return valeur
+
+    def create(self, validated_data):
+        validated_data["mode_test"] = validated_data.pop("simuler_confirmation", False)
+        return super().create(validated_data)
+
+
 class PaiementSaasSerializer(serializers.ModelSerializer):
     etablissement_nom = serializers.CharField(source="id_etablissement.nom", read_only=True)
     etablissement_code = serializers.CharField(source="id_etablissement.code", read_only=True)
@@ -517,9 +591,37 @@ class TicketSupportPlateformeSerializer(serializers.ModelSerializer):
 
 
 class AnnonceGlobalePlateformeSerializer(serializers.ModelSerializer):
+    message = serializers.CharField(source="contenu")
+    niveau = serializers.CharField(required=False, default="INFO")
+
     class Meta:
         model = AnnonceGlobalePlateforme
-        fields = "__all__"
+        fields = [
+            "id",
+            "titre",
+            "message",
+            "niveau",
+            "cible_pays",
+            "cible_offre",
+            "est_active",
+            "date_debut",
+            "date_fin",
+            "cree_le",
+        ]
+        read_only_fields = ["id", "date_debut", "cree_le"]
+
+    def validate_niveau(self, valeur):
+        if valeur == "AVERTISSEMENT":
+            return "ALERTE"
+        if valeur not in {"INFO", "ALERTE", "MAINTENANCE"}:
+            raise serializers.ValidationError("Niveau d'annonce invalide.")
+        return valeur
+
+    def to_representation(self, instance):
+        representation = super().to_representation(instance)
+        if representation["niveau"] == "ALERTE":
+            representation["niveau"] = "AVERTISSEMENT"
+        return representation
 
 
 class EvenementFunnelCreationSerializer(serializers.ModelSerializer):

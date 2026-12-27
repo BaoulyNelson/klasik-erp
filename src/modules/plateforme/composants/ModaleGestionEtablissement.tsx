@@ -355,8 +355,11 @@ export const ModaleGestionEtablissement: React.FC<ProprietesModaleGestionEtablis
                     definir_offre_saas(nouv);
                     if (nouv === 'Gratuit') {
                       definir_statut_abonnement_saas('GRATUIT');
-                    } else if (statut_abonnement_saas === 'GRATUIT') {
-                      definir_statut_abonnement_saas('PAYE');
+                    } else if (
+                      statut_abonnement_saas === 'GRATUIT' ||
+                      statut_abonnement_saas === 'ESSAI_14J'
+                    ) {
+                      definir_statut_abonnement_saas('EN_ATTENTE_PAIEMENT');
                     }
                   }}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -382,7 +385,12 @@ export const ModaleGestionEtablissement: React.FC<ProprietesModaleGestionEtablis
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
                   <option value="GRATUIT">{t_ui("Gratuit")}</option>
-                  <option value="ESSAI_14J">{t_ui("Essai 14 jours")}</option>
+                  {(offre_saas === 'Gratuit' ||
+                    etablissement.statut_abonnement_saas === 'ESSAI_14J') && (
+                    <option value="ESSAI_14J" disabled={offre_saas !== 'Gratuit'}>
+                      {t_ui("Essai gratuit")}
+                    </option>
+                  )}
                   <option value="PAYE">{t_ui("Payé / Actif")}</option>
                   <option value="EN_ATTENTE_PAIEMENT">{t_ui("En attente paiement")}</option>
                 </select>

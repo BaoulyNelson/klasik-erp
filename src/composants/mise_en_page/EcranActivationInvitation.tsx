@@ -33,6 +33,7 @@ import { Bouton } from '../interface/Bouton';
 import { ChampMotDePasse } from '../interface/ChampMotDePasse';
 import { JaugeForceMotDePasse } from '../interface/JaugeForceMotDePasse';
 import { LogoPlateforme } from '../interface/LogoPlateforme';
+import { BoutonConnexionGoogle } from '../authentification/BoutonConnexionGoogle';
 import { obtenir_theme_etablissement } from '../interface/theme_etablissement';
 
 export const EcranActivationInvitation: React.FC = () => {
@@ -42,6 +43,7 @@ export const EcranActivationInvitation: React.FC = () => {
     ouvrir_activation_invitation,
     resoudre_invitation_par_jeton,
     activer_invitation_avec_mot_de_passe,
+    connecter_avec_google,
     definir_ecran_connexion_ouvert,
     langue_active,
     definir_langue_active,
@@ -153,6 +155,21 @@ export const EcranActivationInvitation: React.FC = () => {
       definir_confirmation_mot_de_passe('');
     } finally {
       definir_activation_en_cours(false);
+    }
+  };
+
+  const gerer_connexion_google_invitation = async (
+    id_token: string,
+    _flow: 'login' | 'register' | 'invite' = 'invite',
+    invitation_code = jeton_invitation_actif ?? ''
+  ) => {
+    if (!est_mode_backend_actif()) return;
+    const resultat = await connecter_avec_google(id_token, {
+      flow: 'invite',
+      invitation_code,
+    });
+    if (!resultat.ok) {
+      definir_erreur(resultat.erreur ?? t_ui("Activation Google impossible."));
     }
   };
 
@@ -398,6 +415,17 @@ export const EcranActivationInvitation: React.FC = () => {
               </div>
 
               {/* Formulaire de définition du mot de passe */}
+              <BoutonConnexionGoogle
+                flow="invite"
+                invitation_code={jeton_invitation_actif}
+                sur_credential={gerer_connexion_google_invitation}
+                className="w-full"
+              />
+              <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                <span>{t_ui("ou utilisez un mot de passe")}</span>
+                <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+              </div>
               <form onSubmit={gerer_activation} className="space-y-4 text-xs">
                 {utilisateur_existant && (
                   <div>
