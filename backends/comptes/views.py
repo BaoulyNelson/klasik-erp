@@ -1014,8 +1014,15 @@ def retour_connexion_google_vue(request):
             courriel__iexact=str(resultat.data.get("utilisateur", {}).get("courriel") or "")
         ).first()
         source_admin = bool(utilisateur and utilisateur.est_super_admin_plateforme)
-        suffixe = "?source=admin" if source_admin else ""
-        redirection = HttpResponseRedirect(f"{_url_frontend_google()}/{suffixe}")
+        parametres_frontend = {"google_login": "success"}
+        next_route = str(resultat.data.get("nextRoute") or "")
+        if next_route in {"plateforme", "tableau_de_bord", "creer_etablissement"}:
+            parametres_frontend["next_route"] = next_route
+        if source_admin:
+            parametres_frontend["source"] = "admin"
+        redirection = HttpResponseRedirect(
+            f"{_url_frontend_google()}/?{urllib.parse.urlencode(parametres_frontend)}"
+        )
 
     _copier_cookies_reponse(resultat, redirection)
     redirection["Cache-Control"] = "no-store"

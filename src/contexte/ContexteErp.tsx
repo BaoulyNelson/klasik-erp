@@ -2405,6 +2405,8 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const params_url = new URLSearchParams(window.location.search);
       const conserver_accueil_depuis_admin = params_url.get('source') === 'admin';
+      const connexion_google_reussie = params_url.get('google_login') === 'success';
+      const prochaine_route_google = params_url.get('next_route');
       const langue_url = resoudre_code_langue(params_url.get('lang'));
       const langue_locale = langue_url ?? obtenir_langue_stockee();
       if (langue_url) {
@@ -2500,17 +2502,34 @@ export const FournisseurErp: React.FC<{ children: React.ReactNode }> = ({ childr
           definir_modale_nouvel_etablissement_ouverte(true);
         } else {
           definir_mode_affichage(
-            conserver_accueil_depuis_admin ? 'espace_travail' : (
+            conserver_accueil_depuis_admin || connexion_google_reussie ? 'espace_travail' : (
               session_initiale.mode_affichage === 'espace_travail' ? 'espace_travail' : 'accueil'
             )
           );
-          if (
+          if (connexion_google_reussie) {
+            definir_route_active_interne(
+              prochaine_route_google === 'plateforme' ? 'plateforme' : 'tableau_de_bord'
+            );
+          } else if (
             utilisateur.est_super_admin_plateforme &&
             (!session_initiale.route_active || session_initiale.route_active === 'tableau_de_bord') &&
             !etab_cible
           ) {
             definir_route_active_interne('plateforme');
           }
+        }
+        if (connexion_google_reussie) {
+          const url_propre = new URL(window.location.href);
+          url_propre.searchParams.delete('google_login');
+          url_propre.searchParams.delete('next_route');
+          if (conserver_accueil_depuis_admin) {
+            url_propre.searchParams.delete('source');
+          }
+          window.history.replaceState(
+            {},
+            '',
+            `${url_propre.pathname}${url_propre.search}${url_propre.hash}`
+          );
         }
       } catch {
         definir_est_authentifie(false);

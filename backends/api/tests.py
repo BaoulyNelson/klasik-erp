@@ -396,6 +396,52 @@ class TestsConfigurationGoogleAuth(SimpleTestCase):
         self.assertIsNone(cache.get(cle_cache))
         verifier.assert_called_once()
 
+    @override_settings(
+        DJANGO_GOOGLE_CLIENT_ID="client-public-id",
+        DJANGO_GOOGLE_CLIENT_SECRET="client-secret-test",
+        FRONTEND_URL="https://app.example.test",
+    )
+    def test_callback_google_indique_la_destination_apres_connexion(self):
+        import hashlib
+
+        from django.core import signing
+        from rest_framework.response import Response
+
+        etat = signing.dumps(
+            {"flow": "login", "invitation_code": "", "nonce": "nonce-test"},
+            salt="klasik.google.oauth.state",
+            compress=True,
+        )
+        empreinte_etat = hashlib.sha256(etat.encode("utf-8")).hexdigest()
+        cache.set(
+            "google-oauth-state:" + empreinte_etat,
+            {"verifier": "verifier-test", "nonce": "nonce-test"},
+            timeout=600,
+        )
+        resultat_auth = Response(
+            {
+                "utilisateur": {"courriel": "utilisateur@example.test"},
+                "nextRoute": "tableau_de_bord",
+            }
+        )
+        with patch(
+            "comptes.views.urllib.request.urlopen",
+            return_value=io.BytesIO(json.dumps({"id_token": "id-token-test"}).encode("utf-8")),
+        ), patch(
+            "comptes.views._authentifier_google",
+            return_value=resultat_auth,
+        ), patch("comptes.views.Utilisateur.objects.filter") as rechercher_utilisateur:
+            rechercher_utilisateur.return_value.first.return_value = None
+            response = APIClient().get(
+                "/api/auth/google/callback/",
+                {"code": "authorization-code", "state": etat},
+            )
+
+        self.assertEqual(
+            response["Location"],
+            "https://app.example.test/?google_login=success&next_route=tableau_de_bord",
+        )
+
 
 class TestsSecuriteEtIsolationApi(TestCase):
     def setUp(self):
